@@ -3,6 +3,7 @@ import LoginPage from './pages/LoginPage';
 import RegisterWizardPage from './pages/RegisterWizardPage';
 import DashboardPage from './pages/DashboardPage';
 import FirmManagementPage from './pages/FirmManagementPage';
+import StaffManagementPage from './pages/StaffManagementPage';
 
 function ProtectedRoute({ children }) {
   const token = localStorage.getItem('token');
@@ -38,6 +39,14 @@ export default function App() {
         element={
           <ProtectedRoute>
             <FirmManagementPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/staff"
+        element={
+          <ProtectedRoute>
+            <StaffManagementPage />
           </ProtectedRoute>
         }
       />

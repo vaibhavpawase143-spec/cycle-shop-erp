@@ -1,7 +1,21 @@
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { Bike, Building2, Clock, LayoutDashboard, LogOut, Store } from 'lucide-react';
+import {
+  Bike,
+  Building2,
+  Clock,
+  LayoutDashboard,
+  LogOut,
+  Store,
+  Users,
+} from 'lucide-react';
 import apiClient from '../api/client';
+
+const NAV_ITEMS = [
+  { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { to: '/firms', label: 'Firm Management', icon: Building2 },
+  { to: '/staff', label: 'Staff & Roles', icon: Users },
+];
 
 export default function AppShell({ children }) {
   const navigate = useNavigate();
@@ -88,47 +102,21 @@ export default function AppShell({ children }) {
   const trialDays = profile?.license?.trial_days_remaining ?? 0;
 
   return (
-    <div className="min-h-screen bg-slate-50">
+    <div className="min-h-screen bg-slate-50 flex flex-col">
+      {/* Top Header */}
       <header className="bg-white border-b border-slate-200 px-6 py-3 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-6">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-lg bg-[#0F3D91] text-white flex items-center justify-center">
-              <Bike className="w-5 h-5" />
-            </div>
-            <div>
-              <h1 className="text-base font-bold text-slate-900">
-                {activeShop?.name || 'CyclePro India'}
-              </h1>
-              <p className="text-xs text-slate-500">
-                {activeShop?.shop_code} &bull; {profile?.user?.full_name} ({profile?.user?.role})
-              </p>
-            </div>
+        <div className="flex items-center gap-3">
+          <div className="w-9 h-9 rounded-lg bg-[#0F3D91] text-white flex items-center justify-center">
+            <Bike className="w-5 h-5" />
           </div>
-
-          <nav className="hidden md:flex items-center gap-1">
-            <Link
-              to="/dashboard"
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-                location.pathname === '/dashboard'
-                  ? 'bg-[#0F3D91]/10 text-[#0F3D91]'
-                  : 'text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              <LayoutDashboard className="w-3.5 h-3.5" />
-              Dashboard
-            </Link>
-            <Link
-              to="/firms"
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-                location.pathname.includes('/firms')
-                  ? 'bg-[#0F3D91]/10 text-[#0F3D91]'
-                  : 'text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              <Building2 className="w-3.5 h-3.5" />
-              Firm Management
-            </Link>
-          </nav>
+          <div>
+            <h1 className="text-base font-bold text-slate-900">
+              {activeShop?.name || 'CyclePro India'}
+            </h1>
+            <p className="text-xs text-slate-500">
+              {activeShop?.shop_code} &bull; {profile?.user?.full_name} ({profile?.user?.role})
+            </p>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
@@ -183,11 +171,42 @@ export default function AppShell({ children }) {
         </div>
       </header>
 
-      <main className="max-w-6xl mx-auto p-6">
-        {typeof children === 'function'
-          ? children({ profile, activeShop, activeFirm, reloadProfile: loadProfile })
-          : children}
-      </main>
+      {/* Body with Left Sidebar */}
+      <div className="flex-1 flex">
+        <aside className="w-56 shrink-0 bg-white border-r border-slate-200 p-4 hidden md:flex flex-col gap-1">
+          <p className="px-3 pb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            Navigation
+          </p>
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active =
+              location.pathname === item.to ||
+              (item.to === '/firms' && location.pathname === '/settings/firms');
+            return (
+              <Link
+                key={item.to}
+                to={item.to}
+                className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition ${
+                  active
+                    ? 'bg-[#0F3D91] text-white'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                {item.label}
+              </Link>
+            );
+          })}
+        </aside>
+
+        <main className="flex-1 p-6 overflow-x-auto">
+          <div className="max-w-6xl mx-auto">
+            {typeof children === 'function'
+              ? children({ profile, activeShop, activeFirm, reloadProfile: loadProfile })
+              : children}
+          </div>
+        </main>
+      </div>
     </div>
   );
 }

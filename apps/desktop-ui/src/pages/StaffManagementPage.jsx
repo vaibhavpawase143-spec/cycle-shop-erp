@@ -1,0 +1,1276 @@
+import { useEffect, useState } from 'react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Clock,
+  Laptop,
+  LogOut,
+  Plus,
+  Printer,
+  Shield,
+  UserPlus,
+  X,
+} from 'lucide-react';
+import AppShell from '../components/AppShell';
+import apiClient from '../api/client';
+
+const TABS = [
+  { id: 'directory', label: 'Staff Directory' },
+  { id: 'roles', label: 'Roles & Permissions' },
+  { id: 'attendance', label: 'Daily Attendance' },
+  { id: 'leaves', label: 'Leave Requests' },
+  { id: 'salaries', label: 'Monthly Salary & Slips' },
+];
+
+const PERMISSION_MODULES = [
+  { key: 'pos', label: 'POS Billing' },
+  { key: 'inventory', label: 'Cycle Inventory' },
+  { key: 'purchases', label: 'Purchases & Transport' },
+  { key: 'customers', label: 'Customers' },
+  { key: 'accounting', label: 'Accounting & Expenses' },
+  { key: 'staff', label: 'Staff & Attendance' },
+  { key: 'reports', label: 'Reports (Profit / Cost)', isSpecial: true },
+];
+
+function StaffManagementContent({ profile, activeShop }) {
+  const [activeTab, setActiveTab] = useState('directory');
+  const [feedback, setFeedback] = useState({ type: '', text: '' });
+
+  // Staff Directory
+  const [staffList, setStaffList] = useState([]);
+  const [ownerShops, setOwnerShops] = useState([]);
+  const [roles, setRoles] = useState([]);
+  const [addDrawerOpen, setAddDrawerOpen] = useState(false);
+  const [creatingStaff, setCreatingStaff] = useState(false);
+  const [newStaff, setNewStaff] = useState({
+    full_name: '',
+    phone: '',
+    role_id: '',
+    designation: '',
+    base_salary: '15000',
+    password: 'password123',
+    shop_ids: [],
+  });
+
+  // Roles & Permissions
+  const [selectedRoleId, setSelectedRoleId] = useState('');
+  const [rolePerms, setRolePerms] = useState({});
+  const [savingRole, setSavingRole] = useState(false);
+  const [newRoleName, setNewRoleName] = useState('');
+
+  // Attendance
+  const [attDate, setAttDate] = useState(new Date().toISOString().slice(0, 10));
+  const [attRecords, setAttRecords] = useState([]);
+  const [myToday, setMyToday] = useState(null);
+
+  // Leaves
+  const [leaves, setLeaves] = useState([]);
+  const [leaveModalOpen, setLeaveModalOpen] = useState(false);
+  const [leaveForm, setLeaveForm] = useState({
+    leave_type: 'CASUAL',
+    from_date: new Date().toISOString().slice(0, 10),
+    to_date: new Date().toISOString().slice(0, 10),
+    reason: '',
+  });
+
+  // Salaries
+  const [salaryMonth, setSalaryMonth] = useState(new Date().toISOString().slice(0, 7));
+  const [salaries, setSalaries] = useState([]);
+  const [payModalUser, setPayModalUser] = useState(null);
+  const [payForm, setPayForm] = useState({
+    base_salary: '15000',
+    advance_amount: '0',
+    deductions: '0',
+    payment_mode: 'CASH',
+    notes: '',
+  });
+  const [slipRecord, setSlipRecord] = useState(null);
+
+  // Active Devices & Ownership Transfer
+  const [devices, setDevices] = useState([]);
+  const [transferModalOpen, setTransferModalOpen] = useState(false);
+  const [transferForm, setTransferForm] = useState({ to_name: '', to_mobile: '' });
+
+  function notify(type, text) {
+    setFeedback({ type, text });
+  }
+
+  async function loadAllBase() {
+    try {
+      const [staffRes, rolesRes, devRes] = await Promise.all([
+        apiClient.get('/staff'),
+        apiClient.get('/staff/roles'),
+        apiClient.get('/staff/devices'),
+      ]);
+      setStaffList(staffRes.data.staff || []);
+      setOwnerShops(staffRes.data.owner_shops || []);
+      const loadedRoles = rolesRes.data.roles || [];
+      setRoles(loadedRoles);
+      setDevices(devRes.data.devices || []);
+
+      if (!newStaff.role_id && loadedRoles.length > 0) {
+        const cashier = loadedRoles.find((r) => r.name === 'CASHIER') || loadedRoles[0];
+        setNewStaff((prev) => ({
+          ...prev,
+          role_id: cashier.id,
+          shop_ids: activeShop?.id ? [activeShop.id] : [],
+        }));
+      }
+      if (!selectedRoleId && loadedRoles.length > 0) {
+        const cashier = loadedRoles.find((r) => r.name === 'CASHIER') || loadedRoles[0];
+        setSelectedRoleId(cashier.id);
+        setRolePerms(cashier.permissions_json || {});
+      }
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Failed to load staff data');
+    }
+  }
+
+  async function loadAttendance(dateVal = attDate) {
+    try {
+      const { data } = await apiClient.get(`/staff/attendance?date=${dateVal}`);
+      setAttRecords(data.records || []);
+      setMyToday(data.my_today || null);
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Failed to load attendance');
+    }
+  }
+
+  async function loadLeaves() {
+    try {
+      const { data } = await apiClient.get('/staff/leaves');
+      setLeaves(data.leaves || []);
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Failed to load leaves');
+    }
+  }
+
+  async function loadSalaries(monthVal = salaryMonth) {
+    try {
+      const { data } = await apiClient.get(`/staff/salaries?month=${monthVal}`);
+      setSalaries(data.salaries || []);
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Failed to load salaries');
+    }
+  }
+
+  useEffect(() => {
+    loadAllBase();
+    loadAttendance();
+    loadLeaves();
+    loadSalaries();
+  }, []);
+
+  // Handlers
+  async function handleCreateStaff(e) {
+    e.preventDefault();
+    setCreatingStaff(true);
+    try {
+      await apiClient.post('/staff', {
+        ...newStaff,
+        base_salary: Number(newStaff.base_salary) || 0,
+      });
+      setAddDrawerOpen(false);
+      setNewStaff((prev) => ({
+        ...prev,
+        full_name: '',
+        phone: '',
+        designation: '',
+        base_salary: '15000',
+        password: 'password123',
+      }));
+      await loadAllBase();
+      await loadAttendance();
+      notify('success', 'Staff member created and assigned.');
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Failed to create staff');
+    } finally {
+      setCreatingStaff(false);
+    }
+  }
+
+  async function handleToggleStatus(staff) {
+    try {
+      await apiClient.patch(`/staff/${staff.id}/status`, { is_active: !staff.is_active });
+      await loadAllBase();
+      notify('success', `${staff.full_name} status updated.`);
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Failed to update status');
+    }
+  }
+
+  function handleSelectRole(roleId) {
+    setSelectedRoleId(roleId);
+    const r = roles.find((item) => item.id === roleId);
+    setRolePerms(r?.permissions_json || {});
+  }
+
+  function togglePerm(modKey, actionKey) {
+    setRolePerms((prev) => ({
+      ...prev,
+      [modKey]: {
+        ...(prev[modKey] || {}),
+        [actionKey]: !prev[modKey]?.[actionKey],
+      },
+    }));
+  }
+
+  async function handleSaveRolePermissions() {
+    if (!selectedRoleId) return;
+    setSavingRole(true);
+    try {
+      await apiClient.put(`/staff/roles/${selectedRoleId}`, {
+        permissions_json: rolePerms,
+      });
+      await loadAllBase();
+      notify('success', 'Role permissions updated.');
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Failed to update permissions');
+    } finally {
+      setSavingRole(false);
+    }
+  }
+
+  async function handleCreateCustomRole(e) {
+    e.preventDefault();
+    if (!newRoleName.trim()) return;
+    try {
+      const { data } = await apiClient.post('/staff/roles', {
+        name: newRoleName.trim(),
+        description: 'Custom shop role',
+        permissions_json: {
+          pos: { view: true, create: false, edit: false, delete: false },
+          inventory: { view: true, create: false, edit: false, delete: false },
+          reports: { view: false, profit: false, landing_cost: false },
+        },
+      });
+      setNewRoleName('');
+      await loadAllBase();
+      setSelectedRoleId(data.role.id);
+      setRolePerms(data.role.permissions_json);
+      notify('success', `Custom role ${data.role.name} created.`);
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Failed to create role');
+    }
+  }
+
+  async function handleSelfCheck(action) {
+    try {
+      await apiClient.post('/staff/attendance/check-in', { action });
+      await loadAttendance(attDate);
+      notify('success', action === 'CHECK_IN' ? 'Checked in for today.' : 'Checked out.');
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Attendance action failed');
+    }
+  }
+
+  async function handleMarkAttendance(userId, status) {
+    try {
+      await apiClient.post('/staff/attendance/manual', {
+        user_id: userId,
+        attendance_date: attDate,
+        status,
+      });
+      await loadAttendance(attDate);
+      notify('success', `Marked ${status}.`);
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Failed to mark attendance');
+    }
+  }
+
+  async function handleApplyLeave(e) {
+    e.preventDefault();
+    try {
+      await apiClient.post('/staff/leaves', leaveForm);
+      setLeaveModalOpen(false);
+      setLeaveForm({ ...leaveForm, reason: '' });
+      await loadLeaves();
+      notify('success', 'Leave request submitted.');
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Failed to submit leave');
+    }
+  }
+
+  async function handleLeaveDecision(id, status) {
+    try {
+      await apiClient.patch(`/staff/leaves/${id}/status`, { status });
+      await loadLeaves();
+      notify('success', `Leave ${status.toLowerCase()}.`);
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Failed to update leave');
+    }
+  }
+
+  async function handlePaySalary(e) {
+    e.preventDefault();
+    if (!payModalUser) return;
+    try {
+      await apiClient.post('/staff/salaries', {
+        user_id: payModalUser.id,
+        salary_month: salaryMonth,
+        base_salary: Number(payForm.base_salary) || 0,
+        advance_amount: Number(payForm.advance_amount) || 0,
+        deductions: Number(payForm.deductions) || 0,
+        payment_mode: payForm.payment_mode,
+        notes: payForm.notes,
+      });
+      setPayModalUser(null);
+      await loadSalaries(salaryMonth);
+      notify('success', `Salary paid for ${payModalUser.full_name} and posted to expenses.`);
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Failed to pay salary');
+    }
+  }
+
+  async function handleForceLogout(deviceId) {
+    try {
+      await apiClient.post(`/staff/devices/${deviceId}/logout`);
+      await loadAllBase();
+      notify('success', 'Device session forced out.');
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Failed to logout device');
+    }
+  }
+
+  async function handleOwnershipTransfer(e) {
+    e.preventDefault();
+    try {
+      await apiClient.post('/staff/ownership-transfer', transferForm);
+      setTransferModalOpen(false);
+      setTransferForm({ to_name: '', to_mobile: '' });
+      notify('success', 'Ownership transfer request submitted (PENDING Super Admin approval).');
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Failed to submit ownership transfer');
+    }
+  }
+
+  const netPayPreview =
+    (Number(payForm.base_salary) || 0) -
+    (Number(payForm.advance_amount) || 0) -
+    (Number(payForm.deductions) || 0);
+
+  return (
+    <div className="space-y-6">
+      {/* Page Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 className="text-2xl font-bold text-slate-900">Staff, Roles &amp; Payroll</h2>
+          <p className="text-sm text-slate-500">
+            Manage store team, granular role permissions, attendance, leaves, and monthly salaries.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          {profile?.user?.role === 'OWNER' && (
+            <button
+              type="button"
+              onClick={() => setTransferModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-800 hover:bg-amber-100 cursor-pointer"
+            >
+              <Shield className="w-3.5 h-3.5" />
+              Ownership Transfer
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setAddDrawerOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
+          >
+            <UserPlus className="w-4 h-4" />
+            Add Staff
+          </button>
+        </div>
+      </div>
+
+      {feedback.text && (
+        <div
+          className={`flex items-center gap-2 rounded-lg border p-3 text-sm ${
+            feedback.type === 'error'
+              ? 'border-red-200 bg-red-50 text-red-700'
+              : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+          }`}
+        >
+          {feedback.type === 'error' ? (
+            <AlertCircle className="w-4 h-4 shrink-0" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+          )}
+          <span>{feedback.text}</span>
+        </div>
+      )}
+
+      {/* 5 Horizontal Tabs */}
+      <div className="border-b border-slate-200 flex flex-wrap gap-6">
+        {TABS.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setActiveTab(tab.id)}
+            className={`pb-3 text-sm font-semibold border-b-2 transition cursor-pointer ${
+              activeTab === tab.id
+                ? 'border-[#0F3D91] text-[#0F3D91]'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {/* TAB 1: Staff Directory */}
+      {activeTab === 'directory' && (
+        <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
+              <tr>
+                <th className="px-4 py-3">Name &amp; Mobile</th>
+                <th className="px-4 py-3">Role</th>
+                <th className="px-4 py-3">Multi-Shop Access</th>
+                <th className="px-4 py-3">Base Salary</th>
+                <th className="px-4 py-3">Status</th>
+                <th className="px-4 py-3 text-right">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {staffList.map((s) => (
+                <tr key={s.id}>
+                  <td className="px-4 py-3">
+                    <p className="font-semibold text-slate-900">{s.full_name}</p>
+                    <p className="text-xs text-slate-500">
+                      {s.phone} {s.designation ? `• ${s.designation}` : ''}
+                    </p>
+                  </td>
+                  <td className="px-4 py-3">
+                    <span className="rounded-full bg-blue-50 border border-blue-200 px-2.5 py-0.5 text-xs font-semibold text-[#0F3D91]">
+                      {s.role_name}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3">
+                    <div className="flex flex-wrap gap-1">
+                      {(s.shop_access || []).map((sa) => (
+                        <span
+                          key={sa.shop_id}
+                          className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700"
+                        >
+                          {sa.shop_code}
+                        </span>
+                      ))}
+                    </div>
+                  </td>
+                  <td className="px-4 py-3 font-medium text-slate-800">
+                    ₹{Number(s.base_salary || 0).toLocaleString('en-IN')}
+                  </td>
+                  <td className="px-4 py-3">
+                    <span
+                      className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                        s.is_active
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : 'bg-slate-100 text-slate-500'
+                      }`}
+                    >
+                      {s.is_active ? 'Active' : 'Inactive'}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3 text-right">
+                    {s.role_name !== 'OWNER' && (
+                      <button
+                        type="button"
+                        onClick={() => handleToggleStatus(s)}
+                        className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      >
+                        {s.is_active ? 'Deactivate' : 'Activate'}
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* TAB 2: Roles & Permissions */}
+      {activeTab === 'roles' && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+          <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
+            <h3 className="text-sm font-bold text-slate-900">Roles</h3>
+            <div className="space-y-1.5">
+              {roles.map((r) => (
+                <button
+                  key={r.id}
+                  type="button"
+                  onClick={() => handleSelectRole(r.id)}
+                  className={`w-full text-left rounded-lg px-3 py-2 text-xs font-semibold transition cursor-pointer ${
+                    selectedRoleId === r.id
+                      ? 'bg-[#0F3D91] text-white'
+                      : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  {r.name}
+                </button>
+              ))}
+            </div>
+            <form onSubmit={handleCreateCustomRole} className="pt-2 border-t border-slate-100 flex gap-2">
+              <input
+                type="text"
+                value={newRoleName}
+                onChange={(e) => setNewRoleName(e.target.value)}
+                placeholder="New custom role..."
+                className="flex-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-[#0F3D91] focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+            </form>
+          </div>
+
+          <div className="lg:col-span-2 bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900">
+                Permission Matrix — {roles.find((r) => r.id === selectedRoleId)?.name}
+              </h3>
+              <button
+                type="button"
+                disabled={savingRole}
+                onClick={handleSaveRolePermissions}
+                className="rounded-lg bg-[#0F3D91] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#0c3176] disabled:opacity-60 cursor-pointer"
+              >
+                {savingRole ? 'Saving...' : 'Save Permissions'}
+              </button>
+            </div>
+
+            <table className="w-full text-xs">
+              <thead className="bg-slate-50 text-slate-500 uppercase">
+                <tr>
+                  <th className="px-3 py-2 text-left">Module</th>
+                  <th className="px-3 py-2 text-center">View</th>
+                  <th className="px-3 py-2 text-center">Create</th>
+                  <th className="px-3 py-2 text-center">Edit</th>
+                  <th className="px-3 py-2 text-center">Delete</th>
+                  <th className="px-3 py-2 text-center">Profit / Cost</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {PERMISSION_MODULES.map((mod) => (
+                  <tr key={mod.key}>
+                    <td className="px-3 py-2.5 font-medium text-slate-800">{mod.label}</td>
+                    {['view', 'create', 'edit', 'delete'].map((act) => (
+                      <td key={act} className="px-3 py-2.5 text-center">
+                        {!mod.isSpecial || act === 'view' ? (
+                          <input
+                            type="checkbox"
+                            checked={Boolean(rolePerms[mod.key]?.[act])}
+                            onChange={() => togglePerm(mod.key, act)}
+                            className="h-4 w-4 accent-[#0F3D91]"
+                          />
+                        ) : (
+                          <span className="text-slate-300">—</span>
+                        )}
+                      </td>
+                    ))}
+                    <td className="px-3 py-2.5 text-center">
+                      {mod.isSpecial ? (
+                        <input
+                          type="checkbox"
+                          aria-label="View Profit and Cost"
+                          checked={Boolean(rolePerms.reports?.profit)}
+                          onChange={() => {
+                            const nextVal = !rolePerms.reports?.profit;
+                            setRolePerms((prev) => ({
+                              ...prev,
+                              reports: {
+                                ...(prev.reports || {}),
+                                profit: nextVal,
+                                landing_cost: nextVal,
+                              },
+                            }));
+                          }}
+                          className="h-4 w-4 accent-[#0F3D91]"
+                        />
+                      ) : (
+                        <span className="text-slate-300">—</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: Daily Attendance */}
+      {activeTab === 'attendance' && (
+        <div className="space-y-4">
+          <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <Clock className="w-5 h-5 text-[#0F3D91]" />
+              <div>
+                <p className="text-sm font-bold text-slate-900">Today&apos;s Self Check-In / Out</p>
+                <p className="text-xs text-slate-600">
+                  Status: {myToday?.status || 'Not checked in yet'}
+                </p>
+              </div>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => handleSelfCheck('CHECK_IN')}
+                className="rounded-lg bg-[#0F3D91] px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
+              >
+                Check In
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSelfCheck('CHECK_OUT')}
+                className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Check Out
+              </button>
+            </div>
+          </div>
+
+          <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900">Attendance Register</h3>
+              <input
+                type="date"
+                value={attDate}
+                onChange={(e) => {
+                  setAttDate(e.target.value);
+                  loadAttendance(e.target.value);
+                }}
+                className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+              />
+            </div>
+
+            <table className="w-full text-sm text-left">
+              <thead className="bg-slate-50 text-xs uppercase text-slate-500">
+                <tr>
+                  <th className="px-4 py-2.5">Staff</th>
+                  <th className="px-4 py-2.5">Status</th>
+                  <th className="px-4 py-2.5 text-right">Quick Mark</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {attRecords.map((rec) => (
+                  <tr key={rec.user_id}>
+                    <td className="px-4 py-3">
+                      <p className="font-semibold text-slate-900">{rec.full_name}</p>
+                      <p className="text-xs text-slate-500">{rec.role_name}</p>
+                    </td>
+                    <td className="px-4 py-3">
+                      <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700">
+                        {rec.status || 'UNMARKED'}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-right space-x-1.5">
+                      {['PRESENT', 'ABSENT', 'HALF_DAY', 'LATE'].map((st) => (
+                        <button
+                          key={st}
+                          type="button"
+                          onClick={() => handleMarkAttendance(rec.user_id, st)}
+                          className={`rounded px-2 py-1 text-[11px] font-semibold border cursor-pointer ${
+                            rec.status === st
+                              ? 'bg-[#0F3D91] text-white border-[#0F3D91]'
+                              : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
+                          }`}
+                        >
+                          {st.replace('_', ' ')}
+                        </button>
+                      ))}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: Leave Requests */}
+      {activeTab === 'leaves' && (
+        <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-bold text-slate-900">Leave Requests</h3>
+            <button
+              type="button"
+              onClick={() => setLeaveModalOpen(true)}
+              className="rounded-lg bg-[#0F3D91] px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
+            >
+              + Apply Leave
+            </button>
+          </div>
+
+          <table className="w-full text-sm text-left">
+            <thead className="bg-slate-50 text-xs uppercase text-slate-500">
+              <tr>
+                <th className="px-4 py-2.5">Staff</th>
+                <th className="px-4 py-2.5">Dates &amp; Type</th>
+                <th className="px-4 py-2.5">Reason</th>
+                <th className="px-4 py-2.5">Status</th>
+                <th className="px-4 py-2.5 text-right">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {leaves.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="px-4 py-6 text-center text-xs text-slate-500">
+                    No leave requests yet.
+                  </td>
+                </tr>
+              ) : (
+                leaves.map((lv) => (
+                  <tr key={lv.id}>
+                    <td className="px-4 py-3 font-medium text-slate-900">{lv.full_name}</td>
+                    <td className="px-4 py-3 text-xs text-slate-600">
+                      {lv.leave_type} ({lv.from_date?.slice(0, 10)} → {lv.to_date?.slice(0, 10)})
+                    </td>
+                    <td className="px-4 py-3 text-xs text-slate-600">{lv.reason}</td>
+                    <td className="px-4 py-3">
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                          lv.status === 'APPROVED'
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : lv.status === 'REJECTED'
+                            ? 'bg-red-50 text-red-700'
+                            : 'bg-amber-50 text-amber-700'
+                        }`}
+                      >
+                        {lv.status}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-right space-x-2">
+                      {lv.status === 'PENDING' && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleLeaveDecision(lv.id, 'APPROVED')}
+                            className="rounded bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white cursor-pointer"
+                          >
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleLeaveDecision(lv.id, 'REJECTED')}
+                            className="rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white cursor-pointer"
+                          >
+                            Reject
+                          </button>
+                        </>
+                      )}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* TAB 5: Monthly Salary & Slips */}
+      {activeTab === 'salaries' && (
+        <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-bold text-slate-900">Monthly Salary &amp; Slips</h3>
+            <input
+              type="month"
+              value={salaryMonth}
+              onChange={(e) => {
+                setSalaryMonth(e.target.value);
+                loadSalaries(e.target.value);
+              }}
+              className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+            />
+          </div>
+
+          <table className="w-full text-sm text-left">
+            <thead className="bg-slate-50 text-xs uppercase text-slate-500">
+              <tr>
+                <th className="px-4 py-2.5">Staff</th>
+                <th className="px-4 py-2.5">Base</th>
+                <th className="px-4 py-2.5">Advance</th>
+                <th className="px-4 py-2.5">Deductions</th>
+                <th className="px-4 py-2.5">Net Payable</th>
+                <th className="px-4 py-2.5 text-right">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {staffList.map((s) => {
+                const paid = salaries.find((sal) => sal.user_id === s.id);
+                return (
+                  <tr key={s.id}>
+                    <td className="px-4 py-3">
+                      <p className="font-semibold text-slate-900">{s.full_name}</p>
+                      <p className="text-xs text-slate-500">{s.role_name}</p>
+                    </td>
+                    <td className="px-4 py-3">
+                      ₹{Number(paid ? paid.base_salary : s.base_salary || 0).toLocaleString('en-IN')}
+                    </td>
+                    <td className="px-4 py-3">
+                      ₹{Number(paid?.advance_amount || 0).toLocaleString('en-IN')}
+                    </td>
+                    <td className="px-4 py-3">
+                      ₹{Number(paid?.deductions || 0).toLocaleString('en-IN')}
+                    </td>
+                    <td className="px-4 py-3 font-bold text-slate-900">
+                      ₹
+                      {Number(paid ? paid.net_payable : s.base_salary || 0).toLocaleString('en-IN')}
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      {paid ? (
+                        <button
+                          type="button"
+                          onClick={() => setSlipRecord({ ...paid, shopName: activeShop?.name })}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          Salary Slip
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPayModalUser(s);
+                            setPayForm({
+                              base_salary: String(s.base_salary || 15000),
+                              advance_amount: '0',
+                              deductions: '0',
+                              payment_mode: 'CASH',
+                              notes: '',
+                            });
+                          }}
+                          className="rounded-lg bg-[#0F3D91] px-3 py-1 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
+                        >
+                          Pay Salary
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* Active Devices Card */}
+      <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
+        <div className="flex items-center gap-2">
+          <Laptop className="w-4 h-4 text-[#0F3D91]" />
+          <h3 className="text-sm font-bold text-slate-900">Active Devices &amp; Sessions</h3>
+        </div>
+        <div className="divide-y divide-slate-100">
+          {devices.map((d) => (
+            <div key={d.id} className="py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div>
+                <p className="font-semibold text-slate-800">
+                  {d.full_name} ({d.role_name}) — {d.device_name || 'Desktop App'}
+                </p>
+                <p className="text-slate-500">
+                  IP: {d.ip_address} &bull; Last login: {new Date(d.last_login_at).toLocaleString()}
+                </p>
+              </div>
+              {d.is_active ? (
+                <button
+                  type="button"
+                  onClick={() => handleForceLogout(d.id)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 font-semibold text-red-700 hover:bg-red-100 cursor-pointer"
+                >
+                  <LogOut className="w-3 h-3" />
+                  Force Logout
+                </button>
+              ) : (
+                <span className="text-slate-400 font-medium">Logged Out</span>
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Add Staff Slide-over Drawer */}
+      {addDrawerOpen && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/40">
+          <div className="w-full max-w-md bg-white h-full overflow-y-auto p-6 shadow-xl flex flex-col justify-between">
+            <div>
+              <div className="flex items-center justify-between pb-4 border-b border-slate-200">
+                <h3 className="text-lg font-bold text-slate-900">Add Staff Member</h3>
+                <button
+                  type="button"
+                  onClick={() => setAddDrawerOpen(false)}
+                  className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <form id="add-staff-form" onSubmit={handleCreateStaff} className="mt-4 space-y-3.5">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Full Name *</label>
+                  <input
+                    type="text"
+                    required
+                    value={newStaff.full_name}
+                    onChange={(e) => setNewStaff({ ...newStaff, full_name: e.target.value })}
+                    placeholder="e.g. Rohan Sharma"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Mobile Number *</label>
+                  <input
+                    type="tel"
+                    required
+                    maxLength={10}
+                    value={newStaff.phone}
+                    onChange={(e) =>
+                      setNewStaff({ ...newStaff, phone: e.target.value.replace(/\D/g, '') })
+                    }
+                    placeholder="10-digit mobile"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Role *</label>
+                    <select
+                      value={newStaff.role_id}
+                      onChange={(e) => setNewStaff({ ...newStaff, role_id: e.target.value })}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                    >
+                      {roles.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Base Salary (₹)</label>
+                    <input
+                      type="number"
+                      value={newStaff.base_salary}
+                      onChange={(e) => setNewStaff({ ...newStaff, base_salary: e.target.value })}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Designation</label>
+                  <input
+                    type="text"
+                    value={newStaff.designation}
+                    onChange={(e) => setNewStaff({ ...newStaff, designation: e.target.value })}
+                    placeholder="e.g. POS Cashier"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Temp Password *</label>
+                  <input
+                    type="text"
+                    required
+                    minLength={6}
+                    value={newStaff.password}
+                    onChange={(e) => setNewStaff({ ...newStaff, password: e.target.value })}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Shop Access</label>
+                  <div className="space-y-1.5">
+                    {ownerShops.map((sh) => (
+                      <label key={sh.id} className="flex items-center gap-2 text-xs text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={newStaff.shop_ids.includes(sh.id)}
+                          onChange={(e) => {
+                            const next = e.target.checked
+                              ? [...newStaff.shop_ids, sh.id]
+                              : newStaff.shop_ids.filter((id) => id !== sh.id);
+                            setNewStaff({ ...newStaff, shop_ids: next });
+                          }}
+                        />
+                        {sh.name} ({sh.shop_code})
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              </form>
+            </div>
+
+            <div className="pt-4 border-t border-slate-200 flex gap-3">
+              <button
+                type="button"
+                onClick={() => setAddDrawerOpen(false)}
+                className="flex-1 rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                form="add-staff-form"
+                disabled={creatingStaff}
+                className="flex-1 rounded-lg bg-[#0F3D91] px-4 py-2 text-sm font-semibold text-white cursor-pointer"
+              >
+                {creatingStaff ? 'Saving...' : 'Create Staff'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Pay Salary Modal */}
+      {payModalUser && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
+          <form
+            onSubmit={handlePaySalary}
+            className="bg-white rounded-xl max-w-md w-full p-6 space-y-4 shadow-xl"
+          >
+            <h3 className="text-lg font-bold text-slate-900">
+              Pay Salary — {payModalUser.full_name} ({salaryMonth})
+            </h3>
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Base (₹)</label>
+                <input
+                  type="number"
+                  value={payForm.base_salary}
+                  onChange={(e) => setPayForm({ ...payForm, base_salary: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Advance (₹)</label>
+                <input
+                  type="number"
+                  value={payForm.advance_amount}
+                  onChange={(e) => setPayForm({ ...payForm, advance_amount: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Deductions (₹)</label>
+                <input
+                  type="number"
+                  value={payForm.deductions}
+                  onChange={(e) => setPayForm({ ...payForm, deductions: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
+                />
+              </div>
+            </div>
+            <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 flex justify-between text-sm font-bold">
+              <span>Net Payable:</span>
+              <span className="text-[#0F3D91]">₹{netPayPreview.toLocaleString('en-IN')}</span>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Payment Mode</label>
+              <select
+                value={payForm.payment_mode}
+                onChange={(e) => setPayForm({ ...payForm, payment_mode: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+              >
+                <option value="CASH">Cash</option>
+                <option value="UPI">UPI</option>
+                <option value="BANK_TRANSFER">Bank Transfer</option>
+              </select>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setPayModalUser(null)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white cursor-pointer"
+              >
+                Confirm &amp; Pay Salary
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Printable Salary Slip Modal */}
+      {slipRecord && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
+          <div className="bg-white rounded-xl max-w-md w-full p-6 space-y-4 shadow-xl">
+            <div className="border-b border-slate-200 pb-3 flex justify-between items-center">
+              <div>
+                <h3 className="font-bold text-slate-900">{slipRecord.shopName}</h3>
+                <p className="text-xs text-slate-500">Salary Slip — {slipRecord.salary_month}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSlipRecord(null)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="text-sm space-y-1.5">
+              <p><strong>Employee:</strong> {slipRecord.full_name} ({slipRecord.role_name})</p>
+              <p><strong>Base Salary:</strong> ₹{Number(slipRecord.base_salary).toLocaleString('en-IN')}</p>
+              <p><strong>Advance Adjusted:</strong> -₹{Number(slipRecord.advance_amount).toLocaleString('en-IN')}</p>
+              <p><strong>Deductions:</strong> -₹{Number(slipRecord.deductions).toLocaleString('en-IN')}</p>
+              <p className="text-base font-bold text-[#0F3D91] pt-2 border-t border-slate-100">
+                Net Paid: ₹{Number(slipRecord.net_payable).toLocaleString('en-IN')} ({slipRecord.payment_mode})
+              </p>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                Print Slip
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Apply Leave Modal */}
+      {leaveModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
+          <form
+            onSubmit={handleApplyLeave}
+            className="bg-white rounded-xl max-w-md w-full p-6 space-y-4 shadow-xl"
+          >
+            <h3 className="text-lg font-bold text-slate-900">Apply Leave</h3>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Leave Type</label>
+              <select
+                value={leaveForm.leave_type}
+                onChange={(e) => setLeaveForm({ ...leaveForm, leave_type: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+              >
+                <option value="CASUAL">Casual</option>
+                <option value="SICK">Sick</option>
+                <option value="EARNED">Earned</option>
+                <option value="UNPAID">Unpaid</option>
+              </select>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">From</label>
+                <input
+                  type="date"
+                  required
+                  value={leaveForm.from_date}
+                  onChange={(e) => setLeaveForm({ ...leaveForm, from_date: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">To</label>
+                <input
+                  type="date"
+                  required
+                  value={leaveForm.to_date}
+                  onChange={(e) => setLeaveForm({ ...leaveForm, to_date: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Reason</label>
+              <textarea
+                rows={2}
+                required
+                value={leaveForm.reason}
+                onChange={(e) => setLeaveForm({ ...leaveForm, reason: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setLeaveModalOpen(false)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white cursor-pointer"
+              >
+                Submit Leave
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Ownership Transfer Modal */}
+      {transferModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
+          <form
+            onSubmit={handleOwnershipTransfer}
+            className="bg-white rounded-xl max-w-md w-full p-6 space-y-4 shadow-xl"
+          >
+            <h3 className="text-lg font-bold text-slate-900">Request Ownership Transfer</h3>
+            <p className="text-xs text-slate-500">
+              Creates a PENDING transfer request for Super Admin approval.
+            </p>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">New Owner Name</label>
+              <input
+                type="text"
+                required
+                value={transferForm.to_name}
+                onChange={(e) => setTransferForm({ ...transferForm, to_name: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">New Owner Mobile</label>
+              <input
+                type="tel"
+                required
+                maxLength={10}
+                value={transferForm.to_mobile}
+                onChange={(e) =>
+                  setTransferForm({ ...transferForm, to_mobile: e.target.value.replace(/\D/g, '') })
+                }
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setTransferModalOpen(false)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-amber-600 px-4 py-2 text-xs font-semibold text-white cursor-pointer"
+              >
+                Submit Transfer Request
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function StaffManagementPage() {
+  return (
+    <AppShell>
+      {({ profile, activeShop }) => (
+        <StaffManagementContent profile={profile} activeShop={activeShop} />
+      )}
+    </AppShell>
+  );
+}

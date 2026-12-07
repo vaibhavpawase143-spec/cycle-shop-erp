@@ -1,0 +1,60 @@
+const express = require('express');
+const { authenticateJwt } = require('../middleware/authRls');
+const {
+  listStaff,
+  createStaff,
+  updateStaff,
+  toggleStaffStatus,
+  listRoles,
+  createRole,
+  updateRole,
+  getAttendance,
+  selfCheckInOut,
+  markManualAttendance,
+  listLeaves,
+  applyLeave,
+  updateLeaveStatus,
+  listSalaries,
+  paySalary,
+  listDevices,
+  forceLogoutDevice,
+  requestOwnershipTransfer,
+} = require('../controllers/staff.controller');
+
+const router = express.Router();
+
+router.use(authenticateJwt);
+
+// Roles & Permissions
+router.get('/roles', listRoles);
+router.post('/roles', createRole);
+router.put('/roles/:id', updateRole);
+
+// Attendance
+router.get('/attendance', getAttendance);
+router.post('/attendance/check-in', selfCheckInOut);
+router.post('/attendance/manual', markManualAttendance);
+
+// Leaves
+router.get('/leaves', listLeaves);
+router.post('/leaves', applyLeave);
+router.patch('/leaves/:id/status', updateLeaveStatus);
+
+// Monthly Salary
+router.get('/salaries', listSalaries);
+router.post('/salaries', paySalary);
+
+// Active Devices & Security
+router.get('/devices', listDevices);
+router.post('/devices/:id/logout', forceLogoutDevice);
+
+// Ownership Transfer
+router.post('/ownership-transfer', requestOwnershipTransfer);
+
+// Staff Directory (keep :id routes last)
+router.get('/', listStaff);
+router.post('/', createStaff);
+router.put('/:id', updateStaff);
+router.patch('/:id/status', toggleStaffStatus);
+
+module.exports = router;

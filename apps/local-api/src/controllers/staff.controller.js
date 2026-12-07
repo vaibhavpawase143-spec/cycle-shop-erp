@@ -1,0 +1,868 @@
+const crypto = require('crypto');
+const bcrypt = require('bcryptjs');
+const { withShopRls } = require('../middleware/authRls');
+
+const MOBILE_REGEX = /^[6-9]\d{9}$/;
+
+async function enqueueSync(client, shopId, entityType, entityId, operation, payload) {
+  await client.query(
+    `INSERT INTO sync_queue (id, shop_id, entity_type, entity_id, operation, payload, status)
+     VALUES ($1, $2, $3, $4, $5, $6::jsonb, 'PENDING')`,
+    [crypto.randomUUID(), shopId, entityType, entityId, operation, JSON.stringify(payload)]
+  );
+}
+
+async function resolveActiveFirmId(client, shopId, tokenFirmId) {
+  if (tokenFirmId) return tokenFirmId;
+  const res = await client.query(
+    `SELECT firm_id FROM shop_firm_map WHERE shop_id = $1 ORDER BY is_default DESC LIMIT 1`,
+    [shopId]
+  );
+  return res.rows[0]?.firm_id || null;
+}
+
+// ----------------------------------------------------------------------------
+// 1. Staff Directory & Multi-Shop Access
+// ----------------------------------------------------------------------------
+
+async function listStaff(req, res) {
+  const { shop_id: shopId, owner_id: ownerId } = req.user;
+  try {
+    const data = await withShopRls(shopId, async (client) => {
+      const staffRes = await client.query(
+        `SELECT u.id, u.shop_id, u.owner_id, u.role_id, r.name AS role_name,
+                u.full_name, u.username, u.phone, u.email,
+                u.designation, u.joining_date, u.base_salary, u.emergency_contact, u.address,
+                u.is_active, u.created_at
+         FROM users u
+         JOIN roles r ON r.id = u.role_id
+         WHERE u.shop_id = $1
+            OR EXISTS (
+              SELECT 1 FROM user_shop_access usa
+              WHERE usa.user_id = u.id AND usa.shop_id = $1
+            )
+         ORDER BY (r.name = 'OWNER') DESC, u.created_at ASC`,
+        [shopId]
+      );
+
+      const userIds = staffRes.rows.map((u) => u.id);
+      let accessMap = {};
+      if (userIds.length > 0) {
+        const accessRes = await client.query(
+          `SELECT usa.user_id, s.id AS shop_id, s.name AS shop_name, s.code AS shop_code
+           FROM user_shop_access usa
+           JOIN shops s ON s.id = usa.shop_id
+           WHERE usa.user_id = ANY($1::uuid[])`,
+          [userIds]
+        );
+        for (const row of accessRes.rows) {
+          if (!accessMap[row.user_id]) accessMap[row.user_id] = [];
+          accessMap[row.user_id].push({
+            shop_id: row.shop_id,
+            shop_name: row.shop_name,
+            shop_code: row.shop_code,
+          });
+        }
+      }
+
+      const ownerShopsRes = await client.query(
+        `SELECT id, name, code AS shop_code
+         FROM shops
+         WHERE id = $1 OR owner_id = $2
+         ORDER BY created_at ASC`,
+        [shopId, ownerId || null]
+      );
+
+      return {
+        staff: staffRes.rows.map((u) => ({
+          ...u,
+          shop_access: accessMap[u.id] || [],
+        })),
+        owner_shops: ownerShopsRes.rows,
+      };
+    });
+
+    return res.json(data);
+  } catch (err) {
+    console.error('listStaff error:', err);
+    return res.status(500).json({ error: 'Failed to load staff directory' });
+  }
+}
+
+async function createStaff(req, res) {
+  const { shop_id: shopId, owner_id: ownerId } = req.user;
+  const {
+    full_name,
+    phone,
+    email = '',
+    password,
+    role_id,
+    designation = '',
+    joining_date,
+    base_salary = 0,
+    emergency_contact = '',
+    address = '',
+    shop_ids = [],
+  } = req.body || {};
+
+  const cleanName = String(full_name || '').trim();
+  const cleanPhone = String(phone || '').trim();
+  const tempPassword = String(password || '123456');
+
+  if (!cleanName || !MOBILE_REGEX.test(cleanPhone) || !role_id) {
+    return res.status(400).json({
+      error: 'Full name, valid 10-digit mobile number, and role are required',
+    });
+  }
+  if (tempPassword.length < 6) {
+    return res.status(400).json({ error: 'Password must be at least 6 characters' });
+  }
+
+  const targetShopIds = Array.isArray(shop_ids) && shop_ids.length > 0
+    ? [...new Set([shopId, ...shop_ids])]
+    : [shopId];
+
+  const userId = crypto.randomUUID();
+
+  try {
+    const created = await withShopRls(shopId, async (client) => {
+      const existing = await client.query(
+        `SELECT id FROM users WHERE phone = $1 OR username = $1 LIMIT 1`,
+        [cleanPhone]
+      );
+      if (existing.rows.length > 0) {
+        const err = new Error('A staff member or user with this mobile number already exists');
+        err.statusCode = 409;
+        throw err;
+      }
+
+      const passwordHash = await bcrypt.hash(tempPassword, 10);
+
+      const userRes = await client.query(
+        `INSERT INTO users (
+           id, shop_id, owner_id, role_id, full_name, username, email, phone,
+           password_hash, designation, joining_date, base_salary, emergency_contact, address
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, COALESCE($11::date, CURRENT_DATE), $12, $13, $14)
+         RETURNING id, shop_id, owner_id, role_id, full_name, username, email, phone,
+                   designation, joining_date, base_salary, emergency_contact, address, is_active, created_at`,
+        [
+          userId,
+          shopId,
+          ownerId || null,
+          role_id,
+          cleanName,
+          cleanPhone,
+          String(email || '').trim() || null,
+          cleanPhone,
+          passwordHash,
+          String(designation || '').trim() || null,
+          joining_date || null,
+          Number(base_salary) || 0,
+          String(emergency_contact || '').trim() || null,
+          String(address || '').trim() || null,
+        ]
+      );
+      const user = userRes.rows[0];
+
+      // Assign multi-shop access (temporarily set RLS context per shop if needed)
+      for (const targetId of targetShopIds) {
+        await client.query("SELECT set_config('app.current_shop_id', $1, true)", [targetId]);
+        await client.query(
+          `INSERT INTO user_shop_access (id, user_id, shop_id, role_id, is_default)
+           VALUES ($1, $2, $3, $4, $5)
+           ON CONFLICT (user_id, shop_id) DO UPDATE SET role_id = EXCLUDED.role_id`,
+          [crypto.randomUUID(), userId, targetId, role_id, targetId === shopId]
+        );
+      }
+      // Restore active shop RLS context
+      await client.query("SELECT set_config('app.current_shop_id', $1, true)", [shopId]);
+
+      await enqueueSync(client, shopId, 'users', userId, 'INSERT', {
+        ...user,
+        shop_ids: targetShopIds,
+      });
+
+      return user;
+    });
+
+    return res.status(201).json({ staff: created });
+  } catch (err) {
+    if (err.statusCode === 409) {
+      return res.status(409).json({ error: err.message });
+    }
+    console.error('createStaff error:', err);
+    return res.status(500).json({ error: 'Failed to create staff member' });
+  }
+}
+
+async function updateStaff(req, res) {
+  const { shop_id: shopId } = req.user;
+  const { id } = req.params;
+  const body = req.body || {};
+
+  try {
+    const updated = await withShopRls(shopId, async (client) => {
+      const existingRes = await client.query(
+        `SELECT * FROM users WHERE id = $1 AND shop_id = $2 LIMIT 1`,
+        [id, shopId]
+      );
+      if (existingRes.rows.length === 0) return null;
+      const curr = existingRes.rows[0];
+
+      const nextRoleId = body.role_id || curr.role_id;
+      const updateRes = await client.query(
+        `UPDATE users
+         SET full_name = $1,
+             email = $2,
+             role_id = $3,
+             designation = $4,
+             joining_date = COALESCE($5::date, joining_date),
+             base_salary = $6,
+             emergency_contact = $7,
+             address = $8,
+             updated_at = NOW()
+         WHERE id = $9 AND shop_id = $10
+         RETURNING id, shop_id, owner_id, role_id, full_name, username, email, phone,
+                   designation, joining_date, base_salary, emergency_contact, address, is_active`,
+        [
+          body.full_name !== undefined ? String(body.full_name).trim() : curr.full_name,
+          body.email !== undefined ? String(body.email || '').trim() || null : curr.email,
+          nextRoleId,
+          body.designation !== undefined ? String(body.designation || '').trim() || null : curr.designation,
+          body.joining_date || null,
+          body.base_salary !== undefined ? Number(body.base_salary) || 0 : curr.base_salary,
+          body.emergency_contact !== undefined
+            ? String(body.emergency_contact || '').trim() || null
+            : curr.emergency_contact,
+          body.address !== undefined ? String(body.address || '').trim() || null : curr.address,
+          id,
+          shopId,
+        ]
+      );
+
+      if (Array.isArray(body.shop_ids) && body.shop_ids.length > 0) {
+        const targetIds = [...new Set([shopId, ...body.shop_ids])];
+        for (const targetId of targetIds) {
+          await client.query("SELECT set_config('app.current_shop_id', $1, true)", [targetId]);
+          await client.query(
+            `INSERT INTO user_shop_access (id, user_id, shop_id, role_id, is_default)
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (user_id, shop_id) DO UPDATE SET role_id = EXCLUDED.role_id`,
+            [crypto.randomUUID(), id, targetId, nextRoleId, targetId === shopId]
+          );
+        }
+        await client.query("SELECT set_config('app.current_shop_id', $1, true)", [shopId]);
+      }
+
+      const row = updateRes.rows[0];
+      await enqueueSync(client, shopId, 'users', id, 'UPDATE', row);
+      return row;
+    });
+
+    if (!updated) {
+      return res.status(404).json({ error: 'Staff member not found' });
+    }
+    return res.json({ staff: updated });
+  } catch (err) {
+    console.error('updateStaff error:', err);
+    return res.status(500).json({ error: 'Failed to update staff member' });
+  }
+}
+
+async function toggleStaffStatus(req, res) {
+  const { shop_id: shopId, user_id: currentUserId } = req.user;
+  const { id } = req.params;
+  const { is_active } = req.body || {};
+
+  if (id === currentUserId) {
+    return res.status(400).json({ error: 'You cannot deactivate your own account' });
+  }
+
+  try {
+    const updated = await withShopRls(shopId, async (client) => {
+      const resUpdate = await client.query(
+        `UPDATE users
+         SET is_active = COALESCE($1, NOT is_active), updated_at = NOW()
+         WHERE id = $2 AND shop_id = $3
+         RETURNING id, full_name, is_active`,
+        [typeof is_active === 'boolean' ? is_active : null, id, shopId]
+      );
+      if (resUpdate.rows.length === 0) return null;
+      await enqueueSync(client, shopId, 'users', id, 'UPDATE', resUpdate.rows[0]);
+      return resUpdate.rows[0];
+    });
+
+    if (!updated) {
+      return res.status(404).json({ error: 'Staff member not found' });
+    }
+    return res.json({ staff: updated });
+  } catch (err) {
+    console.error('toggleStaffStatus error:', err);
+    return res.status(500).json({ error: 'Failed to update staff status' });
+  }
+}
+
+// ----------------------------------------------------------------------------
+// 2. Roles & Permissions
+// ----------------------------------------------------------------------------
+
+async function listRoles(req, res) {
+  const { shop_id: shopId } = req.user;
+  try {
+    const roles = await withShopRls(shopId, async (client) => {
+      const result = await client.query(
+        `SELECT id, name, description, is_system, shop_id, permissions_json
+         FROM roles
+         WHERE is_system = TRUE OR shop_id = $1
+         ORDER BY is_system DESC, name ASC`,
+        [shopId]
+      );
+      return result.rows;
+    });
+    return res.json({ roles });
+  } catch (err) {
+    console.error('listRoles error:', err);
+    return res.status(500).json({ error: 'Failed to load roles' });
+  }
+}
+
+async function createRole(req, res) {
+  const { shop_id: shopId } = req.user;
+  const { name, description = '', permissions_json = {} } = req.body || {};
+  const cleanName = String(name || '').trim().toUpperCase();
+
+  if (!cleanName) {
+    return res.status(400).json({ error: 'Role name is required' });
+  }
+
+  const roleId = crypto.randomUUID();
+  try {
+    const role = await withShopRls(shopId, async (client) => {
+      const result = await client.query(
+        `INSERT INTO roles (id, shop_id, name, description, is_system, permissions, permissions_json)
+         VALUES ($1, $2, $3, $4, FALSE, $5::jsonb, $5::jsonb)
+         RETURNING id, name, description, is_system, shop_id, permissions_json`,
+        [roleId, shopId, cleanName, String(description || '').trim(), JSON.stringify(permissions_json)]
+      );
+      await enqueueSync(client, shopId, 'roles', roleId, 'INSERT', result.rows[0]);
+      return result.rows[0];
+    });
+
+    return res.status(201).json({ role });
+  } catch (err) {
+    if (err.code === '23505') {
+      return res.status(409).json({ error: 'A role with this name already exists' });
+    }
+    console.error('createRole error:', err);
+    return res.status(500).json({ error: 'Failed to create role' });
+  }
+}
+
+async function updateRole(req, res) {
+  const { shop_id: shopId } = req.user;
+  const { id } = req.params;
+  const { permissions_json, description } = req.body || {};
+
+  if (!permissions_json || typeof permissions_json !== 'object') {
+    return res.status(400).json({ error: 'permissions_json object is required' });
+  }
+
+  try {
+    const role = await withShopRls(shopId, async (client) => {
+      const existing = await client.query(
+        `SELECT id, name FROM roles WHERE id = $1 AND (is_system = TRUE OR shop_id = $2) LIMIT 1`,
+        [id, shopId]
+      );
+      if (existing.rows.length === 0) return null;
+
+      const result = await client.query(
+        `UPDATE roles
+         SET permissions_json = $1::jsonb,
+             permissions = $1::jsonb,
+             description = COALESCE($2, description)
+         WHERE id = $3
+         RETURNING id, name, description, is_system, shop_id, permissions_json`,
+        [JSON.stringify(permissions_json), description ?? null, id]
+      );
+      await enqueueSync(client, shopId, 'roles', id, 'UPDATE', result.rows[0]);
+      return result.rows[0];
+    });
+
+    if (!role) {
+      return res.status(404).json({ error: 'Role not found' });
+    }
+    return res.json({ role });
+  } catch (err) {
+    console.error('updateRole error:', err);
+    return res.status(500).json({ error: 'Failed to update role permissions' });
+  }
+}
+
+// ----------------------------------------------------------------------------
+// 3. Attendance
+// ----------------------------------------------------------------------------
+
+async function getAttendance(req, res) {
+  const { shop_id: shopId, user_id: userId } = req.user;
+  const date = String(req.query.date || new Date().toISOString().slice(0, 10));
+
+  try {
+    const data = await withShopRls(shopId, async (client) => {
+      const rowsRes = await client.query(
+        `SELECT u.id AS user_id, u.full_name, u.designation, r.name AS role_name,
+                sa.id AS attendance_id, sa.attendance_date, sa.status,
+                sa.check_in_at, sa.check_out_at, sa.notes
+         FROM users u
+         JOIN roles r ON r.id = u.role_id
+         LEFT JOIN staff_attendance sa
+           ON sa.user_id = u.id AND sa.shop_id = $1 AND sa.attendance_date = $2::date
+         WHERE u.shop_id = $1 AND u.is_active = TRUE
+         ORDER BY u.full_name ASC`,
+        [shopId, date]
+      );
+
+      const myRecord = rowsRes.rows.find((row) => row.user_id === userId) || null;
+      return { date, records: rowsRes.rows, my_today: myRecord };
+    });
+
+    return res.json(data);
+  } catch (err) {
+    console.error('getAttendance error:', err);
+    return res.status(500).json({ error: 'Failed to load attendance' });
+  }
+}
+
+async function selfCheckInOut(req, res) {
+  const { shop_id: shopId, user_id: userId } = req.user;
+  const action = String(req.body?.action || 'CHECK_IN').toUpperCase();
+  const today = new Date().toISOString().slice(0, 10);
+
+  try {
+    const record = await withShopRls(shopId, async (client) => {
+      if (action === 'CHECK_OUT') {
+        const resOut = await client.query(
+          `UPDATE staff_attendance
+           SET check_out_at = NOW(), updated_at = NOW()
+           WHERE shop_id = $1 AND user_id = $2 AND attendance_date = $3::date
+           RETURNING *`,
+          [shopId, userId, today]
+        );
+        if (resOut.rows.length === 0) {
+          const err = new Error('Please check in before checking out');
+          err.statusCode = 400;
+          throw err;
+        }
+        await enqueueSync(client, shopId, 'staff_attendance', resOut.rows[0].id, 'UPDATE', resOut.rows[0]);
+        return resOut.rows[0];
+      }
+
+      const attendanceId = crypto.randomUUID();
+      const resIn = await client.query(
+        `INSERT INTO staff_attendance (id, shop_id, user_id, attendance_date, status, check_in_at, marked_by)
+         VALUES ($1, $2, $3, $4::date, 'PRESENT', NOW(), $3)
+         ON CONFLICT (shop_id, user_id, attendance_date)
+         DO UPDATE SET check_in_at = COALESCE(staff_attendance.check_in_at, NOW()),
+                       status = 'PRESENT',
+                       updated_at = NOW()
+         RETURNING *`,
+        [attendanceId, shopId, userId, today]
+      );
+      await enqueueSync(client, shopId, 'staff_attendance', resIn.rows[0].id, 'INSERT', resIn.rows[0]);
+      return resIn.rows[0];
+    });
+
+    return res.json({ attendance: record });
+  } catch (err) {
+    if (err.statusCode === 400) {
+      return res.status(400).json({ error: err.message });
+    }
+    console.error('selfCheckInOut error:', err);
+    return res.status(500).json({ error: 'Failed to update attendance' });
+  }
+}
+
+async function markManualAttendance(req, res) {
+  const { shop_id: shopId, user_id: markedBy } = req.user;
+  const { user_id, attendance_date, status, notes = '' } = req.body || {};
+
+  if (!user_id || !['PRESENT', 'ABSENT', 'HALF_DAY', 'LATE'].includes(status)) {
+    return res.status(400).json({ error: 'user_id and valid status are required' });
+  }
+
+  const date = attendance_date || new Date().toISOString().slice(0, 10);
+  const attendanceId = crypto.randomUUID();
+
+  try {
+    const record = await withShopRls(shopId, async (client) => {
+      const resMark = await client.query(
+        `INSERT INTO staff_attendance (id, shop_id, user_id, attendance_date, status, marked_by, notes, check_in_at)
+         VALUES ($1, $2, $3, $4::date, $5::varchar, $6, $7, CASE WHEN $5::text IN ('PRESENT', 'LATE', 'HALF_DAY') THEN NOW() ELSE NULL END)
+         ON CONFLICT (shop_id, user_id, attendance_date)
+         DO UPDATE SET status = EXCLUDED.status,
+                       marked_by = EXCLUDED.marked_by,
+                       notes = EXCLUDED.notes,
+                       updated_at = NOW()
+         RETURNING *`,
+        [attendanceId, shopId, user_id, date, status, markedBy, String(notes || '').trim() || null]
+      );
+      await enqueueSync(client, shopId, 'staff_attendance', resMark.rows[0].id, 'INSERT', resMark.rows[0]);
+      return resMark.rows[0];
+    });
+
+    return res.json({ attendance: record });
+  } catch (err) {
+    console.error('markManualAttendance error:', err);
+    return res.status(500).json({ error: 'Failed to mark attendance' });
+  }
+}
+
+// ----------------------------------------------------------------------------
+// 4. Leaves
+// ----------------------------------------------------------------------------
+
+async function listLeaves(req, res) {
+  const { shop_id: shopId } = req.user;
+  try {
+    const leaves = await withShopRls(shopId, async (client) => {
+      const resLeaves = await client.query(
+        `SELECT sl.*, u.full_name, u.designation, r.name AS role_name
+         FROM staff_leaves sl
+         JOIN users u ON u.id = sl.user_id
+         JOIN roles r ON r.id = u.role_id
+         WHERE sl.shop_id = $1
+         ORDER BY sl.created_at DESC`,
+        [shopId]
+      );
+      return resLeaves.rows;
+    });
+    return res.json({ leaves });
+  } catch (err) {
+    console.error('listLeaves error:', err);
+    return res.status(500).json({ error: 'Failed to load leave requests' });
+  }
+}
+
+async function applyLeave(req, res) {
+  const { shop_id: shopId, user_id: currentUserId } = req.user;
+  const { user_id, leave_type = 'CASUAL', from_date, to_date, reason } = req.body || {};
+
+  if (!from_date || !to_date || !String(reason || '').trim()) {
+    return res.status(400).json({ error: 'from_date, to_date, and reason are required' });
+  }
+
+  const leaveId = crypto.randomUUID();
+  const targetUserId = user_id || currentUserId;
+
+  try {
+    const leave = await withShopRls(shopId, async (client) => {
+      const resLeave = await client.query(
+        `INSERT INTO staff_leaves (id, shop_id, user_id, leave_type, from_date, to_date, reason, status)
+         VALUES ($1, $2, $3, $4, $5::date, $6::date, $7, 'PENDING')
+         RETURNING *`,
+        [leaveId, shopId, targetUserId, leave_type, from_date, to_date, String(reason).trim()]
+      );
+      await enqueueSync(client, shopId, 'staff_leaves', leaveId, 'INSERT', resLeave.rows[0]);
+      return resLeave.rows[0];
+    });
+    return res.status(201).json({ leave });
+  } catch (err) {
+    console.error('applyLeave error:', err);
+    return res.status(500).json({ error: 'Failed to submit leave request' });
+  }
+}
+
+async function updateLeaveStatus(req, res) {
+  const { shop_id: shopId, user_id: reviewedBy } = req.user;
+  const { id } = req.params;
+  const { status } = req.body || {};
+
+  if (!['APPROVED', 'REJECTED'].includes(status)) {
+    return res.status(400).json({ error: 'Status must be APPROVED or REJECTED' });
+  }
+
+  try {
+    const leave = await withShopRls(shopId, async (client) => {
+      const resUpdate = await client.query(
+        `UPDATE staff_leaves
+         SET status = $1, reviewed_by = $2, reviewed_at = NOW(), updated_at = NOW()
+         WHERE id = $3 AND shop_id = $4
+         RETURNING *`,
+        [status, reviewedBy, id, shopId]
+      );
+      if (resUpdate.rows.length === 0) return null;
+      await enqueueSync(client, shopId, 'staff_leaves', id, 'UPDATE', resUpdate.rows[0]);
+      return resUpdate.rows[0];
+    });
+
+    if (!leave) {
+      return res.status(404).json({ error: 'Leave request not found' });
+    }
+    return res.json({ leave });
+  } catch (err) {
+    console.error('updateLeaveStatus error:', err);
+    return res.status(500).json({ error: 'Failed to update leave status' });
+  }
+}
+
+// ----------------------------------------------------------------------------
+// 5. Monthly Salaries (Expense + Ledger Entry + Salary Slip)
+// ----------------------------------------------------------------------------
+
+async function listSalaries(req, res) {
+  const { shop_id: shopId } = req.user;
+  const month = String(req.query.month || new Date().toISOString().slice(0, 7));
+
+  try {
+    const data = await withShopRls(shopId, async (client) => {
+      const salariesRes = await client.query(
+        `SELECT ss.*, u.full_name, u.designation, u.phone, r.name AS role_name
+         FROM staff_salaries ss
+         JOIN users u ON u.id = ss.user_id
+         JOIN roles r ON r.id = u.role_id
+         WHERE ss.shop_id = $1 AND ss.salary_month = $2
+         ORDER BY ss.created_at DESC`,
+        [shopId, month]
+      );
+      return { month, salaries: salariesRes.rows };
+    });
+    return res.json(data);
+  } catch (err) {
+    console.error('listSalaries error:', err);
+    return res.status(500).json({ error: 'Failed to load salaries' });
+  }
+}
+
+async function paySalary(req, res) {
+  const { shop_id: shopId, user_id: paidBy, firm_id: tokenFirmId } = req.user;
+  const {
+    user_id,
+    salary_month,
+    base_salary,
+    advance_amount = 0,
+    deductions = 0,
+    payment_mode = 'CASH',
+    notes = '',
+  } = req.body || {};
+
+  if (!user_id || !salary_month || base_salary === undefined) {
+    return res.status(400).json({ error: 'user_id, salary_month (YYYY-MM), and base_salary are required' });
+  }
+
+  const base = Number(base_salary) || 0;
+  const advance = Number(advance_amount) || 0;
+  const deduct = Number(deductions) || 0;
+  const netPayable = base - advance - deduct;
+
+  if (netPayable <= 0) {
+    return res.status(400).json({ error: 'Net payable salary must be greater than 0' });
+  }
+  if (!['CASH', 'UPI', 'BANK_TRANSFER'].includes(payment_mode)) {
+    return res.status(400).json({ error: 'payment_mode must be CASH, UPI, or BANK_TRANSFER' });
+  }
+
+  try {
+    const salaryRecord = await withShopRls(shopId, async (client) => {
+      const firmId = await resolveActiveFirmId(client, shopId, tokenFirmId);
+      if (!firmId) {
+        const err = new Error('No active firm found for this shop');
+        err.statusCode = 400;
+        throw err;
+      }
+
+      const staffRes = await client.query(
+        `SELECT full_name FROM users WHERE id = $1 AND shop_id = $2 LIMIT 1`,
+        [user_id, shopId]
+      );
+      if (staffRes.rows.length === 0) {
+        const err = new Error('Staff member not found');
+        err.statusCode = 404;
+        throw err;
+      }
+      const staffName = staffRes.rows[0].full_name;
+
+      // Resolve account for firm
+      const accRes = await client.query(
+        `SELECT id FROM accounts WHERE shop_id = $1 AND firm_id = $2 ORDER BY created_at ASC LIMIT 1`,
+        [shopId, firmId]
+      );
+      let accountId = accRes.rows[0]?.id;
+      if (!accountId) {
+        accountId = crypto.randomUUID();
+        await client.query(
+          `INSERT INTO accounts (id, shop_id, firm_id, name, account_type, opening_balance, current_balance)
+           VALUES ($1, $2, $3, 'Main Cash Counter', 'CASH', 0, 0)`,
+          [accountId, shopId, firmId]
+        );
+      }
+
+      const expenseId = crypto.randomUUID();
+      const description = `Salary for ${staffName} (${salary_month})`;
+
+      // 1. Create Expense entry
+      await client.query(
+        `INSERT INTO expenses (id, shop_id, firm_id, account_id, expense_date, category, amount, payment_mode, description, created_by)
+         VALUES ($1, $2, $3, $4, CURRENT_DATE, 'Staff Salary', $5, $6, $7, $8)`,
+        [expenseId, shopId, firmId, accountId, netPayable, payment_mode, description, paidBy]
+      );
+
+      // 2. Create Ledger entry
+      const ledgerId = crypto.randomUUID();
+      await client.query(
+        `INSERT INTO ledger_entries (id, shop_id, firm_id, account_id, entry_date, reference_type, reference_id, debit_amount, credit_amount, description)
+         VALUES ($1, $2, $3, $4, CURRENT_DATE, 'STAFF_SALARY', $5, $6, 0, $7)`,
+        [ledgerId, shopId, firmId, accountId, expenseId, netPayable, description]
+      );
+
+      // 3. Create Staff Salary record
+      const salaryId = crypto.randomUUID();
+      const salRes = await client.query(
+        `INSERT INTO staff_salaries (
+           id, shop_id, firm_id, user_id, salary_month, base_salary, advance_amount, deductions,
+           payment_mode, payment_date, expense_id, notes, paid_by
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, CURRENT_DATE, $10, $11, $12)
+         RETURNING *`,
+        [
+          salaryId,
+          shopId,
+          firmId,
+          user_id,
+          salary_month,
+          base,
+          advance,
+          deduct,
+          payment_mode,
+          expenseId,
+          String(notes || '').trim() || null,
+          paidBy,
+        ]
+      );
+
+      const salary = salRes.rows[0];
+      await enqueueSync(client, shopId, 'staff_salaries', salaryId, 'INSERT', salary);
+      return salary;
+    });
+
+    return res.status(201).json({ salary: salaryRecord });
+  } catch (err) {
+    if (err.code === '23505') {
+      return res.status(409).json({ error: 'Salary already paid for this staff member in the selected month' });
+    }
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ error: err.message });
+    }
+    console.error('paySalary error:', err);
+    return res.status(500).json({ error: 'Failed to process salary payment' });
+  }
+}
+
+// ----------------------------------------------------------------------------
+// 6. Active Devices & Force Logout
+// ----------------------------------------------------------------------------
+
+async function listDevices(req, res) {
+  const { shop_id: shopId } = req.user;
+  try {
+    const devices = await withShopRls(shopId, async (client) => {
+      const resDev = await client.query(
+        `SELECT ud.*, u.full_name, r.name AS role_name
+         FROM user_devices ud
+         JOIN users u ON u.id = ud.user_id
+         JOIN roles r ON r.id = u.role_id
+         WHERE ud.shop_id = $1
+         ORDER BY ud.is_active DESC, ud.last_login_at DESC
+         LIMIT 25`,
+        [shopId]
+      );
+      return resDev.rows;
+    });
+    return res.json({ devices });
+  } catch (err) {
+    console.error('listDevices error:', err);
+    return res.status(500).json({ error: 'Failed to load active devices' });
+  }
+}
+
+async function forceLogoutDevice(req, res) {
+  const { shop_id: shopId } = req.user;
+  const { id } = req.params;
+  try {
+    const device = await withShopRls(shopId, async (client) => {
+      const resOut = await client.query(
+        `UPDATE user_devices
+         SET is_active = FALSE, logged_out_at = NOW()
+         WHERE id = $1 AND shop_id = $2
+         RETURNING *`,
+        [id, shopId]
+      );
+      if (resOut.rows.length === 0) return null;
+      await enqueueSync(client, shopId, 'user_devices', id, 'UPDATE', resOut.rows[0]);
+      return resOut.rows[0];
+    });
+
+    if (!device) {
+      return res.status(404).json({ error: 'Device session not found' });
+    }
+    return res.json({ device });
+  } catch (err) {
+    console.error('forceLogoutDevice error:', err);
+    return res.status(500).json({ error: 'Failed to force logout device' });
+  }
+}
+
+// ----------------------------------------------------------------------------
+// 7. Ownership Transfer
+// ----------------------------------------------------------------------------
+
+async function requestOwnershipTransfer(req, res) {
+  const { shop_id: shopId, owner_id: fromOwnerId, role } = req.user;
+  const { to_mobile, to_name } = req.body || {};
+
+  if (role !== 'OWNER') {
+    return res.status(403).json({ error: 'Only the shop Owner can request ownership transfer' });
+  }
+  if (!MOBILE_REGEX.test(String(to_mobile || '').trim()) || !String(to_name || '').trim()) {
+    return res.status(400).json({ error: 'Valid 10-digit mobile and new owner name are required' });
+  }
+
+  const transferId = crypto.randomUUID();
+  try {
+    const transfer = await withShopRls(shopId, async (client) => {
+      const resTransfer = await client.query(
+        `INSERT INTO ownership_transfers (id, shop_id, from_owner_id, to_mobile, to_name, status)
+         VALUES ($1, $2, $3, $4, $5, 'PENDING')
+         RETURNING *`,
+        [transferId, shopId, fromOwnerId, String(to_mobile).trim(), String(to_name).trim()]
+      );
+      await enqueueSync(client, shopId, 'ownership_transfers', transferId, 'INSERT', resTransfer.rows[0]);
+      return resTransfer.rows[0];
+    });
+
+    return res.status(201).json({ transfer });
+  } catch (err) {
+    console.error('requestOwnershipTransfer error:', err);
+    return res.status(500).json({ error: 'Failed to submit ownership transfer request' });
+  }
+}
+
+module.exports = {
+  listStaff,
+  createStaff,
+  updateStaff,
+  toggleStaffStatus,
+  listRoles,
+  createRole,
+  updateRole,
+  getAttendance,
+  selfCheckInOut,
+  markManualAttendance,
+  listLeaves,
+  applyLeave,
+  updateLeaveStatus,
+  listSalaries,
+  paySalary,
+  listDevices,
+  forceLogoutDevice,
+  requestOwnershipTransfer,
+};
