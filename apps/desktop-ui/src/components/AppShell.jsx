@@ -4,6 +4,7 @@ import {
   Bike,
   Building2,
   Clock,
+  Layers,
   LayoutDashboard,
   LogOut,
   Store,
@@ -15,6 +16,7 @@ const NAV_ITEMS = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { to: '/firms', label: 'Firm Management', icon: Building2 },
   { to: '/staff', label: 'Staff & Roles', icon: Users },
+  { to: '/masters', label: 'Masters', icon: Layers },
 ];
 
 export default function AppShell({ children }) {

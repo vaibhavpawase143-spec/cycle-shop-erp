@@ -1,0 +1,814 @@
+const crypto = require('crypto');
+const { withShopRls } = require('../middleware/authRls');
+
+const DEFAULT_ATTRIBUTES = [
+  ['GEAR', 'Single Speed'],
+  ['GEAR', '7-Speed'],
+  ['GEAR', '21-Speed'],
+  ['GEAR', '24-Speed'],
+  ['BRAKE', 'Disc Brake'],
+  ['BRAKE', 'Dual Disc Brake'],
+  ['BRAKE', 'V-Brake'],
+  ['BRAKE', 'Caliper Brake'],
+  ['FRAME_MATERIAL', 'Steel'],
+  ['FRAME_MATERIAL', 'Alloy'],
+  ['FRAME_MATERIAL', 'Carbon'],
+  ['SUSPENSION', 'Rigid'],
+  ['SUSPENSION', 'Front Suspension'],
+  ['SUSPENSION', 'Dual Suspension'],
+  ['WHEEL_TYPE', '20T'],
+  ['WHEEL_TYPE', '24T'],
+  ['WHEEL_TYPE', '26T'],
+  ['WHEEL_TYPE', '27.5T'],
+  ['WHEEL_TYPE', '29T'],
+  ['WHEEL_TYPE', '700C'],
+  ['CYCLE_TYPE', 'Standard Bicycle'],
+  ['CYCLE_TYPE', 'Electric Cycle (E-Cycle)'],
+  ['USAGE', 'City / Commute'],
+  ['USAGE', 'Trail / Off-Road'],
+  ['USAGE', 'Fitness / Road'],
+  ['AGE_GROUP', 'Kids'],
+  ['AGE_GROUP', 'Junior'],
+  ['AGE_GROUP', 'Adult'],
+  ['TARGET_AUDIENCE', 'Men'],
+  ['TARGET_AUDIENCE', 'Women'],
+  ['TARGET_AUDIENCE', 'Unisex'],
+  ['TARGET_AUDIENCE', 'Kids'],
+  ['CONDITION', 'New'],
+  ['CONDITION', 'Demo / Display'],
+];
+
+async function enqueueSync(client, shopId, entityType, entityId, operation, payload) {
+  await client.query(
+    `INSERT INTO sync_queue (id, shop_id, entity_type, entity_id, operation, payload, status)
+     VALUES ($1, $2, $3, $4, $5, $6::jsonb, 'PENDING')`,
+    [crypto.randomUUID(), shopId, entityType, entityId, operation, JSON.stringify(payload)]
+  );
+}
+
+// ----------------------------------------------------------------------------
+// Categories
+// ----------------------------------------------------------------------------
+
+async function listCategories(req, res) {
+  const { shop_id: shopId } = req.user;
+  try {
+    const categories = await withShopRls(shopId, async (client) => {
+      const r = await client.query(
+        `SELECT * FROM categories WHERE shop_id = $1 ORDER BY is_active DESC, name ASC`,
+        [shopId]
+      );
+      return r.rows;
+    });
+    return res.json({ categories });
+  } catch (err) {
+    console.error('listCategories error:', err);
+    return res.status(500).json({ error: 'Failed to load categories' });
+  }
+}
+
+async function createCategory(req, res) {
+  const { shop_id: shopId } = req.user;
+  const { name, description = '', is_e_cycle_category = false } = req.body || {};
+  const cleanName = String(name || '').trim();
+  if (!cleanName) return res.status(400).json({ error: 'Category name is required' });
+
+  const id = crypto.randomUUID();
+  try {
+    const category = await withShopRls(shopId, async (client) => {
+      const r = await client.query(
+        `INSERT INTO categories (id, shop_id, name, description, is_e_cycle_category, is_active)
+         VALUES ($1, $2, $3, $4, $5, TRUE)
+         RETURNING *`,
+        [id, shopId, cleanName, String(description || '').trim() || null, Boolean(is_e_cycle_category)]
+      );
+      await enqueueSync(client, shopId, 'categories', id, 'INSERT', r.rows[0]);
+      return r.rows[0];
+    });
+    return res.status(201).json({ category });
+  } catch (err) {
+    if (err.code === '23505') return res.status(409).json({ error: 'Category already exists' });
+    console.error('createCategory error:', err);
+    return res.status(500).json({ error: 'Failed to create category' });
+  }
+}
+
+async function updateCategory(req, res) {
+  const { shop_id: shopId } = req.user;
+  const { id } = req.params;
+  const { name, description, is_e_cycle_category, is_active } = req.body || {};
+  try {
+    const category = await withShopRls(shopId, async (client) => {
+      const r = await client.query(
+        `UPDATE categories
+         SET name = COALESCE($1, name),
+             description = COALESCE($2, description),
+             is_e_cycle_category = COALESCE($3, is_e_cycle_category),
+             is_active = COALESCE($4, is_active),
+             updated_at = NOW()
+         WHERE id = $5 AND shop_id = $6
+         RETURNING *`,
+        [
+          name !== undefined ? String(name).trim() : null,
+          description !== undefined ? String(description || '').trim() : null,
+          typeof is_e_cycle_category === 'boolean' ? is_e_cycle_category : null,
+          typeof is_active === 'boolean' ? is_active : null,
+          id,
+          shopId,
+        ]
+      );
+      if (r.rows.length === 0) return null;
+      await enqueueSync(client, shopId, 'categories', id, 'UPDATE', r.rows[0]);
+      return r.rows[0];
+    });
+    if (!category) return res.status(404).json({ error: 'Category not found' });
+    return res.json({ category });
+  } catch (err) {
+    console.error('updateCategory error:', err);
+    return res.status(500).json({ error: 'Failed to update category' });
+  }
+}
+
+async function softDeleteCategory(req, res) {
+  req.body = { is_active: false };
+  return updateCategory(req, res);
+}
+
+// ----------------------------------------------------------------------------
+// Companies
+// ----------------------------------------------------------------------------
+
+async function listCompanies(req, res) {
+  const { shop_id: shopId } = req.user;
+  try {
+    const companies = await withShopRls(shopId, async (client) => {
+      const r = await client.query(
+        `SELECT * FROM companies WHERE shop_id = $1 ORDER BY is_active DESC, name ASC`,
+        [shopId]
+      );
+      return r.rows;
+    });
+    return res.json({ companies });
+  } catch (err) {
+    console.error('listCompanies error:', err);
+    return res.status(500).json({ error: 'Failed to load companies' });
+  }
+}
+
+async function createCompany(req, res) {
+  const { shop_id: shopId } = req.user;
+  const { name, description = '' } = req.body || {};
+  const cleanName = String(name || '').trim();
+  if (!cleanName) return res.status(400).json({ error: 'Company name is required' });
+
+  const id = crypto.randomUUID();
+  try {
+    const company = await withShopRls(shopId, async (client) => {
+      const r = await client.query(
+        `INSERT INTO companies (id, shop_id, name, description, is_active)
+         VALUES ($1, $2, $3, $4, TRUE)
+         RETURNING *`,
+        [id, shopId, cleanName, String(description || '').trim() || null]
+      );
+      await enqueueSync(client, shopId, 'companies', id, 'INSERT', r.rows[0]);
+      return r.rows[0];
+    });
+    return res.status(201).json({ company });
+  } catch (err) {
+    if (err.code === '23505') return res.status(409).json({ error: 'Company already exists' });
+    console.error('createCompany error:', err);
+    return res.status(500).json({ error: 'Failed to create company' });
+  }
+}
+
+async function updateCompany(req, res) {
+  const { shop_id: shopId } = req.user;
+  const { id } = req.params;
+  const { name, description, is_active } = req.body || {};
+  try {
+    const company = await withShopRls(shopId, async (client) => {
+      const r = await client.query(
+        `UPDATE companies
+         SET name = COALESCE($1, name),
+             description = COALESCE($2, description),
+             is_active = COALESCE($3, is_active),
+             updated_at = NOW()
+         WHERE id = $4 AND shop_id = $5
+         RETURNING *`,
+        [
+          name !== undefined ? String(name).trim() : null,
+          description !== undefined ? String(description || '').trim() : null,
+          typeof is_active === 'boolean' ? is_active : null,
+          id,
+          shopId,
+        ]
+      );
+      if (r.rows.length === 0) return null;
+      await enqueueSync(client, shopId, 'companies', id, 'UPDATE', r.rows[0]);
+      return r.rows[0];
+    });
+    if (!company) return res.status(404).json({ error: 'Company not found' });
+    return res.json({ company });
+  } catch (err) {
+    console.error('updateCompany error:', err);
+    return res.status(500).json({ error: 'Failed to update company' });
+  }
+}
+
+async function softDeleteCompany(req, res) {
+  req.body = { is_active: false };
+  return updateCompany(req, res);
+}
+
+// ----------------------------------------------------------------------------
+// Brands
+// ----------------------------------------------------------------------------
+
+async function listBrands(req, res) {
+  const { shop_id: shopId } = req.user;
+  const companyId = req.query.company_id || null;
+  try {
+    const brands = await withShopRls(shopId, async (client) => {
+      const r = await client.query(
+        `SELECT b.*, c.name AS company_name
+         FROM brands b
+         JOIN companies c ON c.id = b.company_id
+         WHERE b.shop_id = $1 AND ($2::uuid IS NULL OR b.company_id = $2::uuid)
+         ORDER BY b.is_active DESC, b.name ASC`,
+        [shopId, companyId]
+      );
+      return r.rows;
+    });
+    return res.json({ brands });
+  } catch (err) {
+    console.error('listBrands error:', err);
+    return res.status(500).json({ error: 'Failed to load brands' });
+  }
+}
+
+async function createBrand(req, res) {
+  const { shop_id: shopId } = req.user;
+  const { company_id, name, description = '' } = req.body || {};
+  const cleanName = String(name || '').trim();
+  if (!company_id || !cleanName) {
+    return res.status(400).json({ error: 'company_id and brand name are required' });
+  }
+
+  const id = crypto.randomUUID();
+  try {
+    const brand = await withShopRls(shopId, async (client) => {
+      const r = await client.query(
+        `INSERT INTO brands (id, shop_id, company_id, name, description, is_active)
+         VALUES ($1, $2, $3, $4, $5, TRUE)
+         RETURNING *`,
+        [id, shopId, company_id, cleanName, String(description || '').trim() || null]
+      );
+      await enqueueSync(client, shopId, 'brands', id, 'INSERT', r.rows[0]);
+      return r.rows[0];
+    });
+    return res.status(201).json({ brand });
+  } catch (err) {
+    if (err.code === '23505') return res.status(409).json({ error: 'Brand already exists for this company' });
+    console.error('createBrand error:', err);
+    return res.status(500).json({ error: 'Failed to create brand' });
+  }
+}
+
+async function updateBrand(req, res) {
+  const { shop_id: shopId } = req.user;
+  const { id } = req.params;
+  const { company_id, name, description, is_active } = req.body || {};
+  try {
+    const brand = await withShopRls(shopId, async (client) => {
+      const r = await client.query(
+        `UPDATE brands
+         SET company_id = COALESCE($1, company_id),
+             name = COALESCE($2, name),
+             description = COALESCE($3, description),
+             is_active = COALESCE($4, is_active),
+             updated_at = NOW()
+         WHERE id = $5 AND shop_id = $6
+         RETURNING *`,
+        [
+          company_id || null,
+          name !== undefined ? String(name).trim() : null,
+          description !== undefined ? String(description || '').trim() : null,
+          typeof is_active === 'boolean' ? is_active : null,
+          id,
+          shopId,
+        ]
+      );
+      if (r.rows.length === 0) return null;
+      await enqueueSync(client, shopId, 'brands', id, 'UPDATE', r.rows[0]);
+      return r.rows[0];
+    });
+    if (!brand) return res.status(404).json({ error: 'Brand not found' });
+    return res.json({ brand });
+  } catch (err) {
+    console.error('updateBrand error:', err);
+    return res.status(500).json({ error: 'Failed to update brand' });
+  }
+}
+
+async function softDeleteBrand(req, res) {
+  req.body = { is_active: false };
+  return updateBrand(req, res);
+}
+
+// ----------------------------------------------------------------------------
+// Cycle Models (Complete Bicycles & E-Cycles ONLY, unit_uqc = 'PCS')
+// ----------------------------------------------------------------------------
+
+async function listModels(req, res) {
+  const { shop_id: shopId } = req.user;
+  try {
+    const models = await withShopRls(shopId, async (client) => {
+      const r = await client.query(
+        `SELECT m.*,
+                c.name AS category_name,
+                b.name AS brand_name,
+                COALESCE(co.name, co2.name) AS company_name
+         FROM cycle_models m
+         JOIN categories c ON c.id = m.category_id
+         JOIN brands b ON b.id = m.brand_id
+         LEFT JOIN companies co ON co.id = m.company_id
+         LEFT JOIN companies co2 ON co2.id = b.company_id
+         WHERE m.shop_id = $1
+         ORDER BY m.is_active DESC, m.name ASC`,
+        [shopId]
+      );
+      return r.rows;
+    });
+    return res.json({ models });
+  } catch (err) {
+    console.error('listModels error:', err);
+    return res.status(500).json({ error: 'Failed to load cycle models' });
+  }
+}
+
+async function createModel(req, res) {
+  const { shop_id: shopId } = req.user;
+  const {
+    company_id,
+    brand_id,
+    category_id,
+    name,
+    hsn_code = '87120010',
+    gst_rate = 5.0,
+    is_electric = false,
+    warranty_months = 12,
+    gear_spec = null,
+    brake_spec = null,
+    frame_material = null,
+    suspension_spec = null,
+    wheel_type = null,
+    cycle_type = null,
+    usage_type = null,
+    age_group = null,
+    target_audience = null,
+    condition_type = 'New',
+    description = '',
+  } = req.body || {};
+
+  const cleanName = String(name || '').trim();
+  if (!brand_id || !category_id || !cleanName) {
+    return res.status(400).json({ error: 'brand_id, category_id, and model name are required' });
+  }
+
+  const id = crypto.randomUUID();
+  const electric = Boolean(is_electric);
+
+  try {
+    const model = await withShopRls(shopId, async (client) => {
+      let resolvedCompanyId = company_id || null;
+      if (!resolvedCompanyId) {
+        const bRes = await client.query(`SELECT company_id FROM brands WHERE id = $1`, [brand_id]);
+        resolvedCompanyId = bRes.rows[0]?.company_id || null;
+      }
+
+      const r = await client.query(
+        `INSERT INTO cycle_models (
+           id, shop_id, company_id, brand_id, category_id, name,
+           is_e_cycle, is_electric, hsn_code, gst_rate, warranty_months, unit_uqc,
+           gear_spec, brake_spec, frame_material, suspension_spec, wheel_type,
+           cycle_type, usage_type, age_group, target_audience, condition_type, description, is_active
+         )
+         VALUES (
+           $1, $2, $3, $4, $5, $6,
+           $7, $7, $8, $9, $10, 'PCS',
+           $11, $12, $13, $14, $15,
+           $16, $17, $18, $19, $20, $21, TRUE
+         )
+         RETURNING *`,
+        [
+          id,
+          shopId,
+          resolvedCompanyId,
+          brand_id,
+          category_id,
+          cleanName,
+          electric,
+          String(hsn_code || '87120010').trim(),
+          Number(gst_rate) || 5.0,
+          Number(warranty_months) || 12,
+          gear_spec || null,
+          brake_spec || null,
+          frame_material || null,
+          suspension_spec || null,
+          wheel_type || null,
+          cycle_type || (electric ? 'Electric Cycle (E-Cycle)' : 'Standard Bicycle'),
+          usage_type || null,
+          age_group || null,
+          target_audience || null,
+          condition_type || 'New',
+          String(description || '').trim() || null,
+        ]
+      );
+      await enqueueSync(client, shopId, 'cycle_models', id, 'INSERT', r.rows[0]);
+      return r.rows[0];
+    });
+    return res.status(201).json({ model });
+  } catch (err) {
+    if (err.code === '23505') return res.status(409).json({ error: 'Model already exists for this brand' });
+    console.error('createModel error:', err);
+    return res.status(500).json({ error: 'Failed to create cycle model' });
+  }
+}
+
+async function updateModel(req, res) {
+  const { shop_id: shopId } = req.user;
+  const { id } = req.params;
+  const body = req.body || {};
+
+  try {
+    const model = await withShopRls(shopId, async (client) => {
+      const existing = await client.query(
+        `SELECT * FROM cycle_models WHERE id = $1 AND shop_id = $2 LIMIT 1`,
+        [id, shopId]
+      );
+      if (existing.rows.length === 0) return null;
+      const curr = existing.rows[0];
+
+      const electric =
+        typeof body.is_electric === 'boolean' ? body.is_electric : curr.is_electric;
+
+      const r = await client.query(
+        `UPDATE cycle_models
+         SET company_id = COALESCE($1, company_id),
+             brand_id = COALESCE($2, brand_id),
+             category_id = COALESCE($3, category_id),
+             name = COALESCE($4, name),
+             is_e_cycle = $5,
+             is_electric = $5,
+             hsn_code = COALESCE($6, hsn_code),
+             gst_rate = COALESCE($7, gst_rate),
+             warranty_months = COALESCE($8, warranty_months),
+             gear_spec = COALESCE($9, gear_spec),
+             brake_spec = COALESCE($10, brake_spec),
+             frame_material = COALESCE($11, frame_material),
+             suspension_spec = COALESCE($12, suspension_spec),
+             wheel_type = COALESCE($13, wheel_type),
+             age_group = COALESCE($14, age_group),
+             condition_type = COALESCE($15, condition_type),
+             is_active = COALESCE($16, is_active),
+             updated_at = NOW()
+         WHERE id = $17 AND shop_id = $18
+         RETURNING *`,
+        [
+          body.company_id || null,
+          body.brand_id || null,
+          body.category_id || null,
+          body.name !== undefined ? String(body.name).trim() : null,
+          electric,
+          body.hsn_code || null,
+          body.gst_rate !== undefined ? Number(body.gst_rate) : null,
+          body.warranty_months !== undefined ? Number(body.warranty_months) : null,
+          body.gear_spec !== undefined ? body.gear_spec : null,
+          body.brake_spec !== undefined ? body.brake_spec : null,
+          body.frame_material !== undefined ? body.frame_material : null,
+          body.suspension_spec !== undefined ? body.suspension_spec : null,
+          body.wheel_type !== undefined ? body.wheel_type : null,
+          body.age_group !== undefined ? body.age_group : null,
+          body.condition_type !== undefined ? body.condition_type : null,
+          typeof body.is_active === 'boolean' ? body.is_active : null,
+          id,
+          shopId,
+        ]
+      );
+      await enqueueSync(client, shopId, 'cycle_models', id, 'UPDATE', r.rows[0]);
+      return r.rows[0];
+    });
+
+    if (!model) return res.status(404).json({ error: 'Model not found' });
+    return res.json({ model });
+  } catch (err) {
+    console.error('updateModel error:', err);
+    return res.status(500).json({ error: 'Failed to update cycle model' });
+  }
+}
+
+async function softDeleteModel(req, res) {
+  req.body = { is_active: false };
+  return updateModel(req, res);
+}
+
+// ----------------------------------------------------------------------------
+// Cycle Variants (Size & Color, unit_uqc = 'PCS', live available stock)
+// ----------------------------------------------------------------------------
+
+async function listVariants(req, res) {
+  const { shop_id: shopId } = req.user;
+  try {
+    const variants = await withShopRls(shopId, async (client) => {
+      const r = await client.query(
+        `SELECT v.*,
+                COALESCE(v.sku_code, v.sku) AS sku_code,
+                COALESCE(v.size, v.wheel_size) AS size,
+                m.name AS model_name,
+                m.is_electric,
+                m.hsn_code,
+                b.name AS brand_name,
+                c.name AS category_name,
+                COALESCE(st.available_stock, 0)::int AS available_stock
+         FROM cycle_variants v
+         JOIN cycle_models m ON m.id = v.model_id
+         JOIN brands b ON b.id = m.brand_id
+         JOIN categories c ON c.id = m.category_id
+         LEFT JOIN (
+           SELECT variant_id, COUNT(*) AS available_stock
+           FROM cycle_units
+           WHERE shop_id = $1 AND status = 'AVAILABLE'
+           GROUP BY variant_id
+         ) st ON st.variant_id = v.id
+         WHERE v.shop_id = $1
+         ORDER BY v.is_active DESC, m.name ASC, v.color ASC`,
+        [shopId]
+      );
+      return r.rows;
+    });
+    return res.json({ variants });
+  } catch (err) {
+    console.error('listVariants error:', err);
+    return res.status(500).json({ error: 'Failed to load variants' });
+  }
+}
+
+async function createVariant(req, res) {
+  const { shop_id: shopId } = req.user;
+  const {
+    model_id,
+    size = '',
+    color = '',
+    sku_code = '',
+    default_selling_price = 0,
+    mrp = 0,
+    min_stock_alert = 2,
+    battery_spec = null,
+  } = req.body || {};
+
+  if (!model_id || !String(size).trim() || !String(color).trim()) {
+    return res.status(400).json({ error: 'model_id, size, and color are required' });
+  }
+
+  const id = crypto.randomUUID();
+  const cleanSize = String(size).trim();
+  const cleanColor = String(color).trim();
+
+  try {
+    const variant = await withShopRls(shopId, async (client) => {
+      const modelRes = await client.query(
+        `SELECT name, gst_rate FROM cycle_models WHERE id = $1 AND shop_id = $2 LIMIT 1`,
+        [model_id, shopId]
+      );
+      if (modelRes.rows.length === 0) {
+        const err = new Error('Selected cycle model not found');
+        err.statusCode = 404;
+        throw err;
+      }
+      const model = modelRes.rows[0];
+      const autoSku =
+        String(sku_code || '').trim().toUpperCase() ||
+        `${model.name.replace(/[^A-Za-z0-9]/g, '').slice(0, 8).toUpperCase()}-${cleanSize
+          .replace(/[^A-Za-z0-9]/g, '')
+          .toUpperCase()}-${cleanColor.slice(0, 3).toUpperCase()}-${id.slice(0, 4).toUpperCase()}`;
+
+      const sellingPrice = Number(default_selling_price) || Number(mrp) || 0;
+      const finalMrp = Number(mrp) || sellingPrice;
+
+      const r = await client.query(
+        `INSERT INTO cycle_variants (
+           id, shop_id, model_id, sku, sku_code, wheel_size, size, color,
+           battery_spec, mrp, default_selling_price, default_gst_rate, min_stock_alert, unit_uqc, is_active
+         )
+         VALUES ($1, $2, $3, $4, $4, $5, $5, $6, $7, $8, $9, $10, $11, 'PCS', TRUE)
+         RETURNING *`,
+        [
+          id,
+          shopId,
+          model_id,
+          autoSku,
+          cleanSize,
+          cleanColor,
+          battery_spec || null,
+          finalMrp,
+          sellingPrice,
+          Number(model.gst_rate) || 5.0,
+          Number(min_stock_alert) || 2,
+        ]
+      );
+      await enqueueSync(client, shopId, 'cycle_variants', id, 'INSERT', r.rows[0]);
+      return r.rows[0];
+    });
+    return res.status(201).json({ variant });
+  } catch (err) {
+    if (err.statusCode === 404) return res.status(404).json({ error: err.message });
+    if (err.code === '23505') return res.status(409).json({ error: 'SKU code already exists' });
+    console.error('createVariant error:', err);
+    return res.status(500).json({ error: 'Failed to create variant' });
+  }
+}
+
+async function updateVariant(req, res) {
+  const { shop_id: shopId } = req.user;
+  const { id } = req.params;
+  const body = req.body || {};
+
+  try {
+    const variant = await withShopRls(shopId, async (client) => {
+      const r = await client.query(
+        `UPDATE cycle_variants
+         SET size = COALESCE($1, size),
+             wheel_size = COALESCE($1, wheel_size),
+             color = COALESCE($2, color),
+             sku_code = COALESCE($3, sku_code),
+             sku = COALESCE($3, sku),
+             default_selling_price = COALESCE($4, default_selling_price),
+             mrp = COALESCE($5, mrp),
+             min_stock_alert = COALESCE($6, min_stock_alert),
+             is_active = COALESCE($7, is_active),
+             updated_at = NOW()
+         WHERE id = $8 AND shop_id = $9
+         RETURNING *`,
+        [
+          body.size !== undefined ? String(body.size).trim() : null,
+          body.color !== undefined ? String(body.color).trim() : null,
+          body.sku_code !== undefined ? String(body.sku_code).trim().toUpperCase() : null,
+          body.default_selling_price !== undefined ? Number(body.default_selling_price) : null,
+          body.mrp !== undefined ? Number(body.mrp) : null,
+          body.min_stock_alert !== undefined ? Number(body.min_stock_alert) : null,
+          typeof body.is_active === 'boolean' ? body.is_active : null,
+          id,
+          shopId,
+        ]
+      );
+      if (r.rows.length === 0) return null;
+      await enqueueSync(client, shopId, 'cycle_variants', id, 'UPDATE', r.rows[0]);
+      return r.rows[0];
+    });
+    if (!variant) return res.status(404).json({ error: 'Variant not found' });
+    return res.json({ variant });
+  } catch (err) {
+    console.error('updateVariant error:', err);
+    return res.status(500).json({ error: 'Failed to update variant' });
+  }
+}
+
+async function softDeleteVariant(req, res) {
+  req.body = { is_active: false };
+  return updateVariant(req, res);
+}
+
+// ----------------------------------------------------------------------------
+// Master Attributes
+// ----------------------------------------------------------------------------
+
+async function listAttributes(req, res) {
+  const { shop_id: shopId } = req.user;
+  const attrType = req.query.attribute_type || null;
+
+  try {
+    const attributes = await withShopRls(shopId, async (client) => {
+      const countRes = await client.query(
+        `SELECT COUNT(*)::int AS cnt FROM master_attributes WHERE shop_id = $1`,
+        [shopId]
+      );
+      if ((countRes.rows[0]?.cnt || 0) === 0) {
+        for (const [type, val] of DEFAULT_ATTRIBUTES) {
+          await client.query(
+            `INSERT INTO master_attributes (id, shop_id, attribute_type, value, is_default, is_active, sync_status)
+             VALUES ($1, $2, $3, $4, TRUE, TRUE, 'PENDING')
+             ON CONFLICT (shop_id, attribute_type, value) DO NOTHING`,
+            [crypto.randomUUID(), shopId, type, val]
+          );
+        }
+      }
+
+      const r = await client.query(
+        `SELECT * FROM master_attributes
+         WHERE shop_id = $1 AND ($2::varchar IS NULL OR attribute_type = $2::varchar)
+         ORDER BY attribute_type ASC, is_active DESC, value ASC`,
+        [shopId, attrType]
+      );
+      return r.rows;
+    });
+
+    return res.json({ attributes });
+  } catch (err) {
+    console.error('listAttributes error:', err);
+    return res.status(500).json({ error: 'Failed to load attributes' });
+  }
+}
+
+async function createAttribute(req, res) {
+  const { shop_id: shopId } = req.user;
+  const { attribute_type, value } = req.body || {};
+  const cleanVal = String(value || '').trim();
+  if (!attribute_type || !cleanVal) {
+    return res.status(400).json({ error: 'attribute_type and value are required' });
+  }
+
+  const id = crypto.randomUUID();
+  try {
+    const attribute = await withShopRls(shopId, async (client) => {
+      const r = await client.query(
+        `INSERT INTO master_attributes (id, shop_id, attribute_type, value, is_default, is_active, sync_status)
+         VALUES ($1, $2, $3, $4, FALSE, TRUE, 'PENDING')
+         RETURNING *`,
+        [id, shopId, attribute_type, cleanVal]
+      );
+      await enqueueSync(client, shopId, 'master_attributes', id, 'INSERT', r.rows[0]);
+      return r.rows[0];
+    });
+    return res.status(201).json({ attribute });
+  } catch (err) {
+    if (err.code === '23505') return res.status(409).json({ error: 'Attribute value already exists' });
+    console.error('createAttribute error:', err);
+    return res.status(500).json({ error: 'Failed to create attribute' });
+  }
+}
+
+async function updateAttribute(req, res) {
+  const { shop_id: shopId } = req.user;
+  const { id } = req.params;
+  const { value, is_active } = req.body || {};
+
+  try {
+    const attribute = await withShopRls(shopId, async (client) => {
+      const r = await client.query(
+        `UPDATE master_attributes
+         SET value = COALESCE($1, value),
+             is_active = COALESCE($2, is_active),
+             sync_status = 'PENDING',
+             updated_at = NOW()
+         WHERE id = $3 AND shop_id = $4
+         RETURNING *`,
+        [
+          value !== undefined ? String(value).trim() : null,
+          typeof is_active === 'boolean' ? is_active : null,
+          id,
+          shopId,
+        ]
+      );
+      if (r.rows.length === 0) return null;
+      await enqueueSync(client, shopId, 'master_attributes', id, 'UPDATE', r.rows[0]);
+      return r.rows[0];
+    });
+    if (!attribute) return res.status(404).json({ error: 'Attribute not found' });
+    return res.json({ attribute });
+  } catch (err) {
+    console.error('updateAttribute error:', err);
+    return res.status(500).json({ error: 'Failed to update attribute' });
+  }
+}
+
+async function softDeleteAttribute(req, res) {
+  req.body = { is_active: false };
+  return updateAttribute(req, res);
+}
+
+module.exports = {
+  listCategories,
+  createCategory,
+  updateCategory,
+  softDeleteCategory,
+  listCompanies,
+  createCompany,
+  updateCompany,
+  softDeleteCompany,
+  listBrands,
+  createBrand,
+  updateBrand,
+  softDeleteBrand,
+  listModels,
+  createModel,
+  updateModel,
+  softDeleteModel,
+  listVariants,
+  createVariant,
+  updateVariant,
+  softDeleteVariant,
+  listAttributes,
+  createAttribute,
+  updateAttribute,
+  softDeleteAttribute,
+};

@@ -4,6 +4,7 @@ import RegisterWizardPage from './pages/RegisterWizardPage';
 import DashboardPage from './pages/DashboardPage';
 import FirmManagementPage from './pages/FirmManagementPage';
 import StaffManagementPage from './pages/StaffManagementPage';
+import MastersPage from './pages/MastersPage';
 
 function ProtectedRoute({ children }) {
   const token = localStorage.getItem('token');
@@ -47,6 +48,14 @@ export default function App() {
         element={
           <ProtectedRoute>
             <StaffManagementPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/masters"
+        element={
+          <ProtectedRoute>
+            <MastersPage />
           </ProtectedRoute>
         }
       />
