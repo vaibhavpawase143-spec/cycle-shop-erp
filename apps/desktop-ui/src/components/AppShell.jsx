@@ -10,6 +10,7 @@ import {
   LogOut,
   ShoppingBag,
   Store,
+  Truck,
   Users,
 } from 'lucide-react';
 import apiClient from '../api/client';
@@ -21,6 +22,7 @@ const NAV_ITEMS = [
   { to: '/masters', label: 'Masters', icon: Layers },
   { to: '/purchases', label: 'Purchase (F4)', icon: ShoppingBag },
   { to: '/stock', label: 'Stock & Frame No.', icon: Boxes },
+  { to: '/suppliers', label: 'Suppliers', icon: Truck },
 ];
 
 export default function AppShell({ children }) {
