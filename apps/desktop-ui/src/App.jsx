@@ -11,6 +11,7 @@ import SalesRegisterPage from './pages/SalesRegisterPage';
 import PosBillingPage from './pages/PosBillingPage';
 import QuotationsPage from './pages/QuotationsPage';
 import InvoiceTemplatesPage from './pages/InvoiceTemplatesPage';
+import LedgerPage from './pages/LedgerPage';
 
 function ProtectedRoute({ children }) {
   const token = localStorage.getItem('token');
@@ -110,6 +111,14 @@ export default function App() {
         element={
           <ProtectedRoute>
             <InvoiceTemplatesPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/ledger"
+        element={
+          <ProtectedRoute>
+            <LedgerPage />
           </ProtectedRoute>
         }
       />

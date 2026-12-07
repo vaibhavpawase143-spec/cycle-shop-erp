@@ -321,7 +321,7 @@ function DashboardContent({ profile, activeShop, activeFirm }) {
             </button>
             <button
               type="button"
-              onClick={() => triggerComingSoon('Payment Entry')}
+              onClick={() => navigate('/ledger')}
               className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
               <CreditCard className="w-3.5 h-3.5 text-[#0F3D91]" />
@@ -329,7 +329,7 @@ function DashboardContent({ profile, activeShop, activeFirm }) {
             </button>
             <button
               type="button"
-              onClick={() => triggerComingSoon('Add Expense')}
+              onClick={() => navigate('/ledger?tab=expenses')}
               className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
               <PlusCircle className="w-3.5 h-3.5 text-[#0F3D91]" />
