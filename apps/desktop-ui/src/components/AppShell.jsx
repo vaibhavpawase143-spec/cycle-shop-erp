@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   Bike,
+  Boxes,
   Building2,
   Clock,
   Layers,
@@ -19,6 +20,7 @@ const NAV_ITEMS = [
   { to: '/staff', label: 'Staff & Roles', icon: Users },
   { to: '/masters', label: 'Masters', icon: Layers },
   { to: '/purchases', label: 'Purchase (F4)', icon: ShoppingBag },
+  { to: '/stock', label: 'Stock & Frame No.', icon: Boxes },
 ];
 
 export default function AppShell({ children }) {

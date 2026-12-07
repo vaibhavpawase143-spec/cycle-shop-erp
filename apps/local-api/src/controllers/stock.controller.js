@@ -1,0 +1,599 @@
+const crypto = require('crypto');
+const { withShopRls } = require('../middleware/authRls');
+
+async function enqueueSync(client, shopId, entityType, entityId, operation, payload) {
+  await client.query(
+    `INSERT INTO sync_queue (id, shop_id, entity_type, entity_id, operation, payload, status)
+     VALUES ($1, $2, $3, $4, $5, $6::jsonb, 'PENDING')`,
+    [crypto.randomUUID(), shopId, entityType, entityId, operation, JSON.stringify(payload)]
+  );
+}
+
+async function canViewCost(client, user) {
+  if (user.role === 'OWNER') return true;
+  const r = await client.query(
+    `SELECT r.permissions_json
+     FROM users u
+     JOIN roles r ON r.id = u.role_id
+     WHERE u.id = $1
+     LIMIT 1`,
+    [user.user_id]
+  );
+  const perms = r.rows[0]?.permissions_json || {};
+  return Boolean(perms.view_cost || perms.reports?.landing_cost);
+}
+
+function maskUnitCosts(unit) {
+  const {
+    purchase_price,
+    gst_amount,
+    transport_cost,
+    fitting_cost,
+    lock_bell_cost,
+    accessories_cost,
+    landing_cost,
+    ...rest
+  } = unit;
+  return rest;
+}
+
+async function resolveDefaultFirmId(client, shopId, tokenFirmId) {
+  if (tokenFirmId) return tokenFirmId;
+  const res = await client.query(
+    `SELECT firm_id FROM shop_firm_map WHERE shop_id = $1 ORDER BY is_default DESC LIMIT 1`,
+    [shopId]
+  );
+  return res.rows[0]?.firm_id || null;
+}
+
+// ----------------------------------------------------------------------------
+// 1. Available Stock Summary + Ageing + Valuation
+// ----------------------------------------------------------------------------
+
+async function getAvailableStock(req, res) {
+  const { shop_id: shopId } = req.user;
+  try {
+    const data = await withShopRls(shopId, async (client) => {
+      const showCost = await canViewCost(client, req.user);
+
+      const summaryRes = await client.query(
+        `SELECT v.id AS variant_id,
+                COALESCE(v.sku_code, v.sku) AS sku_code,
+                COALESCE(v.size, v.wheel_size) AS size,
+                v.color,
+                v.min_stock_alert,
+                COALESCE(v.default_selling_price, v.mrp) AS default_selling_price,
+                m.id AS model_id,
+                m.name AS model_name,
+                m.is_electric,
+                b.name AS brand_name,
+                c.name AS category_name,
+                COUNT(cu.id)::int AS available_count,
+                COUNT(cu.id) FILTER (WHERE NOW() - cu.created_at <= INTERVAL '30 days')::int AS age_0_30,
+                COUNT(cu.id) FILTER (WHERE NOW() - cu.created_at > INTERVAL '30 days' AND NOW() - cu.created_at <= INTERVAL '60 days')::int AS age_31_60,
+                COUNT(cu.id) FILTER (WHERE NOW() - cu.created_at > INTERVAL '60 days' AND NOW() - cu.created_at <= INTERVAL '90 days')::int AS age_61_90,
+                COUNT(cu.id) FILTER (WHERE NOW() - cu.created_at > INTERVAL '90 days')::int AS age_90_plus,
+                COALESCE(SUM(cu.landing_cost), 0)::numeric(14,2) AS variant_valuation
+         FROM cycle_variants v
+         JOIN cycle_models m ON m.id = v.model_id
+         JOIN brands b ON b.id = m.brand_id
+         JOIN categories c ON c.id = m.category_id
+         LEFT JOIN cycle_units cu ON cu.variant_id = v.id AND cu.shop_id = $1 AND cu.status = 'AVAILABLE'
+         WHERE v.shop_id = $1 AND v.is_active = TRUE
+         GROUP BY v.id, m.id, b.name, c.name
+         ORDER BY available_count DESC, m.name ASC`,
+        [shopId]
+      );
+
+      let totalAvailablePcs = 0;
+      let lowStockVariants = 0;
+      let ageing60Plus = 0;
+      let totalValuation = 0;
+
+      const variants = summaryRes.rows.map((row) => {
+        totalAvailablePcs += row.available_count;
+        const lowStock = row.available_count <= (row.min_stock_alert || 0);
+        if (lowStock) lowStockVariants += 1;
+        ageing60Plus += row.age_61_90 + row.age_90_plus;
+        totalValuation += Number(row.variant_valuation || 0);
+
+        const item = {
+          ...row,
+          low_stock: lowStock,
+        };
+        if (!showCost) {
+          delete item.variant_valuation;
+        }
+        return item;
+      });
+
+      const kpis = {
+        total_available_pcs: totalAvailablePcs,
+        low_stock_variants: lowStockVariants,
+        ageing_60_plus: ageing60Plus,
+      };
+      if (showCost) {
+        kpis.total_valuation = Number(totalValuation.toFixed(2));
+      }
+
+      return { can_view_cost: showCost, kpis, variants };
+    });
+
+    return res.json(data);
+  } catch (err) {
+    console.error('getAvailableStock error:', err);
+    return res.status(500).json({ error: 'Failed to load available stock summary' });
+  }
+}
+
+// ----------------------------------------------------------------------------
+// 2. Physical Cycle Units Search & Update
+// ----------------------------------------------------------------------------
+
+async function listUnits(req, res) {
+  const { shop_id: shopId } = req.user;
+  const search = String(req.query.search || '').trim();
+  const status = String(req.query.status || '').trim();
+  const variantId = String(req.query.variant_id || '').trim() || null;
+  const ageing = String(req.query.ageing || '').trim();
+
+  try {
+    const data = await withShopRls(shopId, async (client) => {
+      const showCost = await canViewCost(client, req.user);
+
+      let ageingClause = '';
+      if (ageing === '0-30') ageingClause = `AND NOW() - cu.created_at <= INTERVAL '30 days'`;
+      else if (ageing === '31-60')
+        ageingClause = `AND NOW() - cu.created_at > INTERVAL '30 days' AND NOW() - cu.created_at <= INTERVAL '60 days'`;
+      else if (ageing === '61-90')
+        ageingClause = `AND NOW() - cu.created_at > INTERVAL '60 days' AND NOW() - cu.created_at <= INTERVAL '90 days'`;
+      else if (ageing === '90+') ageingClause = `AND NOW() - cu.created_at > INTERVAL '90 days'`;
+
+      const statusList = status
+        ? status.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean)
+        : null;
+
+      const r = await client.query(
+        `SELECT cu.*,
+                EXTRACT(DAY FROM NOW() - cu.created_at)::int AS age_days,
+                COALESCE(v.size, v.wheel_size) AS size,
+                v.color,
+                COALESCE(v.sku_code, v.sku) AS sku_code,
+                m.name AS model_name,
+                m.is_electric,
+                b.name AS brand_name,
+                p.internal_pur_no
+         FROM cycle_units cu
+         JOIN cycle_variants v ON v.id = cu.variant_id
+         JOIN cycle_models m ON m.id = v.model_id
+         JOIN brands b ON b.id = m.brand_id
+         LEFT JOIN purchases p ON p.id = cu.purchase_id
+         WHERE cu.shop_id = $1
+           AND ($2::uuid IS NULL OR cu.variant_id = $2::uuid)
+           AND ($3::text[] IS NULL OR cu.status = ANY($3::text[]))
+           AND (
+             $4 = ''
+             OR cu.frame_number ILIKE '%' || $4 || '%'
+             OR COALESCE(cu.battery_no, '') ILIKE '%' || $4 || '%'
+             OR COALESCE(cu.motor_no, '') ILIKE '%' || $4 || '%'
+             OR COALESCE(cu.charger_no, '') ILIKE '%' || $4 || '%'
+           )
+           ${ageingClause}
+         ORDER BY cu.created_at DESC`,
+        [shopId, variantId, statusList, search]
+      );
+
+      const units = showCost ? r.rows : r.rows.map(maskUnitCosts);
+      return { can_view_cost: showCost, units };
+    });
+
+    return res.json(data);
+  } catch (err) {
+    console.error('listUnits error:', err);
+    return res.status(500).json({ error: 'Failed to load cycle units' });
+  }
+}
+
+async function updateUnit(req, res) {
+  const { shop_id: shopId } = req.user;
+  const { id } = req.params;
+  const { selling_price, battery_no, charger_no, motor_no, notes } = req.body || {};
+
+  try {
+    const updated = await withShopRls(shopId, async (client) => {
+      const r = await client.query(
+        `UPDATE cycle_units
+         SET selling_price = COALESCE($1, selling_price),
+             battery_no = COALESCE($2, battery_no),
+             charger_no = COALESCE($3, charger_no),
+             motor_no = COALESCE($4, motor_no),
+             notes = COALESCE($5, notes),
+             updated_at = NOW()
+         WHERE id = $6 AND shop_id = $7
+         RETURNING *`,
+        [
+          selling_price !== undefined ? Number(selling_price) : null,
+          battery_no !== undefined ? String(battery_no || '').trim() || null : null,
+          charger_no !== undefined ? String(charger_no || '').trim() || null : null,
+          motor_no !== undefined ? String(motor_no || '').trim() || null : null,
+          notes !== undefined ? String(notes || '').trim() || null : null,
+          id,
+          shopId,
+        ]
+      );
+      if (r.rows.length === 0) return null;
+      await enqueueSync(client, shopId, 'cycle_units', id, 'UPDATE', r.rows[0]);
+      const showCost = await canViewCost(client, req.user);
+      return showCost ? r.rows[0] : maskUnitCosts(r.rows[0]);
+    });
+
+    if (!updated) return res.status(404).json({ error: 'Cycle unit not found' });
+    return res.json({ unit: updated });
+  } catch (err) {
+    console.error('updateUnit error:', err);
+    return res.status(500).json({ error: 'Failed to update cycle unit' });
+  }
+}
+
+// ----------------------------------------------------------------------------
+// 3. Opening Stock
+// ----------------------------------------------------------------------------
+
+async function addOpeningStock(req, res) {
+  const { shop_id: shopId, firm_id: tokenFirmId } = req.user;
+  const {
+    variant_id,
+    frame_number,
+    battery_no = null,
+    charger_no = null,
+    motor_no = null,
+    purchase_price = 0,
+    gst_amount = 0,
+    transport_cost = 0,
+    fitting_cost = 0,
+    accessories_cost = 0,
+    selling_price = 0,
+    mrp = 0,
+    condition = 'NEW',
+    notes = '',
+  } = req.body || {};
+
+  const cleanFrame = String(frame_number || '').trim().toUpperCase();
+  if (!variant_id || !cleanFrame) {
+    return res.status(400).json({ error: 'variant_id and frame_number are required' });
+  }
+
+  const unitId = crypto.randomUUID();
+  const accCost = Number(accessories_cost) || 0;
+
+  try {
+    const unit = await withShopRls(shopId, async (client) => {
+      const firmId = await resolveDefaultFirmId(client, shopId, tokenFirmId);
+      const r = await client.query(
+        `INSERT INTO cycle_units (
+           id, shop_id, firm_id, variant_id, frame_number,
+           battery_no, charger_no, motor_no,
+           purchase_price, gst_amount, transport_cost, fitting_cost,
+           lock_bell_cost, accessories_cost, mrp, selling_price,
+           condition, status, notes
+         )
+         VALUES (
+           $1, $2, $3, $4, $5,
+           $6, $7, $8,
+           $9, $10, $11, $12,
+           $13, $13, $14, $15,
+           $16, 'AVAILABLE', $17
+         )
+         RETURNING *`,
+        [
+          unitId,
+          shopId,
+          firmId,
+          variant_id,
+          cleanFrame,
+          String(battery_no || '').trim() || null,
+          String(charger_no || '').trim() || null,
+          String(motor_no || '').trim() || null,
+          Number(purchase_price) || 0,
+          Number(gst_amount) || 0,
+          Number(transport_cost) || 0,
+          Number(fitting_cost) || 0,
+          accCost,
+          Number(mrp) || Number(selling_price) || 0,
+          Number(selling_price) || 0,
+          String(condition || 'NEW').trim().toUpperCase(),
+          String(notes || '').trim() || 'Opening Stock',
+        ]
+      );
+      await enqueueSync(client, shopId, 'cycle_units', unitId, 'INSERT', r.rows[0]);
+      return r.rows[0];
+    });
+
+    return res.status(201).json({ unit });
+  } catch (err) {
+    if (err.code === '23505') {
+      return res.status(409).json({ error: `Frame number "${cleanFrame}" already exists` });
+    }
+    console.error('addOpeningStock error:', err);
+    return res.status(500).json({ error: 'Failed to add opening stock' });
+  }
+}
+
+// ----------------------------------------------------------------------------
+// 4. Stock Adjustments (ACID + Approval Rules)
+// ----------------------------------------------------------------------------
+
+async function listAdjustments(req, res) {
+  const { shop_id: shopId } = req.user;
+  try {
+    const adjustments = await withShopRls(shopId, async (client) => {
+      const r = await client.query(
+        `SELECT sa.*, cu.frame_number, m.name AS model_name,
+                u.full_name AS adjusted_by_name
+         FROM stock_adjustments sa
+         JOIN cycle_units cu ON cu.id = sa.cycle_unit_id
+         JOIN cycle_variants v ON v.id = cu.variant_id
+         JOIN cycle_models m ON m.id = v.model_id
+         LEFT JOIN users u ON u.id = sa.adjusted_by
+         WHERE sa.shop_id = $1
+         ORDER BY sa.created_at DESC`,
+        [shopId]
+      );
+      return r.rows;
+    });
+    return res.json({ adjustments });
+  } catch (err) {
+    console.error('listAdjustments error:', err);
+    return res.status(500).json({ error: 'Failed to load stock adjustments' });
+  }
+}
+
+async function adjustStock(req, res) {
+  const { shop_id: shopId, user_id: userId, role } = req.user;
+  const { cycle_unit_id, adjustment_type, new_status, reason } = req.body || {};
+
+  if (!cycle_unit_id || !adjustment_type || !new_status || !String(reason || '').trim()) {
+    return res.status(400).json({
+      error: 'cycle_unit_id, adjustment_type, new_status, and reason are required',
+    });
+  }
+
+  const adjId = crypto.randomUUID();
+  try {
+    const result = await withShopRls(shopId, async (client) => {
+      const unitRes = await client.query(
+        `SELECT * FROM cycle_units WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
+        [cycle_unit_id, shopId]
+      );
+      if (unitRes.rows.length === 0) {
+        const err = new Error('Cycle unit not found');
+        err.statusCode = 404;
+        throw err;
+      }
+      const unit = unitRes.rows[0];
+      if (unit.status === 'SOLD') {
+        const err = new Error('Cannot adjust a SOLD cycle unit');
+        err.statusCode = 409;
+        throw err;
+      }
+
+      const shopRes = await client.query(
+        `SELECT approval_rules_json FROM shops WHERE id = $1 LIMIT 1`,
+        [shopId]
+      );
+      const requiresOwner =
+        shopRes.rows[0]?.approval_rules_json?.stock_adjustment_requires_owner !== false;
+      const isApproved = role === 'OWNER' || !requiresOwner;
+      const approvalStatus = isApproved ? 'APPROVED' : 'PENDING';
+
+      if (isApproved) {
+        await client.query(
+          `UPDATE cycle_units SET status = $1, updated_at = NOW() WHERE id = $2`,
+          [new_status, cycle_unit_id]
+        );
+      }
+
+      const adjRes = await client.query(
+        `INSERT INTO stock_adjustments (
+           id, shop_id, cycle_unit_id, adjustment_type, previous_status, new_status,
+           reason, adjusted_by, approved_by, approval_status
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         RETURNING *`,
+        [
+          adjId,
+          shopId,
+          cycle_unit_id,
+          adjustment_type,
+          unit.status,
+          new_status,
+          String(reason).trim(),
+          userId,
+          isApproved ? userId : null,
+          approvalStatus,
+        ]
+      );
+
+      await enqueueSync(client, shopId, 'stock_adjustments', adjId, 'INSERT', adjRes.rows[0]);
+      return adjRes.rows[0];
+    });
+
+    return res.status(201).json({ adjustment: result });
+  } catch (err) {
+    if (err.statusCode) return res.status(err.statusCode).json({ error: err.message });
+    console.error('adjustStock error:', err);
+    return res.status(500).json({ error: 'Failed to adjust stock' });
+  }
+}
+
+// ----------------------------------------------------------------------------
+// 5. Physical Reconciliation
+// ----------------------------------------------------------------------------
+
+async function reconcileStock(req, res) {
+  const { shop_id: shopId } = req.user;
+  const rawList = Array.isArray(req.body?.frame_numbers) ? req.body.frame_numbers : [];
+  const scannedFrames = [
+    ...new Set(rawList.map((f) => String(f || '').trim().toUpperCase()).filter(Boolean)),
+  ];
+
+  try {
+    const report = await withShopRls(shopId, async (client) => {
+      const unitsRes = await client.query(
+        `SELECT cu.id, cu.frame_number, cu.status, m.name AS model_name,
+                COALESCE(v.size, v.wheel_size) AS size, v.color
+         FROM cycle_units cu
+         JOIN cycle_variants v ON v.id = cu.variant_id
+         JOIN cycle_models m ON m.id = v.model_id
+         WHERE cu.shop_id = $1`,
+        [shopId]
+      );
+
+      const availableMap = new Map();
+      const allMap = new Map();
+      for (const u of unitsRes.rows) {
+        allMap.set(u.frame_number.toUpperCase(), u);
+        if (u.status === 'AVAILABLE') {
+          availableMap.set(u.frame_number.toUpperCase(), u);
+        }
+      }
+
+      const matched = [];
+      const unrecorded = [];
+      const scannedSet = new Set(scannedFrames);
+
+      for (const frame of scannedFrames) {
+        if (availableMap.has(frame)) {
+          matched.push(availableMap.get(frame));
+        } else {
+          const existing = allMap.get(frame);
+          unrecorded.push({
+            frame_number: frame,
+            system_status: existing ? existing.status : 'NOT_IN_SYSTEM',
+          });
+        }
+      }
+
+      const missingInShop = [];
+      for (const [frame, unit] of availableMap.entries()) {
+        if (!scannedSet.has(frame)) {
+          missingInShop.push(unit);
+        }
+      }
+
+      return {
+        scanned_count: scannedFrames.length,
+        system_available_count: availableMap.size,
+        matched,
+        missing_in_shop: missingInShop,
+        unrecorded,
+      };
+    });
+
+    return res.json(report);
+  } catch (err) {
+    console.error('reconcileStock error:', err);
+    return res.status(500).json({ error: 'Failed to run physical reconciliation' });
+  }
+}
+
+// ----------------------------------------------------------------------------
+// 6. Bulk Import Opening Stock
+// ----------------------------------------------------------------------------
+
+async function importBulkStock(req, res) {
+  const { shop_id: shopId, firm_id: tokenFirmId } = req.user;
+  const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+
+  if (rows.length === 0) {
+    return res.status(400).json({ error: 'No rows provided for import' });
+  }
+
+  try {
+    const summary = await withShopRls(shopId, async (client) => {
+      const firmId = await resolveDefaultFirmId(client, shopId, tokenFirmId);
+      let insertedCount = 0;
+      const skippedDuplicates = [];
+      const errors = [];
+
+      for (let i = 0; i < rows.length; i += 1) {
+        const row = rows[i];
+        const frame = String(row.frame_number || '').trim().toUpperCase();
+        if (!row.variant_id || !frame) {
+          errors.push(`Row ${i + 1}: missing variant_id or frame_number`);
+          continue;
+        }
+
+        const dupCheck = await client.query(
+          `SELECT id FROM cycle_units WHERE shop_id = $1 AND frame_number = $2 LIMIT 1`,
+          [shopId, frame]
+        );
+        if (dupCheck.rows.length > 0) {
+          skippedDuplicates.push(frame);
+          continue;
+        }
+
+        const unitId = crypto.randomUUID();
+        const accCost = Number(row.accessories_cost) || 0;
+        const unitRes = await client.query(
+          `INSERT INTO cycle_units (
+             id, shop_id, firm_id, variant_id, frame_number,
+             battery_no, charger_no, motor_no,
+             purchase_price, gst_amount, transport_cost, fitting_cost,
+             lock_bell_cost, accessories_cost, mrp, selling_price,
+             condition, status, notes
+           )
+           VALUES (
+             $1, $2, $3, $4, $5,
+             $6, $7, $8,
+             $9, $10, $11, $12,
+             $13, $13, $14, $15,
+             'NEW', 'AVAILABLE', 'Bulk Opening Import'
+           )
+           RETURNING *`,
+          [
+            unitId,
+            shopId,
+            firmId,
+            row.variant_id,
+            frame,
+            String(row.battery_no || '').trim() || null,
+            String(row.charger_no || '').trim() || null,
+            String(row.motor_no || '').trim() || null,
+            Number(row.purchase_price) || 0,
+            Number(row.gst_amount) || 0,
+            Number(row.transport_cost) || 0,
+            Number(row.fitting_cost) || 0,
+            accCost,
+            Number(row.mrp) || Number(row.selling_price) || 0,
+            Number(row.selling_price) || 0,
+          ]
+        );
+        await enqueueSync(client, shopId, 'cycle_units', unitId, 'INSERT', unitRes.rows[0]);
+        insertedCount += 1;
+      }
+
+      return {
+        inserted_count: insertedCount,
+        skipped_duplicates: skippedDuplicates,
+        errors,
+      };
+    });
+
+    return res.status(201).json(summary);
+  } catch (err) {
+    console.error('importBulkStock error:', err);
+    return res.status(500).json({ error: 'Bulk import failed' });
+  }
+}
+
+module.exports = {
+  getAvailableStock,
+  listUnits,
+  updateUnit,
+  addOpeningStock,
+  listAdjustments,
+  adjustStock,
+  reconcileStock,
+  importBulkStock,
+};

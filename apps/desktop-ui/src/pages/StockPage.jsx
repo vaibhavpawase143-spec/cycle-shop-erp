@@ -1,0 +1,983 @@
+import { useEffect, useState } from 'react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Download,
+  Plus,
+  Search,
+  SlidersHorizontal,
+  Upload,
+  X,
+  Zap,
+} from 'lucide-react';
+import AppShell from '../components/AppShell';
+import apiClient from '../api/client';
+
+const TABS = [
+  { id: 'available', label: 'Available Stock' },
+  { id: 'tracker', label: 'Frame & E-Cycle Tracker' },
+  { id: 'damaged', label: 'Damaged / Returned' },
+  { id: 'reconcile', label: 'Physical Reconciliation' },
+  { id: 'bulk', label: 'Bulk Import' },
+];
+
+function StockContent() {
+  const [activeTab, setActiveTab] = useState('available');
+  const [feedback, setFeedback] = useState({ type: '', text: '' });
+
+  // Available Stock & KPIs
+  const [canViewCost, setCanViewCost] = useState(false);
+  const [kpis, setKpis] = useState({
+    total_available_pcs: 0,
+    low_stock_variants: 0,
+    ageing_60_plus: 0,
+    total_valuation: 0,
+  });
+  const [variantSummary, setVariantSummary] = useState([]);
+  const [ageingFilter, setAgeingFilter] = useState('ALL');
+
+  // Units Tracker & Damaged/Returned
+  const [units, setUnits] = useState([]);
+  const [unitSearch, setUnitSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [adjustments, setAdjustments] = useState([]);
+
+  // Unit Detail Drawer
+  const [selectedUnit, setSelectedUnit] = useState(null);
+  const [unitEdit, setUnitEdit] = useState({
+    selling_price: '',
+    battery_no: '',
+    charger_no: '',
+    motor_no: '',
+    notes: '',
+  });
+
+  // Modals: + Opening Stock & Adjust Stock
+  const [openingModalOpen, setOpeningModalOpen] = useState(false);
+  const [openingForm, setOpeningForm] = useState({
+    variant_id: '',
+    frame_number: '',
+    battery_no: '',
+    charger_no: '',
+    motor_no: '',
+    purchase_price: '0',
+    gst_amount: '0',
+    transport_cost: '0',
+    fitting_cost: '0',
+    accessories_cost: '0',
+    selling_price: '0',
+    mrp: '0',
+  });
+
+  const [adjustModalOpen, setAdjustModalOpen] = useState(false);
+  const [adjustForm, setAdjustForm] = useState({
+    cycle_unit_id: '',
+    adjustment_type: 'DAMAGED',
+    new_status: 'DAMAGED',
+    reason: '',
+  });
+
+  // Physical Reconciliation
+  const [scanText, setScanText] = useState('');
+  const [reconcileResult, setReconcileResult] = useState(null);
+
+  // Bulk Import
+  const [bulkRows, setBulkRows] = useState([]);
+  const [bulkSummary, setBulkSummary] = useState(null);
+
+  function notify(type, text) {
+    setFeedback({ type, text });
+  }
+
+  async function loadStockData() {
+    try {
+      const [availRes, unitsRes, adjRes] = await Promise.all([
+        apiClient.get('/stock/available'),
+        apiClient.get('/stock/units', {
+          params: {
+            search: unitSearch || undefined,
+            status: statusFilter || undefined,
+          },
+        }),
+        apiClient.get('/stock/adjustments'),
+      ]);
+      setCanViewCost(availRes.data.can_view_cost);
+      setKpis(availRes.data.kpis);
+      setVariantSummary(availRes.data.variants || []);
+      setUnits(unitsRes.data.units || []);
+      setAdjustments(adjRes.data.adjustments || []);
+
+      if (!openingForm.variant_id && availRes.data.variants?.length > 0) {
+        const first = availRes.data.variants[0];
+        setOpeningForm((prev) => ({
+          ...prev,
+          variant_id: first.variant_id,
+          selling_price: String(first.default_selling_price || 0),
+        }));
+      }
+      if (!adjustForm.cycle_unit_id && unitsRes.data.units?.length > 0) {
+        const availUnit = unitsRes.data.units.find((u) => u.status === 'AVAILABLE');
+        if (availUnit) {
+          setAdjustForm((prev) => ({ ...prev, cycle_unit_id: availUnit.id }));
+        }
+      }
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Failed to load stock data');
+    }
+  }
+
+  useEffect(() => {
+    loadStockData();
+  }, []);
+
+  async function handleSearchUnits(e) {
+    if (e) e.preventDefault();
+    await loadStockData();
+  }
+
+  function openUnitDrawer(unit) {
+    setSelectedUnit(unit);
+    setUnitEdit({
+      selling_price: String(unit.selling_price || ''),
+      battery_no: unit.battery_no || '',
+      charger_no: unit.charger_no || '',
+      motor_no: unit.motor_no || '',
+      notes: unit.notes || '',
+    });
+  }
+
+  async function handleUpdateUnit(e) {
+    e.preventDefault();
+    if (!selectedUnit) return;
+    try {
+      await apiClient.patch(`/stock/units/${selectedUnit.id}`, {
+        selling_price: Number(unitEdit.selling_price) || 0,
+        battery_no: unitEdit.battery_no,
+        charger_no: unitEdit.charger_no,
+        motor_no: unitEdit.motor_no,
+        notes: unitEdit.notes,
+      });
+      setSelectedUnit(null);
+      await loadStockData();
+      notify('success', `Unit ${selectedUnit.frame_number} updated.`);
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Failed to update unit');
+    }
+  }
+
+  async function handleAddOpeningStock(e) {
+    e.preventDefault();
+    try {
+      const { data } = await apiClient.post('/stock/opening', openingForm);
+      setOpeningModalOpen(false);
+      setOpeningForm((prev) => ({
+        ...prev,
+        frame_number: '',
+        battery_no: '',
+        charger_no: '',
+        motor_no: '',
+      }));
+      await loadStockData();
+      notify('success', `Opening stock unit ${data.unit.frame_number} added.`);
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Failed to add opening stock');
+    }
+  }
+
+  async function handleAdjustStock(e) {
+    e.preventDefault();
+    try {
+      const { data } = await apiClient.post('/stock/adjust', adjustForm);
+      setAdjustModalOpen(false);
+      setAdjustForm((prev) => ({ ...prev, reason: '' }));
+      await loadStockData();
+      notify(
+        'success',
+        `Stock adjustment recorded (${data.adjustment.approval_status}).`
+      );
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Failed to adjust stock');
+    }
+  }
+
+  async function handleReconcile(e) {
+    e.preventDefault();
+    const frames = scanText
+      .split(/[\n,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    try {
+      const { data } = await apiClient.post('/stock/reconcile', { frame_numbers: frames });
+      setReconcileResult(data);
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Reconciliation failed');
+    }
+  }
+
+  function handleDownloadSampleCsv() {
+    const firstVarId = variantSummary[0]?.variant_id || 'VARIANT_UUID_HERE';
+    const csv = [
+      'variant_id,frame_number,battery_no,charger_no,motor_no,purchase_price,gst_amount,transport_cost,fitting_cost,accessories_cost,selling_price',
+      `${firstVarId},OPEN-BULK-001,,,,12000,600,200,150,150,16500`,
+    ].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'opening_stock_sample.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function handleCsvFileUpload(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      const text = String(ev.target?.result || '');
+      const lines = text.split(/\r?\n/).filter((l) => l.trim());
+      if (lines.length < 2) return;
+      const headers = lines[0].split(',').map((h) => h.trim());
+      const parsed = lines.slice(1).map((line) => {
+        const cols = line.split(',').map((c) => c.trim());
+        const obj = {};
+        headers.forEach((h, idx) => {
+          obj[h] = cols[idx] || '';
+        });
+        return obj;
+      });
+      setBulkRows(parsed);
+      setBulkSummary(null);
+    };
+    reader.readAsText(file);
+  }
+
+  async function handleBulkImport() {
+    try {
+      const { data } = await apiClient.post('/stock/import-bulk', { rows: bulkRows });
+      setBulkSummary(data);
+      await loadStockData();
+      notify('success', `Imported ${data.inserted_count} opening stock unit(s).`);
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Bulk import failed');
+    }
+  }
+
+  const filteredVariants = variantSummary.filter((v) => {
+    if (ageingFilter === '0-30') return v.age_0_30 > 0;
+    if (ageingFilter === '31-60') return v.age_31_60 > 0;
+    if (ageingFilter === '61-90') return v.age_61_90 > 0;
+    if (ageingFilter === '90+') return v.age_90_plus > 0;
+    return true;
+  });
+
+  const damagedReturnedUnits = units.filter(
+    (u) => u.status === 'DAMAGED' || u.status === 'RETURNED'
+  );
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 className="text-2xl font-bold text-slate-900">
+            Stock &amp; Frame No. Management <span className="text-sm font-medium text-[#0F3D91]">(PCS Only)</span>
+          </h2>
+          <p className="text-sm text-slate-500">
+            Track every physical bicycle &amp; E-Cycle by Frame Number, Ageing, Landing Cost, and Reconciliation.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setAdjustModalOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            <SlidersHorizontal className="w-4 h-4" />
+            Adjust Stock
+          </button>
+          <button
+            type="button"
+            onClick={() => setOpeningModalOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            Opening Stock
+          </button>
+        </div>
+      </div>
+
+      {feedback.text && (
+        <div
+          className={`flex items-center gap-2 rounded-lg border p-3 text-sm ${
+            feedback.type === 'error'
+              ? 'border-red-200 bg-red-50 text-red-700'
+              : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+          }`}
+        >
+          {feedback.type === 'error' ? (
+            <AlertCircle className="w-4 h-4 shrink-0" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+          )}
+          <span>{feedback.text}</span>
+        </div>
+      )}
+
+      {/* 5 Horizontal Tabs */}
+      <div className="border-b border-slate-200 flex flex-wrap gap-6">
+        {TABS.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setActiveTab(tab.id)}
+            className={`pb-3 text-sm font-semibold border-b-2 transition cursor-pointer ${
+              activeTab === tab.id
+                ? 'border-[#0F3D91] text-[#0F3D91]'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {/* TAB 1: Available Stock */}
+      {activeTab === 'available' && (
+        <div className="space-y-4">
+          <div className={`grid grid-cols-1 gap-4 ${canViewCost ? 'md:grid-cols-4' : 'md:grid-cols-3'}`}>
+            <div className="bg-white rounded-xl border border-slate-200 p-4">
+              <p className="text-xs font-medium text-slate-500 uppercase">Total Available</p>
+              <p className="text-2xl font-bold text-[#0F3D91] mt-1">{kpis.total_available_pcs} PCS</p>
+            </div>
+            <div className="bg-white rounded-xl border border-slate-200 p-4">
+              <p className="text-xs font-medium text-slate-500 uppercase">Low Stock Variants</p>
+              <p className="text-2xl font-bold text-amber-600 mt-1">{kpis.low_stock_variants}</p>
+            </div>
+            <div className="bg-white rounded-xl border border-slate-200 p-4">
+              <p className="text-xs font-medium text-slate-500 uppercase">Ageing 60+ Days</p>
+              <p className="text-2xl font-bold text-slate-900 mt-1">{kpis.ageing_60_plus} PCS</p>
+            </div>
+            {canViewCost && (
+              <div className="bg-white rounded-xl border border-slate-200 p-4">
+                <p className="text-xs font-medium text-slate-500 uppercase">Stock Valuation (Landing)</p>
+                <p className="text-2xl font-bold text-emerald-700 mt-1">
+                  ₹{Number(kpis.total_valuation || 0).toLocaleString('en-IN')}
+                </p>
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center justify-between">
+            <div className="flex gap-1.5">
+              {['ALL', '0-30', '31-60', '61-90', '90+'].map((age) => (
+                <button
+                  key={age}
+                  type="button"
+                  onClick={() => setAgeingFilter(age)}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold border cursor-pointer ${
+                    ageingFilter === age
+                      ? 'bg-[#0F3D91] text-white border-[#0F3D91]'
+                      : 'bg-white text-slate-600 border-slate-300'
+                  }`}
+                >
+                  {age === 'ALL' ? 'All Ageing' : `${age}d`}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+            <table className="w-full text-sm text-left">
+              <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
+                <tr>
+                  <th className="px-4 py-3">Model &amp; Variant</th>
+                  <th className="px-4 py-3">SKU</th>
+                  <th className="px-4 py-3">Available</th>
+                  <th className="px-4 py-3">Ageing (0-30 / 31-60 / 61-90 / 90+)</th>
+                  {canViewCost && <th className="px-4 py-3">Valuation</th>}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filteredVariants.map((v) => (
+                  <tr key={v.variant_id}>
+                    <td className="px-4 py-3">
+                      <p className="font-semibold text-slate-900">
+                        {v.model_name} — {v.size} / {v.color}
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        {v.brand_name} &bull; {v.category_name}
+                      </p>
+                    </td>
+                    <td className="px-4 py-3 font-mono text-xs text-slate-700">{v.sku_code}</td>
+                    <td className="px-4 py-3">
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                          v.low_stock
+                            ? 'bg-amber-50 text-amber-800'
+                            : 'bg-emerald-50 text-emerald-700'
+                        }`}
+                      >
+                        {v.available_count} PCS
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-xs text-slate-600">
+                      {v.age_0_30} / {v.age_31_60} / {v.age_61_90} / {v.age_90_plus}
+                    </td>
+                    {canViewCost && (
+                      <td className="px-4 py-3 font-semibold text-slate-900">
+                        ₹{Number(v.variant_valuation || 0).toLocaleString('en-IN')}
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: Frame & E-Cycle Tracker */}
+      {activeTab === 'tracker' && (
+        <div className="space-y-4">
+          <form onSubmit={handleSearchUnits} className="flex flex-wrap gap-2">
+            <div className="relative flex-1 min-w-[240px] max-w-md">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={unitSearch}
+                onChange={(e) => setUnitSearch(e.target.value)}
+                placeholder="Search Frame No, Battery No, or Motor No..."
+                className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 py-2 text-sm"
+              />
+            </div>
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+            >
+              <option value="">All Statuses</option>
+              <option value="AVAILABLE">AVAILABLE</option>
+              <option value="SOLD">SOLD</option>
+              <option value="DAMAGED">DAMAGED</option>
+              <option value="RETURNED">RETURNED</option>
+            </select>
+            <button
+              type="submit"
+              className="rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white cursor-pointer"
+            >
+              Filter
+            </button>
+          </form>
+
+          <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+            <table className="w-full text-sm text-left">
+              <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
+                <tr>
+                  <th className="px-4 py-3">Frame No &amp; E-Cycle Serials</th>
+                  <th className="px-4 py-3">Cycle Variant</th>
+                  <th className="px-4 py-3">Age</th>
+                  {canViewCost && <th className="px-4 py-3">Landing Cost</th>}
+                  <th className="px-4 py-3">Selling Price</th>
+                  <th className="px-4 py-3">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {units.map((u) => (
+                  <tr
+                    key={u.id}
+                    onClick={() => openUnitDrawer(u)}
+                    className="hover:bg-slate-50 cursor-pointer"
+                  >
+                    <td className="px-4 py-3">
+                      <div className="flex items-center gap-1.5 font-mono font-bold text-[#0F3D91]">
+                        {u.frame_number}
+                        {u.is_electric && <Zap className="w-3.5 h-3.5 text-amber-500" />}
+                      </div>
+                      {u.battery_no && (
+                        <p className="text-[11px] text-slate-500">
+                          Bat: {u.battery_no} &bull; Chg: {u.charger_no || '—'} &bull; Mot:{' '}
+                          {u.motor_no || '—'}
+                        </p>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-xs text-slate-700">
+                      {u.model_name} ({u.size} / {u.color})
+                    </td>
+                    <td className="px-4 py-3 text-xs text-slate-600">{u.age_days}d</td>
+                    {canViewCost && (
+                      <td className="px-4 py-3 font-semibold text-slate-900">
+                        ₹{Number(u.landing_cost || 0).toLocaleString('en-IN')}
+                      </td>
+                    )}
+                    <td className="px-4 py-3 text-slate-800">
+                      ₹{Number(u.selling_price || 0).toLocaleString('en-IN')}
+                    </td>
+                    <td className="px-4 py-3">
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                          u.status === 'AVAILABLE'
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : u.status === 'SOLD'
+                            ? 'bg-blue-50 text-blue-700'
+                            : 'bg-red-50 text-red-700'
+                        }`}
+                      >
+                        {u.status}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: Damaged / Returned */}
+      {activeTab === 'damaged' && (
+        <div className="space-y-5">
+          <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+            <div className="px-4 py-3 border-b border-slate-200 text-sm font-bold text-slate-900">
+              Damaged &amp; Returned Units ({damagedReturnedUnits.length})
+            </div>
+            <table className="w-full text-sm text-left">
+              <thead className="bg-slate-50 text-xs uppercase text-slate-500">
+                <tr>
+                  <th className="px-4 py-2.5">Frame Number</th>
+                  <th className="px-4 py-2.5">Model / Variant</th>
+                  <th className="px-4 py-2.5">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {damagedReturnedUnits.length === 0 ? (
+                  <tr>
+                    <td colSpan={3} className="px-4 py-6 text-center text-xs text-slate-500">
+                      No damaged or returned units.
+                    </td>
+                  </tr>
+                ) : (
+                  damagedReturnedUnits.map((u) => (
+                    <tr key={u.id}>
+                      <td className="px-4 py-3 font-mono font-bold text-slate-900">{u.frame_number}</td>
+                      <td className="px-4 py-3 text-xs text-slate-700">
+                        {u.model_name} ({u.size} / {u.color})
+                      </td>
+                      <td className="px-4 py-3">
+                        <span className="rounded-full bg-red-50 px-2.5 py-0.5 text-xs font-semibold text-red-700">
+                          {u.status}
+                        </span>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+            <div className="px-4 py-3 border-b border-slate-200 text-sm font-bold text-slate-900">
+              Stock Adjustment Audit History
+            </div>
+            <table className="w-full text-sm text-left">
+              <thead className="bg-slate-50 text-xs uppercase text-slate-500">
+                <tr>
+                  <th className="px-4 py-2.5">Frame No</th>
+                  <th className="px-4 py-2.5">Type &amp; Status Change</th>
+                  <th className="px-4 py-2.5">Reason</th>
+                  <th className="px-4 py-2.5">Approval</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {adjustments.map((a) => (
+                  <tr key={a.id}>
+                    <td className="px-4 py-3 font-mono font-semibold text-slate-900">{a.frame_number}</td>
+                    <td className="px-4 py-3 text-xs">
+                      {a.adjustment_type}: {a.previous_status} → <strong>{a.new_status}</strong>
+                    </td>
+                    <td className="px-4 py-3 text-xs text-slate-600">{a.reason}</td>
+                    <td className="px-4 py-3">
+                      <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
+                        {a.approval_status}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: Physical Reconciliation */}
+      {activeTab === 'reconcile' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <form onSubmit={handleReconcile} className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+            <h3 className="text-sm font-bold text-slate-900">Scan or Paste Physical Frame Numbers</h3>
+            <p className="text-xs text-slate-500">
+              Enter one Frame Number per line (or comma-separated) to verify against system AVAILABLE stock.
+            </p>
+            <textarea
+              rows={8}
+              value={scanText}
+              onChange={(e) => setScanText(e.target.value)}
+              placeholder={"FRAME-MRK-001\nFRAME-MRK-002\nEXTRA-999"}
+              className="w-full rounded-lg border border-slate-300 p-3 text-xs font-mono uppercase"
+            />
+            <button
+              type="submit"
+              className="rounded-lg bg-[#0F3D91] px-5 py-2 text-xs font-semibold text-white cursor-pointer"
+            >
+              Run Reconciliation
+            </button>
+          </form>
+
+          <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+            <h3 className="text-sm font-bold text-slate-900">Reconciliation Report</h3>
+            {!reconcileResult ? (
+              <p className="text-xs text-slate-500">Run reconciliation to see Matched, Missing, and Unrecorded frames.</p>
+            ) : (
+              <div className="space-y-3 text-xs">
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="rounded-lg bg-emerald-50 p-3 text-emerald-800">
+                    <p className="font-bold text-lg">{reconcileResult.matched.length}</p>
+                    <p>Matched</p>
+                  </div>
+                  <div className="rounded-lg bg-red-50 p-3 text-red-800">
+                    <p className="font-bold text-lg">{reconcileResult.missing_in_shop.length}</p>
+                    <p>Missing in Shop</p>
+                  </div>
+                  <div className="rounded-lg bg-amber-50 p-3 text-amber-800">
+                    <p className="font-bold text-lg">{reconcileResult.unrecorded.length}</p>
+                    <p>Unrecorded</p>
+                  </div>
+                </div>
+                {reconcileResult.missing_in_shop.length > 0 && (
+                  <div>
+                    <p className="font-bold text-red-700 mb-1">Missing in Shop:</p>
+                    <p className="font-mono text-slate-700">
+                      {reconcileResult.missing_in_shop.map((m) => m.frame_number).join(', ')}
+                    </p>
+                  </div>
+                )}
+                {reconcileResult.unrecorded.length > 0 && (
+                  <div>
+                    <p className="font-bold text-amber-700 mb-1">Unrecorded Frame Nos:</p>
+                    <p className="font-mono text-slate-700">
+                      {reconcileResult.unrecorded.map((u) => `${u.frame_number} (${u.system_status})`).join(', ')}
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 5: Bulk Import */}
+      {activeTab === 'bulk' && (
+        <div className="bg-white rounded-xl border border-slate-200 p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">Bulk Import Opening Stock (CSV)</h3>
+              <p className="text-xs text-slate-500">
+                Download sample CSV template, fill Frame Numbers &amp; costs, upload to preview and import.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleDownloadSampleCsv}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              <Download className="w-4 h-4" />
+              Download Sample CSV
+            </button>
+          </div>
+
+          <label className="flex items-center justify-center gap-2 rounded-xl border-2 border-dashed border-slate-300 p-6 text-xs font-medium text-slate-600 hover:border-[#0F3D91] cursor-pointer">
+            <Upload className="w-4 h-4 text-[#0F3D91]" />
+            <span>Select CSV file to preview</span>
+            <input type="file" accept=".csv" onChange={handleCsvFileUpload} className="hidden" />
+          </label>
+
+          {bulkRows.length > 0 && (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-semibold text-slate-700">{bulkRows.length} row(s) ready to import</p>
+                <button
+                  type="button"
+                  onClick={handleBulkImport}
+                  className="rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white cursor-pointer"
+                >
+                  Import Opening Stock
+                </button>
+              </div>
+              {bulkSummary && (
+                <p className="text-xs text-emerald-700 font-semibold">
+                  Inserted: {bulkSummary.inserted_count} | Skipped Duplicates:{' '}
+                  {bulkSummary.skipped_duplicates.length}
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Unit Landing Cost & Serials Slide-over Drawer */}
+      {selectedUnit && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/40">
+          <div className="w-full max-w-md bg-white h-full overflow-y-auto p-6 shadow-xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div>
+                <h3 className="font-mono font-bold text-slate-900">{selectedUnit.frame_number}</h3>
+                <p className="text-xs text-slate-500">
+                  {selectedUnit.model_name} ({selectedUnit.size} / {selectedUnit.color})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedUnit(null)}
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {canViewCost && (
+              <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 text-xs space-y-1">
+                <p className="font-bold text-slate-700 uppercase mb-1">Landing Cost Breakdown</p>
+                <p>Purchase Price: ₹{selectedUnit.purchase_price}</p>
+                <p>GST Amount: ₹{selectedUnit.gst_amount}</p>
+                <p>Transport Cost: ₹{selectedUnit.transport_cost}</p>
+                <p>Fitting Cost: ₹{selectedUnit.fitting_cost}</p>
+                <p>Lock/Bell Cost: ₹{selectedUnit.lock_bell_cost}</p>
+                <p className="text-sm font-bold text-[#0F3D91] pt-1 border-t border-slate-200">
+                  Total Landing Cost: ₹{Number(selectedUnit.landing_cost).toLocaleString('en-IN')}
+                </p>
+              </div>
+            )}
+
+            <form onSubmit={handleUpdateUnit} className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Selling Price (₹)</label>
+                <input
+                  type="number"
+                  value={unitEdit.selling_price}
+                  onChange={(e) => setUnitEdit({ ...unitEdit, selling_price: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              {selectedUnit.is_electric && (
+                <>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Battery No</label>
+                    <input
+                      type="text"
+                      value={unitEdit.battery_no}
+                      onChange={(e) => setUnitEdit({ ...unitEdit, battery_no: e.target.value })}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Charger No</label>
+                    <input
+                      type="text"
+                      value={unitEdit.charger_no}
+                      onChange={(e) => setUnitEdit({ ...unitEdit, charger_no: e.target.value })}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Motor No</label>
+                    <input
+                      type="text"
+                      value={unitEdit.motor_no}
+                      onChange={(e) => setUnitEdit({ ...unitEdit, motor_no: e.target.value })}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+                </>
+              )}
+              <button
+                type="submit"
+                className="w-full rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white cursor-pointer"
+              >
+                Update Cycle Unit
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* + Opening Stock Modal */}
+      {openingModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
+          <form
+            onSubmit={handleAddOpeningStock}
+            className="bg-white rounded-xl max-w-lg w-full p-6 space-y-3.5 shadow-xl"
+          >
+            <h3 className="text-lg font-bold text-slate-900">Add Opening Stock Unit</h3>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Cycle Variant *</label>
+              <select
+                required
+                value={openingForm.variant_id}
+                onChange={(e) => setOpeningForm({ ...openingForm, variant_id: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+              >
+                {variantSummary.map((v) => (
+                  <option key={v.variant_id} value={v.variant_id}>
+                    {v.model_name} ({v.size} / {v.color})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Frame Number *</label>
+              <input
+                type="text"
+                required
+                value={openingForm.frame_number}
+                onChange={(e) =>
+                  setOpeningForm({ ...openingForm, frame_number: e.target.value.toUpperCase() })
+                }
+                placeholder="e.g. OPEN-MRK-101"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono uppercase"
+              />
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <input
+                type="number"
+                value={openingForm.purchase_price}
+                onChange={(e) => setOpeningForm({ ...openingForm, purchase_price: e.target.value })}
+                placeholder="Purchase ₹"
+                className="rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
+              />
+              <input
+                type="number"
+                value={openingForm.gst_amount}
+                onChange={(e) => setOpeningForm({ ...openingForm, gst_amount: e.target.value })}
+                placeholder="GST ₹"
+                className="rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
+              />
+              <input
+                type="number"
+                value={openingForm.selling_price}
+                onChange={(e) => setOpeningForm({ ...openingForm, selling_price: e.target.value })}
+                placeholder="Selling ₹"
+                className="rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setOpeningModalOpen(false)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white cursor-pointer"
+              >
+                Save Opening Unit
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Adjust Stock Modal */}
+      {adjustModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
+          <form
+            onSubmit={handleAdjustStock}
+            className="bg-white rounded-xl max-w-md w-full p-6 space-y-3.5 shadow-xl"
+          >
+            <h3 className="text-lg font-bold text-slate-900">Adjust Stock Status</h3>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Cycle Unit *</label>
+              <select
+                required
+                value={adjustForm.cycle_unit_id}
+                onChange={(e) => setAdjustForm({ ...adjustForm, cycle_unit_id: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
+              >
+                {units
+                  .filter((u) => u.status !== 'SOLD')
+                  .map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.frame_number} — {u.model_name} ({u.status})
+                    </option>
+                  ))}
+              </select>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Adjustment Type</label>
+                <select
+                  value={adjustForm.adjustment_type}
+                  onChange={(e) =>
+                    setAdjustForm({ ...adjustForm, adjustment_type: e.target.value })
+                  }
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs bg-white"
+                >
+                  <option value="DAMAGED">DAMAGED</option>
+                  <option value="RETURNED">RETURNED</option>
+                  <option value="FOUND">FOUND</option>
+                  <option value="CORRECTION">CORRECTION</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">New Status</label>
+                <select
+                  value={adjustForm.new_status}
+                  onChange={(e) => setAdjustForm({ ...adjustForm, new_status: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs bg-white"
+                >
+                  <option value="DAMAGED">DAMAGED</option>
+                  <option value="RETURNED">RETURNED</option>
+                  <option value="AVAILABLE">AVAILABLE</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Reason *</label>
+              <textarea
+                rows={2}
+                required
+                value={adjustForm.reason}
+                onChange={(e) => setAdjustForm({ ...adjustForm, reason: e.target.value })}
+                placeholder="e.g. Scratched frame in showroom display"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setAdjustModalOpen(false)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white cursor-pointer"
+              >
+                Submit Adjustment
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function StockPage() {
+  return (
+    <AppShell>
+      {() => <StockContent />}
+    </AppShell>
+  );
+}
