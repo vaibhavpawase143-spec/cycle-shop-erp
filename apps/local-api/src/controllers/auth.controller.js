@@ -1,0 +1,513 @@
+const crypto = require('crypto');
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+const pool = require('../db/pool');
+const { withShopRls } = require('../middleware/authRls');
+
+const MOBILE_REGEX = /^[6-9]\d{9}$/;
+const GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
+const MOCK_OTP = '123456';
+
+const STATE_CODE_MAP = {
+  'Andhra Pradesh': '37',
+  'Arunachal Pradesh': '12',
+  Assam: '18',
+  Bihar: '10',
+  Chhattisgarh: '22',
+  Delhi: '07',
+  Goa: '30',
+  Gujarat: '24',
+  Haryana: '06',
+  'Himachal Pradesh': '02',
+  Jharkhand: '20',
+  Karnataka: '29',
+  Kerala: '32',
+  'Madhya Pradesh': '23',
+  Maharashtra: '27',
+  Manipur: '14',
+  Meghalaya: '17',
+  Mizoram: '15',
+  Nagaland: '13',
+  Odisha: '21',
+  Punjab: '03',
+  Rajasthan: '08',
+  Sikkim: '11',
+  'Tamil Nadu': '33',
+  Telangana: '36',
+  Tripura: '16',
+  'Uttar Pradesh': '09',
+  Uttarakhand: '05',
+  'West Bengal': '19',
+};
+
+function mapGstRegistrationType(gstStatus) {
+  if (gstStatus === 'Composition') return 'COMPOSITION';
+  if (gstStatus === 'Non-GST') return 'NON_GST';
+  return 'REGULAR';
+}
+
+function signAuthToken({ userId, ownerId, shopId, firmId, role }) {
+  const secret = process.env.JWT_SECRET;
+  if (!secret) {
+    throw new Error('JWT_SECRET is not configured');
+  }
+  return jwt.sign(
+    {
+      user_id: userId,
+      owner_id: ownerId,
+      shop_id: shopId,
+      shopId,
+      firm_id: firmId,
+      role,
+    },
+    secret,
+    { expiresIn: process.env.JWT_EXPIRES_IN || '12h' }
+  );
+}
+
+function computeTrialDaysRemaining(license) {
+  if (!license || !license.trial_ends_at) return 0;
+  const diffMs = new Date(license.trial_ends_at).getTime() - Date.now();
+  return Math.max(0, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
+}
+
+async function sendOtp(req, res) {
+  const mobile = String(req.body?.mobile || '').trim();
+  if (!MOBILE_REGEX.test(mobile)) {
+    return res.status(400).json({ error: 'Enter a valid 10-digit Indian mobile number' });
+  }
+
+  return res.json({
+    success: true,
+    mobile,
+    message: 'OTP sent successfully (use 123456 for local development)',
+  });
+}
+
+async function verifyOtp(req, res) {
+  const mobile = String(req.body?.mobile || '').trim();
+  const otp = String(req.body?.otp || '').trim();
+
+  if (!MOBILE_REGEX.test(mobile)) {
+    return res.status(400).json({ error: 'Enter a valid 10-digit Indian mobile number' });
+  }
+  if (otp !== MOCK_OTP) {
+    return res.status(400).json({ error: 'Invalid OTP. Use 123456 for local dev.' });
+  }
+
+  return res.json({
+    success: true,
+    verified: true,
+    mobile,
+    message: 'OTP verified',
+  });
+}
+
+async function register(req, res) {
+  const {
+    ownerName,
+    mobile,
+    shopName,
+    shopType = 'Retail',
+    gstStatus = 'Regular',
+    gstin = '',
+    state,
+    password,
+  } = req.body || {};
+
+  const cleanOwnerName = String(ownerName || '').trim();
+  const cleanMobile = String(mobile || '').trim();
+  const cleanShopName = String(shopName || '').trim();
+  const cleanState = String(state || '').trim();
+  const cleanGstin = String(gstin || '').trim().toUpperCase();
+
+  if (!cleanOwnerName || !cleanMobile || !cleanShopName || !cleanState || !password) {
+    return res.status(400).json({ error: 'All required onboarding fields must be provided' });
+  }
+  if (!MOBILE_REGEX.test(cleanMobile)) {
+    return res.status(400).json({ error: 'Invalid 10-digit Indian mobile number' });
+  }
+  if (!['Retail', 'Wholesale', 'Both'].includes(shopType)) {
+    return res.status(400).json({ error: 'Invalid shopType' });
+  }
+  if (!['Regular', 'Composition', 'Non-GST'].includes(gstStatus)) {
+    return res.status(400).json({ error: 'Invalid gstStatus' });
+  }
+  if (gstStatus !== 'Non-GST' && (!cleanGstin || !GSTIN_REGEX.test(cleanGstin))) {
+    return res.status(400).json({ error: 'Valid 15-character GSTIN is required for Regular/Composition GST' });
+  }
+  if (String(password).length < 6) {
+    return res.status(400).json({ error: 'Password must be at least 6 characters' });
+  }
+
+  const stateCode = STATE_CODE_MAP[cleanState] || '99';
+  const gstRegType = mapGstRegistrationType(gstStatus);
+  const storedGstin = gstStatus === 'Non-GST' ? null : cleanGstin;
+
+  const ownerId = crypto.randomUUID();
+  const shopId = crypto.randomUUID();
+  const firmId = crypto.randomUUID();
+  const userId = crypto.randomUUID();
+  const accountId = crypto.randomUUID();
+  const licenseId = crypto.randomUUID();
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    // Prevent duplicate mobile registration
+    const existingOwner = await client.query(
+      'SELECT id FROM owners WHERE phone = $1 LIMIT 1',
+      [cleanMobile]
+    );
+    if (existingOwner.rows.length > 0) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'A shop is already registered with this mobile number' });
+    }
+
+    // Generate unique shop code e.g. CSM-IND-000001
+    const countRes = await client.query('SELECT COUNT(*)::int AS cnt FROM shops');
+    const nextNum = (countRes.rows[0]?.cnt || 0) + 1;
+    const shopCode = `CSM-IND-${String(nextNum).padStart(6, '0')}`;
+
+    const passwordHash = await bcrypt.hash(String(password), 10);
+
+    // 1. Create Owner
+    await client.query(
+      `INSERT INTO owners (id, full_name, email, phone, password_hash)
+       VALUES ($1, $2, NULL, $3, $4)`,
+      [ownerId, cleanOwnerName, cleanMobile, passwordHash]
+    );
+
+    // 2. Create Shop
+    const shopRes = await client.query(
+      `INSERT INTO shops (id, owner_id, name, code, phone, state, state_code, shop_type, gst_status, gstin)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       RETURNING id, owner_id, name, code AS shop_code, phone, state, state_code, shop_type, gst_status, gstin, created_at`,
+      [ownerId ? shopId : shopId, ownerId, cleanShopName, shopCode, cleanMobile, cleanState, stateCode, shopType, gstStatus, storedGstin]
+    );
+    const shop = shopRes.rows[0];
+
+    // 3. Set RLS context for shop-scoped inserts
+    await client.query("SELECT set_config('app.current_shop_id', $1, true)", [shopId]);
+
+    // 4. Create default Firm
+    const firmRes = await client.query(
+      `INSERT INTO firms (id, owner_id, legal_name, trade_name, gst_registration_type, gstin, state, state_code, address)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       RETURNING id, legal_name, trade_name, gst_registration_type, gstin, state, state_code`,
+      [firmId, ownerId, cleanShopName, cleanShopName, gstRegType, storedGstin, cleanState, stateCode, cleanState]
+    );
+    const firm = firmRes.rows[0];
+
+    // 5. Map Shop -> Firm
+    await client.query(
+      `INSERT INTO shop_firm_map (id, shop_id, firm_id, is_default)
+       VALUES ($1, $2, $3, TRUE)`,
+      [crypto.randomUUID(), shopId, firmId]
+    );
+
+    // 6. Ensure default OWNER role
+    await client.query(
+      `INSERT INTO roles (name, description, permissions)
+       VALUES ('OWNER', 'Full access across shop & firms', '{"all": true}'::jsonb)
+       ON CONFLICT (name) DO NOTHING`
+    );
+    const roleRes = await client.query(`SELECT id, name FROM roles WHERE name = 'OWNER' LIMIT 1`);
+    const role = roleRes.rows[0];
+
+    // 7. Create User
+    const userRes = await client.query(
+      `INSERT INTO users (id, shop_id, owner_id, role_id, full_name, username, phone, password_hash)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       RETURNING id, shop_id, owner_id, full_name, username, phone`,
+      [userId, shopId, ownerId, role.id, cleanOwnerName, cleanMobile, cleanMobile, passwordHash]
+    );
+    const user = userRes.rows[0];
+
+    // 8. Create user_shop_access
+    await client.query(
+      `INSERT INTO user_shop_access (id, user_id, shop_id, role_id, is_default)
+       VALUES ($1, $2, $3, $4, TRUE)`,
+      [crypto.randomUUID(), userId, shopId, role.id]
+    );
+
+    // 9. Create default Cash Account
+    await client.query(
+      `INSERT INTO accounts (id, shop_id, firm_id, name, account_type, opening_balance, current_balance)
+       VALUES ($1, $2, $3, 'Main Cash Counter', 'CASH', 0, 0)`,
+      [accountId, shopId, firmId]
+    );
+
+    // 10. Create 7-day free trial license
+    const licenseRes = await client.query(
+      `INSERT INTO licenses (id, owner_id, shop_id, plan_name, status, trial_starts_at, trial_ends_at)
+       VALUES ($1, $2, $3, 'TRIAL_7_DAY', 'TRIAL', NOW(), NOW() + INTERVAL '7 days')
+       RETURNING id, plan_name, status, trial_starts_at, trial_ends_at`,
+      [licenseId, ownerId, shopId]
+    );
+    const license = licenseRes.rows[0];
+
+    // 11. Enqueue sync_queue record for offline-first cloud sync
+    await client.query(
+      `INSERT INTO sync_queue (id, shop_id, entity_type, entity_id, operation, payload, status)
+       VALUES ($1, $2, 'shop_onboarding', $3, 'INSERT', $4::jsonb, 'PENDING')`,
+      [
+        crypto.randomUUID(),
+        shopId,
+        shopId,
+        JSON.stringify({ ownerId, shopId, firmId, userId, shopCode }),
+      ]
+    );
+
+    await client.query('COMMIT');
+
+    const token = signAuthToken({
+      userId,
+      ownerId,
+      shopId,
+      firmId,
+      role: role.name,
+    });
+
+    return res.status(201).json({
+      token,
+      user: { ...user, role: role.name },
+      shop,
+      firm,
+      license: {
+        ...license,
+        trial_days_remaining: computeTrialDaysRemaining(license),
+      },
+    });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    console.error('Register error:', err);
+    return res.status(500).json({ error: 'Registration failed. Please try again.' });
+  } finally {
+    client.release();
+  }
+}
+
+async function login(req, res) {
+  const mobile = String(req.body?.mobile || '').trim();
+  const password = String(req.body?.password || '');
+
+  if (!mobile || !password) {
+    return res.status(400).json({ error: 'Mobile number and password are required' });
+  }
+
+  const client = await pool.connect();
+  try {
+    const userQuery = await client.query(
+      `SELECT u.id, u.shop_id, u.owner_id, u.role_id, u.full_name, u.username, u.phone,
+              u.password_hash, u.failed_attempts, u.locked_until, u.is_active,
+              r.name AS role_name
+       FROM users u
+       JOIN roles r ON r.id = u.role_id
+       WHERE u.phone = $1 OR u.username = $1
+       LIMIT 1`,
+      [mobile]
+    );
+
+    if (userQuery.rows.length === 0) {
+      return res.status(401).json({ error: 'Invalid mobile number or password' });
+    }
+
+    const userRow = userQuery.rows[0];
+    if (!userRow.is_active) {
+      return res.status(403).json({ error: 'User account is disabled' });
+    }
+
+    // Check 15-minute lockout
+    if (userRow.locked_until && new Date(userRow.locked_until) > new Date()) {
+      const minsLeft = Math.ceil((new Date(userRow.locked_until).getTime() - Date.now()) / 60000);
+      return res.status(423).json({
+        error: `Account locked due to 5 failed attempts. Try again in ${minsLeft} minute(s).`,
+        locked_until: userRow.locked_until,
+      });
+    }
+
+    const isMatch = await bcrypt.compare(password, userRow.password_hash);
+    if (!isMatch) {
+      await client.query('BEGIN');
+      await client.query("SELECT set_config('app.current_shop_id', $1, true)", [userRow.shop_id]);
+      const nextAttempts = (userRow.failed_attempts || 0) + 1;
+      const shouldLock = nextAttempts >= 5;
+      await client.query(
+        `UPDATE users
+         SET failed_attempts = $1,
+             locked_until = CASE WHEN $2 THEN NOW() + INTERVAL '15 minutes' ELSE NULL END,
+             updated_at = NOW()
+         WHERE id = $3`,
+        [nextAttempts, shouldLock, userRow.id]
+      );
+      await client.query('COMMIT');
+
+      if (shouldLock) {
+        return res.status(423).json({
+          error: 'Account locked for 15 minutes after 5 failed login attempts.',
+        });
+      }
+      return res.status(401).json({
+        error: `Invalid mobile number or password (${5 - nextAttempts} attempt(s) remaining)`,
+      });
+    }
+
+    // Successful login: reset lockout, record device, and fetch shop/firm/license context
+    await client.query('BEGIN');
+    await client.query("SELECT set_config('app.current_shop_id', $1, true)", [userRow.shop_id]);
+
+    await client.query(
+      `UPDATE users
+       SET failed_attempts = 0, locked_until = NULL, updated_at = NOW()
+       WHERE id = $1`,
+      [userRow.id]
+    );
+
+    const userAgent = req.headers['user-agent'] || 'unknown';
+    const ipAddress = req.ip || req.socket?.remoteAddress || '127.0.0.1';
+    const deviceName = String(req.body?.deviceName || 'Desktop App').slice(0, 150);
+
+    await client.query(
+      `INSERT INTO user_devices (id, user_id, shop_id, device_name, user_agent, ip_address, last_login_at)
+       VALUES ($1, $2, $3, $4, $5, $6, NOW())`,
+      [crypto.randomUUID(), userRow.id, userRow.shop_id, deviceName, userAgent, ipAddress]
+    );
+
+    const shopRes = await client.query(
+      `SELECT id, owner_id, name, code AS shop_code, phone, state, state_code, shop_type, gst_status, gstin
+       FROM shops WHERE id = $1`,
+      [userRow.shop_id]
+    );
+    const shop = shopRes.rows[0];
+
+    const firmRes = await client.query(
+      `SELECT f.id, f.legal_name, f.trade_name, f.gst_registration_type, f.gstin, f.state, f.state_code
+       FROM shop_firm_map sfm
+       JOIN firms f ON f.id = sfm.firm_id
+       WHERE sfm.shop_id = $1
+       ORDER BY sfm.is_default DESC, f.created_at ASC
+       LIMIT 1`,
+      [userRow.shop_id]
+    );
+    const firm = firmRes.rows[0] || null;
+
+    const licenseRes = await client.query(
+      `SELECT id, plan_name, status, trial_starts_at, trial_ends_at
+       FROM licenses
+       WHERE shop_id = $1
+       LIMIT 1`,
+      [userRow.shop_id]
+    );
+    const license = licenseRes.rows[0] || null;
+
+    await client.query('COMMIT');
+
+    const token = signAuthToken({
+      userId: userRow.id,
+      ownerId: userRow.owner_id,
+      shopId: userRow.shop_id,
+      firmId: firm?.id || null,
+      role: userRow.role_name,
+    });
+
+    return res.json({
+      token,
+      user: {
+        id: userRow.id,
+        shop_id: userRow.shop_id,
+        owner_id: userRow.owner_id,
+        full_name: userRow.full_name,
+        username: userRow.username,
+        phone: userRow.phone,
+        role: userRow.role_name,
+      },
+      shop,
+      firm,
+      license: license
+        ? { ...license, trial_days_remaining: computeTrialDaysRemaining(license) }
+        : null,
+    });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('Login error:', err);
+    return res.status(500).json({ error: 'Login failed. Please try again.' });
+  } finally {
+    client.release();
+  }
+}
+
+async function getMe(req, res) {
+  try {
+    const { user_id: userId, shop_id: shopId, owner_id: ownerId } = req.user;
+
+    const data = await withShopRls(shopId, async (client) => {
+      const userRes = await client.query(
+        `SELECT u.id, u.shop_id, u.owner_id, u.full_name, u.username, u.phone, r.name AS role
+         FROM users u
+         JOIN roles r ON r.id = u.role_id
+         WHERE u.id = $1
+         LIMIT 1`,
+        [userId]
+      );
+
+      const shopsRes = await client.query(
+        `SELECT s.id, s.name, s.code AS shop_code, s.shop_type, s.gst_status, s.gstin, s.state, s.state_code,
+                COALESCE(usa.is_default, FALSE) AS is_default
+         FROM shops s
+         LEFT JOIN user_shop_access usa ON usa.shop_id = s.id AND usa.user_id = $1
+         WHERE s.id = $2 OR s.owner_id = $3
+         ORDER BY is_default DESC, s.created_at ASC`,
+        [userId, shopId, ownerId || null]
+      );
+
+      const firmsRes = await client.query(
+        `SELECT f.id, f.legal_name, f.trade_name, f.gst_registration_type, f.gstin, f.state, f.state_code,
+                sfm.is_default
+         FROM shop_firm_map sfm
+         JOIN firms f ON f.id = sfm.firm_id
+         WHERE sfm.shop_id = $1
+         ORDER BY sfm.is_default DESC, f.created_at ASC`,
+        [shopId]
+      );
+
+      const licenseRes = await client.query(
+        `SELECT id, plan_name, status, trial_starts_at, trial_ends_at
+         FROM licenses
+         WHERE shop_id = $1
+         LIMIT 1`,
+        [shopId]
+      );
+
+      const license = licenseRes.rows[0] || null;
+
+      return {
+        user: userRes.rows[0] || null,
+        active_shop: shopsRes.rows.find((s) => s.id === shopId) || shopsRes.rows[0] || null,
+        shops: shopsRes.rows,
+        firms: firmsRes.rows,
+        license: license
+          ? { ...license, trial_days_remaining: computeTrialDaysRemaining(license) }
+          : null,
+      };
+    });
+
+    if (!data.user) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    return res.json(data);
+  } catch (err) {
+    console.error('getMe error:', err);
+    return res.status(500).json({ error: 'Failed to load profile' });
+  }
+}
+
+module.exports = {
+  sendOtp,
+  verifyOtp,
+  register,
+  login,
+  getMe,
+};

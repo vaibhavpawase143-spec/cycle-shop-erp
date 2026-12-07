@@ -20,10 +20,11 @@ function authenticateJwt(req, res, next) {
 
   try {
     const decoded = jwt.verify(token, secret);
-    if (!decoded.shopId || !UUID_REGEX.test(decoded.shopId)) {
-      return res.status(403).json({ error: 'Token missing valid shopId claim' });
+    const shopId = decoded.shop_id || decoded.shopId;
+    if (!shopId || !UUID_REGEX.test(shopId)) {
+      return res.status(403).json({ error: 'Token missing valid shop_id claim' });
     }
-    req.user = decoded;
+    req.user = { ...decoded, shop_id: shopId, shopId };
     return next();
   } catch (err) {
     return res.status(401).json({ error: 'Invalid or expired token' });

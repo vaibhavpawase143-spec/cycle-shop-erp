@@ -1,26 +1,30 @@
-import { Routes, Route } from 'react-router-dom';
-import { Bike } from 'lucide-react';
+import { Navigate, Route, Routes } from 'react-router-dom';
+import LoginPage from './pages/LoginPage';
+import RegisterWizardPage from './pages/RegisterWizardPage';
+import DashboardPage from './pages/DashboardPage';
 
-function HomePage() {
-  return (
-    <div className="min-h-screen flex items-center justify-center bg-slate-50 p-6">
-      <div className="max-w-md w-full rounded-xl bg-white p-8 shadow-sm border border-slate-200 text-center space-y-4">
-        <div className="mx-auto w-12 h-12 rounded-full bg-indigo-50 text-indigo-600 flex items-center justify-center">
-          <Bike className="w-6 h-6" />
-        </div>
-        <h1 className="text-2xl font-bold text-slate-900">CyclePro India</h1>
-        <p className="text-sm text-slate-600">
-          Multi-Tenant, Offline-First Cycle Shop Management Software.
-        </p>
-      </div>
-    </div>
-  );
+function ProtectedRoute({ children }) {
+  const token = localStorage.getItem('token');
+  if (!token) {
+    return <Navigate to="/login" replace />;
+  }
+  return children;
 }
 
 export default function App() {
   return (
     <Routes>
-      <Route path="/" element={<HomePage />} />
+      <Route path="/login" element={<LoginPage />} />
+      <Route path="/register" element={<RegisterWizardPage />} />
+      <Route
+        path="/dashboard"
+        element={
+          <ProtectedRoute>
+            <DashboardPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route path="*" element={<Navigate to="/dashboard" replace />} />
     </Routes>
   );
 }
