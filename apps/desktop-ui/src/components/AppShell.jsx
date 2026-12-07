@@ -7,6 +7,7 @@ import {
   Layers,
   LayoutDashboard,
   LogOut,
+  ShoppingBag,
   Store,
   Users,
 } from 'lucide-react';
@@ -17,6 +18,7 @@ const NAV_ITEMS = [
   { to: '/firms', label: 'Firm Management', icon: Building2 },
   { to: '/staff', label: 'Staff & Roles', icon: Users },
   { to: '/masters', label: 'Masters', icon: Layers },
+  { to: '/purchases', label: 'Purchase (F4)', icon: ShoppingBag },
 ];
 
 export default function AppShell({ children }) {
@@ -51,6 +53,17 @@ export default function AppShell({ children }) {
   useEffect(() => {
     loadProfile();
   }, []);
+
+  useEffect(() => {
+    function onKeyDown(e) {
+      if (e.key === 'F4') {
+        e.preventDefault();
+        navigate('/purchases?tab=new');
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [navigate]);
 
   async function handleFirmSwitch(newFirmId) {
     if (!newFirmId || newFirmId === activeFirmId) return;

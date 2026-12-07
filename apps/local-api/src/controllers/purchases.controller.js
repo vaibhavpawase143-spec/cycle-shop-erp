@@ -1,0 +1,887 @@
+const crypto = require('crypto');
+const { withShopRls } = require('../middleware/authRls');
+
+async function enqueueSync(client, shopId, entityType, entityId, operation, payload) {
+  await client.query(
+    `INSERT INTO sync_queue (id, shop_id, entity_type, entity_id, operation, payload, status)
+     VALUES ($1, $2, $3, $4, $5, $6::jsonb, 'PENDING')`,
+    [crypto.randomUUID(), shopId, entityType, entityId, operation, JSON.stringify(payload)]
+  );
+}
+
+async function resolveActiveFirm(client, shopId, tokenFirmId) {
+  if (tokenFirmId) {
+    const fRes = await client.query(`SELECT * FROM firms WHERE id = $1 LIMIT 1`, [tokenFirmId]);
+    if (fRes.rows[0]) return fRes.rows[0];
+  }
+  const mapRes = await client.query(
+    `SELECT f.* FROM shop_firm_map sfm
+     JOIN firms f ON f.id = sfm.firm_id
+     WHERE sfm.shop_id = $1
+     ORDER BY sfm.is_default DESC, f.created_at ASC
+     LIMIT 1`,
+    [shopId]
+  );
+  return mapRes.rows[0] || null;
+}
+
+// ----------------------------------------------------------------------------
+// Meta & Quick Supplier Creation
+// ----------------------------------------------------------------------------
+
+async function getPurchaseMeta(req, res) {
+  const { shop_id: shopId, firm_id: tokenFirmId } = req.user;
+  try {
+    const data = await withShopRls(shopId, async (client) => {
+      const firm = await resolveActiveFirm(client, shopId, tokenFirmId);
+      const suppliersRes = await client.query(
+        `SELECT id, name, branch_name, gstin, state, state_code, phone, address, credit_days, current_balance
+         FROM suppliers
+         WHERE shop_id = $1 AND is_active = TRUE
+         ORDER BY name ASC`,
+        [shopId]
+      );
+      const variantsRes = await client.query(
+        `SELECT v.id, COALESCE(v.sku_code, v.sku) AS sku_code,
+                COALESCE(v.size, v.wheel_size) AS size, v.color,
+                v.mrp, COALESCE(v.default_selling_price, v.mrp) AS default_selling_price,
+                m.id AS model_id, m.name AS model_name, m.hsn_code, m.gst_rate, m.is_electric,
+                b.name AS brand_name
+         FROM cycle_variants v
+         JOIN cycle_models m ON m.id = v.model_id
+         JOIN brands b ON b.id = m.brand_id
+         WHERE v.shop_id = $1 AND v.is_active = TRUE
+         ORDER BY m.name ASC, v.size ASC`,
+        [shopId]
+      );
+      const availableUnitsRes = await client.query(
+        `SELECT cu.id, cu.frame_number, cu.landing_cost, cu.purchase_id, cu.variant_id,
+                p.supplier_id, s.name AS supplier_name,
+                m.name AS model_name, COALESCE(v.size, v.wheel_size) AS size, v.color
+         FROM cycle_units cu
+         JOIN cycle_variants v ON v.id = cu.variant_id
+         JOIN cycle_models m ON m.id = v.model_id
+         LEFT JOIN purchases p ON p.id = cu.purchase_id
+         LEFT JOIN suppliers s ON s.id = p.supplier_id
+         WHERE cu.shop_id = $1 AND cu.status = 'AVAILABLE'
+         ORDER BY cu.created_at DESC`,
+        [shopId]
+      );
+      return {
+        active_firm: firm,
+        suppliers: suppliersRes.rows,
+        variants: variantsRes.rows,
+        available_units: availableUnitsRes.rows,
+      };
+    });
+    return res.json(data);
+  } catch (err) {
+    console.error('getPurchaseMeta error:', err);
+    return res.status(500).json({ error: 'Failed to load purchase metadata' });
+  }
+}
+
+async function createSupplier(req, res) {
+  const { shop_id: shopId } = req.user;
+  const {
+    name,
+    branch_name = '',
+    gstin = '',
+    state = 'Maharashtra',
+    phone = '',
+    address = '',
+    credit_days = 45,
+  } = req.body || {};
+
+  const cleanName = String(name || '').trim();
+  if (!cleanName) {
+    return res.status(400).json({ error: 'Supplier name is required' });
+  }
+
+  const id = crypto.randomUUID();
+  try {
+    const supplier = await withShopRls(shopId, async (client) => {
+      const r = await client.query(
+        `INSERT INTO suppliers (id, shop_id, name, branch_name, gstin, state, phone, address, credit_days)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         RETURNING *`,
+        [
+          id,
+          shopId,
+          cleanName,
+          String(branch_name || '').trim() || null,
+          String(gstin || '').trim().toUpperCase() || null,
+          String(state || 'Maharashtra').trim(),
+          String(phone || '').trim() || null,
+          String(address || '').trim() || null,
+          Number(credit_days) || 45,
+        ]
+      );
+      await enqueueSync(client, shopId, 'suppliers', id, 'INSERT', r.rows[0]);
+      return r.rows[0];
+    });
+    return res.status(201).json({ supplier });
+  } catch (err) {
+    console.error('createSupplier error:', err);
+    return res.status(500).json({ error: 'Failed to create supplier' });
+  }
+}
+
+// ----------------------------------------------------------------------------
+// Purchases List, Detail & Create (ACID)
+// ----------------------------------------------------------------------------
+
+async function listPurchases(req, res) {
+  const { shop_id: shopId } = req.user;
+  const firmId = req.query.firm_id || null;
+  const supplierId = req.query.supplier_id || null;
+
+  try {
+    const purchases = await withShopRls(shopId, async (client) => {
+      const r = await client.query(
+        `SELECT p.*,
+                s.name AS supplier_name,
+                s.state AS supplier_state,
+                f.legal_name AS firm_name,
+                COALESCE(items.total_invoiced, 0)::int AS total_invoiced,
+                COALESCE(items.total_received, 0)::int AS total_received,
+                COALESCE(items.total_short, 0)::int AS total_short,
+                td.pod_status,
+                td.gr_rr_gcn_no
+         FROM purchases p
+         JOIN suppliers s ON s.id = p.supplier_id
+         JOIN firms f ON f.id = p.firm_id
+         LEFT JOIN (
+           SELECT purchase_id,
+                  SUM(COALESCE(invoiced_qty, quantity)) AS total_invoiced,
+                  SUM(COALESCE(received_qty, quantity)) AS total_received,
+                  SUM(short_qty) AS total_short
+           FROM purchase_items
+           GROUP BY purchase_id
+         ) items ON items.purchase_id = p.id
+         LEFT JOIN transport_details td ON td.purchase_id = p.id
+         WHERE p.shop_id = $1
+           AND ($2::uuid IS NULL OR p.firm_id = $2::uuid)
+           AND ($3::uuid IS NULL OR p.supplier_id = $3::uuid)
+         ORDER BY p.invoice_date DESC, p.created_at DESC`,
+        [shopId, firmId, supplierId]
+      );
+      return r.rows;
+    });
+    return res.json({ purchases });
+  } catch (err) {
+    console.error('listPurchases error:', err);
+    return res.status(500).json({ error: 'Failed to load purchases' });
+  }
+}
+
+async function getPurchaseById(req, res) {
+  const { shop_id: shopId } = req.user;
+  const { id } = req.params;
+
+  try {
+    const data = await withShopRls(shopId, async (client) => {
+      const pRes = await client.query(
+        `SELECT p.*, s.name AS supplier_name, s.gstin AS supplier_gstin, s.state AS supplier_state,
+                f.legal_name AS firm_name
+         FROM purchases p
+         JOIN suppliers s ON s.id = p.supplier_id
+         JOIN firms f ON f.id = p.firm_id
+         WHERE p.id = $1 AND p.shop_id = $2
+         LIMIT 1`,
+        [id, shopId]
+      );
+      if (pRes.rows.length === 0) return null;
+
+      const itemsRes = await client.query(
+        `SELECT pi.*, m.name AS model_name, COALESCE(v.size, v.wheel_size) AS size, v.color,
+                COALESCE(v.sku_code, v.sku) AS sku_code
+         FROM purchase_items pi
+         JOIN cycle_variants v ON v.id = pi.variant_id
+         JOIN cycle_models m ON m.id = v.model_id
+         WHERE pi.purchase_id = $1 AND pi.shop_id = $2`,
+        [id, shopId]
+      );
+
+      const unitsRes = await client.query(
+        `SELECT cu.*, m.name AS model_name, COALESCE(v.size, v.wheel_size) AS size, v.color
+         FROM cycle_units cu
+         JOIN cycle_variants v ON v.id = cu.variant_id
+         JOIN cycle_models m ON m.id = v.model_id
+         WHERE cu.purchase_id = $1 AND cu.shop_id = $2
+         ORDER BY cu.created_at ASC`,
+        [id, shopId]
+      );
+
+      const tdRes = await client.query(
+        `SELECT * FROM transport_details WHERE purchase_id = $1 AND shop_id = $2 LIMIT 1`,
+        [id, shopId]
+      );
+
+      return {
+        purchase: pRes.rows[0],
+        items: itemsRes.rows,
+        cycle_units: unitsRes.rows,
+        transport: tdRes.rows[0] || null,
+      };
+    });
+
+    if (!data) return res.status(404).json({ error: 'Purchase invoice not found' });
+    return res.json(data);
+  } catch (err) {
+    console.error('getPurchaseById error:', err);
+    return res.status(500).json({ error: 'Failed to load purchase details' });
+  }
+}
+
+async function createPurchase(req, res) {
+  const { shop_id: shopId, user_id: userId, firm_id: tokenFirmId } = req.user;
+  const {
+    supplier_id,
+    invoice_number,
+    invoice_date,
+    credit_days = 45,
+    shipped_to_address = '',
+    place_of_supply = '',
+    reverse_charge = false,
+    irn = '',
+    ack_no = '',
+    ack_date = null,
+    eway_bill_no = '',
+    freight_forwarding_charges = 0,
+    paid_amount = 0,
+    payment_mode = 'BANK_TRANSFER',
+    notes = '',
+    items = [],
+    transport = null,
+  } = req.body || {};
+
+  if (!supplier_id || !String(invoice_number || '').trim() || !Array.isArray(items) || items.length === 0) {
+    return res.status(400).json({
+      error: 'supplier_id, invoice_number, and at least one cycle line item are required',
+    });
+  }
+
+  const purchaseId = crypto.randomUUID();
+  const invDate = invoice_date || new Date().toISOString().slice(0, 10);
+  const creditDaysInt = Number(credit_days) >= 0 ? Number(credit_days) : 45;
+
+  try {
+    const result = await withShopRls(shopId, async (client) => {
+      const firm = await resolveActiveFirm(client, shopId, tokenFirmId);
+      if (!firm) {
+        const err = new Error('No active firm mapped to this shop');
+        err.statusCode = 400;
+        throw err;
+      }
+
+      const supRes = await client.query(
+        `SELECT * FROM suppliers WHERE id = $1 AND shop_id = $2 LIMIT 1`,
+        [supplier_id, shopId]
+      );
+      if (supRes.rows.length === 0) {
+        const err = new Error('Supplier not found');
+        err.statusCode = 404;
+        throw err;
+      }
+      const supplier = supRes.rows[0];
+
+      const isIntraState =
+        (supplier.state || '').trim().toLowerCase() === (firm.state || '').trim().toLowerCase();
+
+      // Generate internal_pur_no e.g. PUR-20261207-001
+      const dateStamp = invDate.replace(/-/g, '');
+      const countRes = await client.query(
+        `SELECT COUNT(*)::int AS cnt FROM purchases WHERE shop_id = $1 AND firm_id = $2`,
+        [shopId, firm.id]
+      );
+      const seq = String((countRes.rows[0]?.cnt || 0) + 1).padStart(3, '0');
+      const prefix = firm.purchase_prefix || 'PUR-';
+      const internalPurNo = `${prefix}${dateStamp}-${seq}`;
+
+      // Compute due_date = invoice_date + credit_days
+      const dueDateObj = new Date(`${invDate}T00:00:00Z`);
+      dueDateObj.setUTCDate(dueDateObj.getUTCDate() + creditDaysInt);
+      const dueDate = dueDateObj.toISOString().slice(0, 10);
+
+      let subtotal = 0;
+      let cgstTotal = 0;
+      let sgstTotal = 0;
+      let igstTotal = 0;
+      let transportTotal = Number(freight_forwarding_charges) || 0;
+      if (transport?.freight_amount) {
+        transportTotal += Number(transport.freight_amount) || 0;
+      }
+
+      const preparedItems = [];
+      for (const item of items) {
+        const invoicedQty = Number(item.invoiced_qty) || 0;
+        const receivedQty = Number(item.received_qty) || 0;
+        const rate = Number(item.unit_price) || 0;
+        const discountPct = Number(item.discount_percent) || 0;
+        const gstRate = Number(item.gst_rate) || 0;
+        const transportPerUnit = Number(item.transport_cost_per_unit) || 0;
+        const fittingPerUnit = Number(item.fitting_cost_per_unit) || 0;
+        const accPerUnit = Number(item.accessories_cost_per_unit) || 0;
+
+        if (invoicedQty <= 0 || receivedQty < 0 || receivedQty > invoicedQty) {
+          const err = new Error('received_qty must be between 0 and invoiced_qty');
+          err.statusCode = 400;
+          throw err;
+        }
+        const units = Array.isArray(item.units) ? item.units : [];
+        if (units.length !== receivedQty) {
+          const err = new Error(
+            `Expected ${receivedQty} frame number entries for received cycles, got ${units.length}`
+          );
+          err.statusCode = 400;
+          throw err;
+        }
+        for (const u of units) {
+          if (!String(u.frame_number || '').trim()) {
+            const err = new Error('Every received cycle unit must have a frame_number');
+            err.statusCode = 400;
+            throw err;
+          }
+        }
+
+        const discountedUnitPrice = rate * (1 - discountPct / 100);
+        // Tax & invoice totals are based on invoiced_qty (supplier tax invoice)
+        const lineTaxable = discountedUnitPrice * invoicedQty;
+        const lineGst = (lineTaxable * gstRate) / 100;
+        const cgst = isIntraState ? lineGst / 2 : 0;
+        const sgst = isIntraState ? lineGst / 2 : 0;
+        const igst = isIntraState ? 0 : lineGst;
+        const lineTotal = lineTaxable + lineGst;
+
+        subtotal += lineTaxable;
+        cgstTotal += cgst;
+        sgstTotal += sgst;
+        igstTotal += igst;
+
+        preparedItems.push({
+          ...item,
+          invoicedQty,
+          receivedQty,
+          discountedUnitPrice,
+          discountPct,
+          gstRate,
+          lineGst,
+          cgst,
+          sgst,
+          igst,
+          lineTotal,
+          transportPerUnit,
+          fittingPerUnit,
+          accPerUnit,
+          units,
+        });
+      }
+
+      const gstTotal = cgstTotal + sgstTotal + igstTotal;
+      const totalAmount = subtotal + gstTotal + transportTotal;
+      const paidAmt = Math.min(totalAmount, Math.max(0, Number(paid_amount) || 0));
+      const paymentStatus =
+        paidAmt <= 0 ? 'UNPAID' : paidAmt >= totalAmount ? 'PAID' : 'PARTIAL';
+
+      // 1. Insert Purchase header
+      const pRes = await client.query(
+        `INSERT INTO purchases (
+           id, shop_id, firm_id, supplier_id, internal_pur_no, invoice_number,
+           purchase_date, invoice_date, credit_days, due_date, shipped_to_address,
+           place_of_supply, reverse_charge, irn, ack_no, ack_date, eway_bill_no,
+           gst_mode, subtotal, gst_total, cgst_total, sgst_total, igst_total,
+           transport_total, freight_forwarding_charges, total_amount, paid_amount,
+           payment_status, notes, created_by
+         )
+         VALUES (
+           $1, $2, $3, $4, $5, $6,
+           $7::date, $7::date, $8, $9::date, $10,
+           $11, $12, $13, $14, $15::date, $16,
+           $17, $18, $19, $20, $21, $22,
+           $23, $24, $25, $26,
+           $27, $28, $29
+         )
+         RETURNING *`,
+        [
+          purchaseId,
+          shopId,
+          firm.id,
+          supplier_id,
+          internalPurNo,
+          String(invoice_number).trim(),
+          invDate,
+          creditDaysInt,
+          dueDate,
+          String(shipped_to_address || '').trim() || null,
+          String(place_of_supply || supplier.state || firm.state).trim(),
+          Boolean(reverse_charge),
+          String(irn || '').trim() || null,
+          String(ack_no || '').trim() || null,
+          ack_date || null,
+          String(eway_bill_no || '').trim() || null,
+          firm.gst_registration_type || 'REGULAR',
+          subtotal.toFixed(2),
+          gstTotal.toFixed(2),
+          cgstTotal.toFixed(2),
+          sgstTotal.toFixed(2),
+          igstTotal.toFixed(2),
+          transportTotal.toFixed(2),
+          Number(freight_forwarding_charges) || 0,
+          totalAmount.toFixed(2),
+          paidAmt.toFixed(2),
+          paymentStatus,
+          String(notes || '').trim() || null,
+          userId,
+        ]
+      );
+      const purchase = pRes.rows[0];
+
+      // 2. Insert Purchase Items & Cycle Units
+      const createdUnits = [];
+      for (const line of preparedItems) {
+        const itemId = crypto.randomUUID();
+        const variantRes = await client.query(
+          `SELECT v.mrp, COALESCE(v.default_selling_price, v.mrp) AS selling_price, m.hsn_code
+           FROM cycle_variants v
+           JOIN cycle_models m ON m.id = v.model_id
+           WHERE v.id = $1 AND v.shop_id = $2
+           LIMIT 1`,
+          [line.variant_id, shopId]
+        );
+        const vInfo = variantRes.rows[0] || { mrp: 0, selling_price: 0, hsn_code: '87120010' };
+
+        await client.query(
+          `INSERT INTO purchase_items (
+             id, shop_id, purchase_id, variant_id, hsn_code, unit_uqc,
+             quantity, invoiced_qty, received_qty, unit_price, discount_percent,
+             gst_rate, gst_amount, cgst_amount, sgst_amount, igst_amount,
+             transport_cost_per_unit, fitting_cost_per_unit, accessories_cost_per_unit, total_amount
+           )
+           VALUES (
+             $1, $2, $3, $4, $5, 'PCS',
+             $6, $6, $7, $8, $9,
+             $10, $11, $12, $13, $14,
+             $15, $16, $17, $18
+           )`,
+          [
+            itemId,
+            shopId,
+            purchaseId,
+            line.variant_id,
+            vInfo.hsn_code || '87120010',
+            line.invoicedQty,
+            line.receivedQty,
+            line.discountedUnitPrice.toFixed(2),
+            line.discountPct,
+            line.gstRate,
+            line.lineGst.toFixed(2),
+            line.cgst.toFixed(2),
+            line.sgst.toFixed(2),
+            line.igst.toFixed(2),
+            line.transportPerUnit,
+            line.fittingPerUnit,
+            line.accPerUnit,
+            line.lineTotal.toFixed(2),
+          ]
+        );
+
+        const perUnitGst = line.invoicedQty > 0 ? line.lineGst / line.invoicedQty : 0;
+        for (const u of line.units) {
+          const unitId = crypto.randomUUID();
+          const unitRes = await client.query(
+            `INSERT INTO cycle_units (
+               id, shop_id, firm_id, variant_id, purchase_id, purchase_item_id,
+               frame_number, battery_no, charger_no, motor_no,
+               purchase_price, gst_amount, transport_cost, fitting_cost, lock_bell_cost,
+               mrp, selling_price, status
+             )
+             VALUES (
+               $1, $2, $3, $4, $5, $6,
+               $7, $8, $9, $10,
+               $11, $12, $13, $14, $15,
+               $16, $17, 'AVAILABLE'
+             )
+             RETURNING *`,
+            [
+              unitId,
+              shopId,
+              firm.id,
+              line.variant_id,
+              purchaseId,
+              itemId,
+              String(u.frame_number).trim().toUpperCase(),
+              String(u.battery_no || '').trim() || null,
+              String(u.charger_no || '').trim() || null,
+              String(u.motor_no || '').trim() || null,
+              line.discountedUnitPrice.toFixed(2),
+              perUnitGst.toFixed(2),
+              line.transportPerUnit,
+              line.fittingPerUnit,
+              line.accPerUnit,
+              Number(u.mrp) || Number(vInfo.mrp) || 0,
+              Number(u.selling_price) || Number(vInfo.selling_price) || 0,
+            ]
+          );
+          createdUnits.push(unitRes.rows[0]);
+        }
+      }
+
+      // 3. Insert Transport / GCN details if provided
+      let transportRow = null;
+      if (transport && (transport.transporter_name || transport.gr_rr_gcn_no)) {
+        const tdId = crypto.randomUUID();
+        const tdRes = await client.query(
+          `INSERT INTO transport_details (
+             id, shop_id, purchase_id, transporter_name, lr_gr_number, gr_rr_gcn_no,
+             gr_rr_date, order_id, booking_id, origin_city, destination_city,
+             transit_risk, dimensions_lbh, vehicle_number, vehicle_no, station,
+             pvt_marka, nag_packages, actual_weight, volumetric_weight, charged_weight,
+             freight_mode, freight_amount, pod_status
+           )
+           VALUES (
+             $1, $2, $3, $4, $5, $5,
+             $6::date, $7, $7, $8, $9,
+             $10, $11, $12, $12, $13,
+             $14, $15, $16, $17, $18,
+             $19, $20, 'PENDING'
+           )
+           RETURNING *`,
+          [
+            tdId,
+            shopId,
+            purchaseId,
+            String(transport.transporter_name || '').trim() || null,
+            String(transport.gr_rr_gcn_no || '').trim() || null,
+            transport.gr_rr_date || null,
+            String(transport.booking_id || '').trim() || null,
+            String(transport.origin_city || '').trim() || null,
+            String(transport.destination_city || '').trim() || null,
+            String(transport.transit_risk || '').trim() || null,
+            String(transport.dimensions_lbh || '').trim() || null,
+            String(transport.vehicle_no || '').trim().toUpperCase() || null,
+            String(transport.station || '').trim() || null,
+            String(transport.pvt_marka || '').trim() || null,
+            transport.nag_packages ? Number(transport.nag_packages) : null,
+            transport.actual_weight ? Number(transport.actual_weight) : null,
+            transport.volumetric_weight ? Number(transport.volumetric_weight) : null,
+            transport.charged_weight ? Number(transport.charged_weight) : null,
+            String(transport.freight_mode || 'TO_PAY').trim(),
+            Number(transport.freight_amount) || 0,
+          ]
+        );
+        transportRow = tdRes.rows[0];
+      }
+
+      // 4. Update supplier balance & post ledger entry
+      const balanceDelta = totalAmount - paidAmt;
+      await client.query(
+        `UPDATE suppliers SET current_balance = current_balance + $1, updated_at = NOW() WHERE id = $2`,
+        [balanceDelta.toFixed(2), supplier_id]
+      );
+
+      const accRes = await client.query(
+        `SELECT id FROM accounts WHERE shop_id = $1 AND firm_id = $2 ORDER BY created_at ASC LIMIT 1`,
+        [shopId, firm.id]
+      );
+      const accountId = accRes.rows[0]?.id;
+      if (accountId) {
+        await client.query(
+          `INSERT INTO ledger_entries (id, shop_id, firm_id, account_id, entry_date, reference_type, reference_id, debit_amount, credit_amount, description)
+           VALUES ($1, $2, $3, $4, $5::date, 'PURCHASE', $6, 0, $7, $8)`,
+          [
+            crypto.randomUUID(),
+            shopId,
+            firm.id,
+            accountId,
+            invDate,
+            purchaseId,
+            totalAmount.toFixed(2),
+            `Purchase ${internalPurNo} (${supplier.name})`,
+          ]
+        );
+
+        if (paidAmt > 0) {
+          await client.query(
+            `INSERT INTO payments (id, shop_id, firm_id, account_id, party_type, supplier_id, purchase_id, payment_date, payment_mode, amount, notes, created_by)
+             VALUES ($1, $2, $3, $4, 'SUPPLIER', $5, $6, $7::date, $8, $9, $10, $11)`,
+            [
+              crypto.randomUUID(),
+              shopId,
+              firm.id,
+              accountId,
+              supplier_id,
+              purchaseId,
+              invDate,
+              payment_mode,
+              paidAmt.toFixed(2),
+              `Advance/Payment on ${internalPurNo}`,
+              userId,
+            ]
+          );
+        }
+      }
+
+      // 5. Enqueue sync_queue
+      await enqueueSync(client, shopId, 'purchases', purchaseId, 'INSERT', {
+        purchase,
+        cycle_units_count: createdUnits.length,
+        transport: transportRow,
+      });
+
+      return { purchase, cycle_units: createdUnits, transport: transportRow };
+    });
+
+    return res.status(201).json(result);
+  } catch (err) {
+    if (err.code === '23505') {
+      return res.status(409).json({ error: 'Duplicate invoice number or frame number detected' });
+    }
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ error: err.message });
+    }
+    console.error('createPurchase error:', err);
+    return res.status(500).json({ error: 'Failed to save purchase invoice' });
+  }
+}
+
+// ----------------------------------------------------------------------------
+// Short-Received, Transport/POD & Purchase Returns
+// ----------------------------------------------------------------------------
+
+async function listShortReceived(req, res) {
+  const { shop_id: shopId } = req.user;
+  try {
+    const items = await withShopRls(shopId, async (client) => {
+      const r = await client.query(
+        `SELECT pi.id, pi.purchase_id, pi.invoiced_qty, pi.received_qty, pi.short_qty,
+                pi.unit_price, p.internal_pur_no, p.invoice_number, p.invoice_date,
+                s.name AS supplier_name,
+                m.name AS model_name, COALESCE(v.size, v.wheel_size) AS size, v.color
+         FROM purchase_items pi
+         JOIN purchases p ON p.id = pi.purchase_id
+         JOIN suppliers s ON s.id = p.supplier_id
+         JOIN cycle_variants v ON v.id = pi.variant_id
+         JOIN cycle_models m ON m.id = v.model_id
+         WHERE pi.shop_id = $1 AND pi.invoiced_qty > pi.received_qty
+         ORDER BY p.invoice_date DESC`,
+        [shopId]
+      );
+      return r.rows;
+    });
+    return res.json({ short_received: items });
+  } catch (err) {
+    console.error('listShortReceived error:', err);
+    return res.status(500).json({ error: 'Failed to load short-received register' });
+  }
+}
+
+async function listTransport(req, res) {
+  const { shop_id: shopId } = req.user;
+  try {
+    const entries = await withShopRls(shopId, async (client) => {
+      const r = await client.query(
+        `SELECT td.*, p.internal_pur_no, p.invoice_number, p.invoice_date, s.name AS supplier_name
+         FROM transport_details td
+         JOIN purchases p ON p.id = td.purchase_id
+         JOIN suppliers s ON s.id = p.supplier_id
+         WHERE td.shop_id = $1
+         ORDER BY td.created_at DESC`,
+        [shopId]
+      );
+      return r.rows;
+    });
+    return res.json({ transport: entries });
+  } catch (err) {
+    console.error('listTransport error:', err);
+    return res.status(500).json({ error: 'Failed to load transport register' });
+  }
+}
+
+async function markPodReceived(req, res) {
+  const { shop_id: shopId } = req.user;
+  const { id } = req.params;
+  const { pod_date } = req.body || {};
+
+  try {
+    const updated = await withShopRls(shopId, async (client) => {
+      const r = await client.query(
+        `UPDATE transport_details
+         SET pod_status = 'RECEIVED',
+             pod_date = COALESCE($1::date, CURRENT_DATE)
+         WHERE id = $2 AND shop_id = $3
+         RETURNING *`,
+        [pod_date || null, id, shopId]
+      );
+      if (r.rows.length === 0) return null;
+      await enqueueSync(client, shopId, 'transport_details', id, 'UPDATE', r.rows[0]);
+      return r.rows[0];
+    });
+    if (!updated) return res.status(404).json({ error: 'Transport record not found' });
+    return res.json({ transport: updated });
+  } catch (err) {
+    console.error('markPodReceived error:', err);
+    return res.status(500).json({ error: 'Failed to mark POD received' });
+  }
+}
+
+async function listPurchaseReturns(req, res) {
+  const { shop_id: shopId } = req.user;
+  try {
+    const returns = await withShopRls(shopId, async (client) => {
+      const r = await client.query(
+        `SELECT pr.*, s.name AS supplier_name, cu.frame_number,
+                m.name AS model_name, COALESCE(v.size, v.wheel_size) AS size, v.color,
+                p.internal_pur_no, p.invoice_number
+         FROM purchase_returns pr
+         JOIN suppliers s ON s.id = pr.supplier_id
+         JOIN cycle_units cu ON cu.id = pr.cycle_unit_id
+         JOIN cycle_variants v ON v.id = cu.variant_id
+         JOIN cycle_models m ON m.id = v.model_id
+         LEFT JOIN purchases p ON p.id = pr.purchase_id
+         WHERE pr.shop_id = $1
+         ORDER BY pr.return_date DESC, pr.created_at DESC`,
+        [shopId]
+      );
+      return r.rows;
+    });
+    return res.json({ returns });
+  } catch (err) {
+    console.error('listPurchaseReturns error:', err);
+    return res.status(500).json({ error: 'Failed to load purchase returns' });
+  }
+}
+
+async function createPurchaseReturn(req, res) {
+  const { shop_id: shopId, user_id: userId, firm_id: tokenFirmId } = req.user;
+  const {
+    cycle_unit_id,
+    supplier_id,
+    reason,
+    return_amount,
+    credit_note_no = '',
+    return_date,
+  } = req.body || {};
+
+  if (!cycle_unit_id || !String(reason || '').trim()) {
+    return res.status(400).json({ error: 'cycle_unit_id and reason are required' });
+  }
+
+  const returnId = crypto.randomUUID();
+  const retDate = return_date || new Date().toISOString().slice(0, 10);
+
+  try {
+    const retRecord = await withShopRls(shopId, async (client) => {
+      const unitRes = await client.query(
+        `SELECT cu.*, p.supplier_id AS pur_supplier_id
+         FROM cycle_units cu
+         LEFT JOIN purchases p ON p.id = cu.purchase_id
+         WHERE cu.id = $1 AND cu.shop_id = $2
+         FOR UPDATE`,
+        [cycle_unit_id, shopId]
+      );
+      if (unitRes.rows.length === 0) {
+        const err = new Error('Cycle unit not found');
+        err.statusCode = 404;
+        throw err;
+      }
+      const unit = unitRes.rows[0];
+      if (unit.status !== 'AVAILABLE') {
+        const err = new Error(`Only AVAILABLE cycle units can be returned (current: ${unit.status})`);
+        err.statusCode = 409;
+        throw err;
+      }
+
+      const resolvedSupplierId = supplier_id || unit.pur_supplier_id;
+      if (!resolvedSupplierId) {
+        const err = new Error('supplier_id is required for this cycle unit');
+        err.statusCode = 400;
+        throw err;
+      }
+
+      const firm = await resolveActiveFirm(client, shopId, tokenFirmId);
+      const countRes = await client.query(
+        `SELECT COUNT(*)::int AS cnt FROM purchase_returns WHERE shop_id = $1`,
+        [shopId]
+      );
+      const returnNo = `PR-${retDate.replace(/-/g, '')}-${String((countRes.rows[0]?.cnt || 0) + 1).padStart(3, '0')}`;
+      const amount = Number(return_amount) || Number(unit.landing_cost) || 0;
+
+      await client.query(
+        `UPDATE cycle_units SET status = 'RETURNED', updated_at = NOW() WHERE id = $1`,
+        [cycle_unit_id]
+      );
+
+      const prRes = await client.query(
+        `INSERT INTO purchase_returns (
+           id, shop_id, firm_id, return_no, purchase_id, supplier_id, cycle_unit_id,
+           return_date, reason, return_amount, credit_note_no, status, created_by
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, $9, $10, $11, 'COMPLETED', $12)
+         RETURNING *`,
+        [
+          returnId,
+          shopId,
+          firm?.id || unit.firm_id,
+          returnNo,
+          unit.purchase_id || null,
+          resolvedSupplierId,
+          cycle_unit_id,
+          retDate,
+          String(reason).trim(),
+          amount.toFixed(2),
+          String(credit_note_no || '').trim() || null,
+          userId,
+        ]
+      );
+
+      await client.query(
+        `UPDATE suppliers SET current_balance = current_balance - $1, updated_at = NOW() WHERE id = $2`,
+        [amount.toFixed(2), resolvedSupplierId]
+      );
+
+      const accRes = await client.query(
+        `SELECT id FROM accounts WHERE shop_id = $1 AND firm_id = $2 ORDER BY created_at ASC LIMIT 1`,
+        [shopId, firm?.id || unit.firm_id]
+      );
+      if (accRes.rows[0]?.id) {
+        await client.query(
+          `INSERT INTO ledger_entries (id, shop_id, firm_id, account_id, entry_date, reference_type, reference_id, debit_amount, credit_amount, description)
+           VALUES ($1, $2, $3, $4, $5::date, 'PURCHASE_RETURN', $6, $7, 0, $8)`,
+          [
+            crypto.randomUUID(),
+            shopId,
+            firm?.id || unit.firm_id,
+            accRes.rows[0].id,
+            retDate,
+            returnId,
+            amount.toFixed(2),
+            `Purchase Return ${returnNo} (${unit.frame_number})`,
+          ]
+        );
+      }
+
+      await enqueueSync(client, shopId, 'purchase_returns', returnId, 'INSERT', prRes.rows[0]);
+      return prRes.rows[0];
+    });
+
+    return res.status(201).json({ purchase_return: retRecord });
+  } catch (err) {
+    if (err.statusCode) return res.status(err.statusCode).json({ error: err.message });
+    console.error('createPurchaseReturn error:', err);
+    return res.status(500).json({ error: 'Failed to create purchase return' });
+  }
+}
+
+module.exports = {
+  getPurchaseMeta,
+  createSupplier,
+  listPurchases,
+  getPurchaseById,
+  createPurchase,
+  listShortReceived,
+  listTransport,
+  markPodReceived,
+  listPurchaseReturns,
+  createPurchaseReturn,
+};
