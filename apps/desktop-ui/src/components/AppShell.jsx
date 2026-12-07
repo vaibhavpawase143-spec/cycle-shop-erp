@@ -25,6 +25,7 @@ export default function AppShell({ children }) {
   const [profile, setProfile] = useState(null);
   const [selectedShopId, setSelectedShopId] = useState('');
   const [activeFirmId, setActiveFirmId] = useState('');
+  const [switchingShop, setSwitchingShop] = useState(false);
   const [switchingFirm, setSwitchingFirm] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -51,6 +52,22 @@ export default function AppShell({ children }) {
   useEffect(() => {
     loadProfile();
   }, []);
+
+  async function handleShopSwitch(newShopId) {
+    if (!newShopId || newShopId === selectedShopId) return;
+    setSwitchingShop(true);
+    try {
+      const { data } = await apiClient.post('/auth/switch-shop', { shop_id: newShopId });
+      localStorage.setItem('token', data.token);
+      setSelectedShopId(newShopId);
+      setActiveFirmId(data.active_firm_id || '');
+      await loadProfile();
+    } catch (err) {
+      alert(err.response?.data?.error || 'Failed to switch shop');
+    } finally {
+      setSwitchingShop(false);
+    }
+  }
 
   async function handleFirmSwitch(newFirmId) {
     if (!newFirmId || newFirmId === activeFirmId) return;
@@ -127,9 +144,10 @@ export default function AppShell({ children }) {
             <Store className="w-4 h-4 text-slate-500" />
             <select
               aria-label="Shop Switcher"
+              disabled={switchingShop}
               value={selectedShopId}
-              onChange={(e) => setSelectedShopId(e.target.value)}
-              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-[#0F3D91] focus:outline-none"
+              onChange={(e) => handleShopSwitch(e.target.value)}
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-[#0F3D91] focus:outline-none disabled:opacity-60"
             >
               {(profile?.shops || []).map((shop) => (
                 <option key={shop.id} value={shop.id}>
@@ -202,7 +220,7 @@ export default function AppShell({ children }) {
         </aside>
 
         <main className="flex-1 p-6 overflow-x-auto">
-          <div className="max-w-6xl mx-auto">
+          <div className="max-w-7xl mx-auto">
             {typeof children === 'function'
               ? children({ profile, activeShop, activeFirm, reloadProfile: loadProfile })
               : children}
