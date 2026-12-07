@@ -12,6 +12,7 @@ import PosBillingPage from './pages/PosBillingPage';
 import QuotationsPage from './pages/QuotationsPage';
 import InvoiceTemplatesPage from './pages/InvoiceTemplatesPage';
 import LedgerPage from './pages/LedgerPage';
+import GstAccountingPage from './pages/GstAccountingPage';
 
 function ProtectedRoute({ children }) {
   const token = localStorage.getItem('token');
@@ -119,6 +120,14 @@ export default function App() {
         element={
           <ProtectedRoute>
             <LedgerPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/gst"
+        element={
+          <ProtectedRoute>
+            <GstAccountingPage />
           </ProtectedRoute>
         }
       />

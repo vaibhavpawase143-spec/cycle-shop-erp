@@ -5,6 +5,7 @@ import {
   BookOpen,
   Building2,
   Clock,
+  FileSpreadsheet,
   Layers,
   LayoutDashboard,
   LogOut,
@@ -25,6 +26,7 @@ const NAV_ITEMS = [
   { to: '/purchases', label: 'Purchases', icon: ShoppingBag },
   { to: '/sales', label: 'Sales & Billing', icon: Receipt },
   { to: '/ledger', label: 'Ledger & Payments', icon: BookOpen },
+  { to: '/gst', label: 'GST & Accounting', icon: FileSpreadsheet },
 ];
 
 export default function AppShell({ children }) {
