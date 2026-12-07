@@ -8,6 +8,7 @@ import {
   LayoutDashboard,
   LogOut,
   Store,
+  Truck,
   Users,
 } from 'lucide-react';
 import apiClient from '../api/client';
@@ -17,6 +18,7 @@ const NAV_ITEMS = [
   { to: '/firms', label: 'Firm Management', icon: Building2 },
   { to: '/staff', label: 'Staff & Roles', icon: Users },
   { to: '/masters', label: 'Masters', icon: Layers },
+  { to: '/suppliers', label: 'Suppliers', icon: Truck },
 ];
 
 export default function AppShell({ children }) {
