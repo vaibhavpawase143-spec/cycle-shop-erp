@@ -1,0 +1,168 @@
+-- ============================================================================
+-- CyclePro India - Development Seed Data
+-- 1 Owner, 1 Shop (Pawar Cycle Works), 1 Firm, 5 Cycle Models/Variants,
+-- 10 Available Cycle Units (including 2 E-Cycles), 2 Suppliers, 3 Customers
+-- ============================================================================
+
+BEGIN;
+
+-- Deterministic UUIDs for local development
+-- Owner:   11111111-1111-4111-8111-111111111101
+-- Shop:    22222222-2222-4222-8222-222222222201 (Pawar Cycle Works)
+-- Firm:    33333333-3333-4333-8333-333333333301 (Pawar Cycle Works Enterprises)
+
+-- Set RLS context for Pawar Cycle Works
+SET LOCAL app.current_shop_id = '22222222-2222-4222-8222-222222222201';
+
+-- 1. Owner
+INSERT INTO owners (id, full_name, email, phone, password_hash)
+VALUES (
+    '11111111-1111-4111-8111-111111111101',
+    'Rajesh Pawar',
+    'rajesh@pawarcycleworks.in',
+    '9822011223',
+    '$2a$10$7EqJtq98hPqEX7fNZaFWoOhi5E0S4Y6Z1xW5zQ1p0Y5kQ8J5yK2yK'
+) ON CONFLICT (id) DO NOTHING;
+
+-- 2. Shop
+INSERT INTO shops (id, owner_id, name, code, phone, email, address, city, state, state_code, pincode)
+VALUES (
+    '22222222-2222-4222-8222-222222222201',
+    '11111111-1111-4111-8111-111111111101',
+    'Pawar Cycle Works',
+    'PCW-PUNE-01',
+    '9822011223',
+    'store@pawarcycleworks.in',
+    'Shop 12, Laxmi Road, Sadashiv Peth',
+    'Pune',
+    'Maharashtra',
+    '27',
+    '411030'
+) ON CONFLICT (id) DO NOTHING;
+
+-- 3. Firm
+INSERT INTO firms (id, owner_id, legal_name, trade_name, gst_registration_type, gstin, pan, state, state_code, address)
+VALUES (
+    '33333333-3333-4333-8333-333333333301',
+    '11111111-1111-4111-8111-111111111101',
+    'Pawar Cycle Works Enterprises',
+    'Pawar Cycle Works',
+    'REGULAR',
+    '27AABCP1234F1Z5',
+    'AABCP1234F',
+    'Maharashtra',
+    '27',
+    'Shop 12, Laxmi Road, Sadashiv Peth, Pune 411030'
+) ON CONFLICT (id) DO NOTHING;
+
+-- 4. Shop-Firm Map
+INSERT INTO shop_firm_map (id, shop_id, firm_id, is_default)
+VALUES (
+    '33333333-3333-4333-8333-333333333399',
+    '22222222-2222-4222-8222-222222222201',
+    '33333333-3333-4333-8333-333333333301',
+    TRUE
+) ON CONFLICT (shop_id, firm_id) DO NOTHING;
+
+-- 5. Roles & Sample User
+INSERT INTO roles (id, name, description, permissions) VALUES
+    ('44444444-4444-4444-8444-444444444401', 'OWNER', 'Full access across shop & firms', '{"all": true}'::jsonb),
+    ('44444444-4444-4444-8444-444444444402', 'CASHIER', 'POS billing & customer payments', '{"pos": true}'::jsonb)
+ON CONFLICT (name) DO NOTHING;
+
+INSERT INTO users (id, shop_id, owner_id, role_id, full_name, username, email, phone, password_hash)
+VALUES (
+    '44444444-4444-4444-8444-444444444411',
+    '22222222-2222-4222-8222-222222222201',
+    '11111111-1111-4111-8111-111111111101',
+    '44444444-4444-4444-8444-444444444401',
+    'Rajesh Pawar',
+    'rajesh',
+    'rajesh@pawarcycleworks.in',
+    '9822011223',
+    '$2a$10$7EqJtq98hPqEX7fNZaFWoOhi5E0S4Y6Z1xW5zQ1p0Y5kQ8J5yK2yK'
+) ON CONFLICT (shop_id, username) DO NOTHING;
+
+-- 6. Default Cash Account
+INSERT INTO accounts (id, shop_id, firm_id, name, account_type, opening_balance, current_balance)
+VALUES (
+    '55555555-5555-4555-8555-555555555501',
+    '22222222-2222-4222-8222-222222222201',
+    '33333333-3333-4333-8333-333333333301',
+    'Main Cash Counter',
+    'CASH',
+    25000.00,
+    25000.00
+) ON CONFLICT (shop_id, firm_id, name) DO NOTHING;
+
+-- 7. Categories, Companies, Brands
+INSERT INTO categories (id, shop_id, name, is_e_cycle_category) VALUES
+    ('66666666-6666-4666-8666-666666666601', '22222222-2222-4222-8222-222222222201', 'MTB', FALSE),
+    ('66666666-6666-4666-8666-666666666602', '22222222-2222-4222-8222-222222222201', 'Hybrid', FALSE),
+    ('66666666-6666-4666-8666-666666666603', '22222222-2222-4222-8222-222222222201', 'Kids', FALSE),
+    ('66666666-6666-4666-8666-666666666604', '22222222-2222-4222-8222-222222222201', 'E-Cycle', TRUE)
+ON CONFLICT (shop_id, name) DO NOTHING;
+
+INSERT INTO companies (id, shop_id, name) VALUES
+    ('66666666-6666-4666-8666-666666666611', '22222222-2222-4222-8222-222222222201', 'Hero Cycles Ltd'),
+    ('66666666-6666-4666-8666-666666666612', '22222222-2222-4222-8222-222222222201', 'Firefox Bikes'),
+    ('66666666-6666-4666-8666-666666666613', '22222222-2222-4222-8222-222222222201', 'EMotorad')
+ON CONFLICT (shop_id, name) DO NOTHING;
+
+INSERT INTO brands (id, shop_id, company_id, name) VALUES
+    ('66666666-6666-4666-8666-666666666621', '22222222-2222-4222-8222-222222222201', '66666666-6666-4666-8666-666666666611', 'Hero'),
+    ('66666666-6666-4666-8666-666666666622', '22222222-2222-4222-8222-222222222201', '66666666-6666-4666-8666-666666666611', 'Hero Lectro'),
+    ('66666666-6666-4666-8666-666666666623', '22222222-2222-4222-8222-222222222201', '66666666-6666-4666-8666-666666666612', 'Firefox'),
+    ('66666666-6666-4666-8666-666666666624', '22222222-2222-4222-8222-222222222201', '66666666-6666-4666-8666-666666666613', 'EMotorad')
+ON CONFLICT (shop_id, company_id, name) DO NOTHING;
+
+-- 8. 5 Cycle Models & 5 Variants
+INSERT INTO cycle_models (id, shop_id, category_id, brand_id, name, is_e_cycle, hsn_code, unit_uqc) VALUES
+    ('77777777-7777-4777-8777-777777777701', '22222222-2222-4222-8222-222222222201', '66666666-6666-4666-8666-666666666601', '66666666-6666-4666-8666-666666666621', 'Hero Sprint Next', FALSE, '87120010', 'PCS'),
+    ('77777777-7777-4777-8777-777777777702', '22222222-2222-4222-8222-222222222201', '66666666-6666-4666-8666-666666666601', '66666666-6666-4666-8666-666666666623', 'Firefox Bad Attitude 8', FALSE, '87120010', 'PCS'),
+    ('77777777-7777-4777-8777-777777777703', '22222222-2222-4222-8222-222222222201', '66666666-6666-4666-8666-666666666602', '66666666-6666-4666-8666-666666666623', 'Firefox Rapide 21S', FALSE, '87120010', 'PCS'),
+    ('77777777-7777-4777-8777-777777777704', '22222222-2222-4222-8222-222222222201', '66666666-6666-4666-8666-666666666603', '66666666-6666-4666-8666-666666666621', 'Hero Blast 20T', FALSE, '87120010', 'PCS'),
+    ('77777777-7777-4777-8777-777777777705', '22222222-2222-4222-8222-222222222201', '66666666-6666-4666-8666-666666666604', '66666666-6666-4666-8666-666666666622', 'Hero Lectro C5X', TRUE, '87120010', 'PCS')
+ON CONFLICT (shop_id, brand_id, name) DO NOTHING;
+
+INSERT INTO cycle_variants (id, shop_id, model_id, sku, wheel_size, frame_size, color, gear_spec, battery_spec, mrp, default_gst_rate, unit_uqc) VALUES
+    ('77777777-7777-4777-8777-777777777711', '22222222-2222-4222-8222-222222222201', '77777777-7777-4777-8777-777777777701', 'HERO-SN-26-BLK', '26T', '17.5"', 'Matte Black', 'Single Speed', NULL, 8500.00, 12.00, 'PCS'),
+    ('77777777-7777-4777-8777-777777777712', '22222222-2222-4222-8222-222222222201', '77777777-7777-4777-8777-777777777702', 'FF-BA8-275-BLU', '27.5T', '18"', 'Cobalt Blue', '21 Speed Shimano', NULL, 18900.00, 12.00, 'PCS'),
+    ('77777777-7777-4777-8777-777777777713', '22222222-2222-4222-8222-222222222201', '77777777-7777-4777-8777-777777777703', 'FF-RAP-700-GRY', '700C', '19"', 'Gunmetal Grey', '21 Speed', NULL, 24500.00, 12.00, 'PCS'),
+    ('77777777-7777-4777-8777-777777777714', '22222222-2222-4222-8222-222222222201', '77777777-7777-4777-8777-777777777704', 'HERO-BL-20-RED', '20T', '12"', 'Racing Red', 'Single Speed', NULL, 5800.00, 12.00, 'PCS'),
+    ('77777777-7777-4777-8777-777777777715', '22222222-2222-4222-8222-222222222201', '77777777-7777-4777-8777-777777777705', 'LECTRO-C5X-275-GRN', '27.5T', '18"', 'Neon Green', '7 Speed', '36V 5.8Ah Li-Ion', 38999.00, 5.00, 'PCS')
+ON CONFLICT (shop_id, sku) DO NOTHING;
+
+-- 9. 2 Suppliers (Head Office + Maharashtra State Branch)
+INSERT INTO suppliers (id, shop_id, parent_supplier_id, name, branch_name, gstin, state, state_code, phone, address, credit_days) VALUES
+    ('88888888-8888-4888-8888-888888888801', '22222222-2222-4222-8222-222222222201', NULL, 'Hero Cycles Distributors Pvt Ltd', 'Ludhiana HO', '03AABCH1234D1Z2', 'Punjab', '03', '9814011223', 'GT Road, Ludhiana, Punjab', 30),
+    ('88888888-8888-4888-8888-888888888802', '22222222-2222-4222-8222-222222222201', '88888888-8888-4888-8888-888888888801', 'Hero Cycles Distributors Pvt Ltd', 'Pune Regional Depot', '27AABCH1234D1Z9', 'Maharashtra', '27', '9823044556', 'Chakan MIDC Phase 2, Pune', 21)
+ON CONFLICT (id) DO NOTHING;
+
+-- 10. 3 Customers
+INSERT INTO customers (id, shop_id, name, phone, email, address, city, state, state_code) VALUES
+    ('99999999-9999-4999-8999-999999999901', '22222222-2222-4222-8222-222222222201', 'Amit Kulkarni', '9850012345', 'amit.kulkarni@example.in', 'Kothrud, Pune', 'Pune', 'Maharashtra', '27'),
+    ('99999999-9999-4999-8999-999999999902', '22222222-2222-4222-8222-222222222201', 'Sneha Deshmukh', '9850067890', 'sneha.d@example.in', 'Shivajinagar, Pune', 'Pune', 'Maharashtra', '27'),
+    ('99999999-9999-4999-8999-999999999903', '22222222-2222-4222-8222-222222222201', 'Vikram Joshi', '9850098765', NULL, 'Baner Road, Pune', 'Pune', 'Maharashtra', '27')
+ON CONFLICT (shop_id, phone) DO NOTHING;
+
+-- 11. 10 Available Cycle Units (8 Standard Bicycles + 2 E-Cycles)
+INSERT INTO cycle_units (
+    id, shop_id, firm_id, variant_id, frame_number,
+    battery_no, charger_no, motor_no,
+    purchase_price, gst_amount, transport_cost, fitting_cost, lock_bell_cost,
+    mrp, selling_price, status
+) VALUES
+    ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01', '22222222-2222-4222-8222-222222222201', '33333333-3333-4333-8333-333333333301', '77777777-7777-4777-8777-777777777711', 'HSN26-2026-0001', NULL, NULL, NULL, 5800.00, 696.00, 150.00, 120.00, 180.00, 8500.00, 8200.00, 'AVAILABLE'),
+    ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa02', '22222222-2222-4222-8222-222222222201', '33333333-3333-4333-8333-333333333301', '77777777-7777-4777-8777-777777777711', 'HSN26-2026-0002', NULL, NULL, NULL, 5800.00, 696.00, 150.00, 120.00, 180.00, 8500.00, 8200.00, 'AVAILABLE'),
+    ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa03', '22222222-2222-4222-8222-222222222201', '33333333-3333-4333-8333-333333333301', '77777777-7777-4777-8777-777777777712', 'FFBA8-2026-0001', NULL, NULL, NULL, 13200.00, 1584.00, 250.00, 180.00, 200.00, 18900.00, 18200.00, 'AVAILABLE'),
+    ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa04', '22222222-2222-4222-8222-222222222201', '33333333-3333-4333-8333-333333333301', '77777777-7777-4777-8777-777777777712', 'FFBA8-2026-0002', NULL, NULL, NULL, 13200.00, 1584.00, 250.00, 180.00, 200.00, 18900.00, 18200.00, 'AVAILABLE'),
+    ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa05', '22222222-2222-4222-8222-222222222201', '33333333-3333-4333-8333-333333333301', '77777777-7777-4777-8777-777777777713', 'FFRAP-2026-0001', NULL, NULL, NULL, 17500.00, 2100.00, 250.00, 200.00, 200.00, 24500.00, 23800.00, 'AVAILABLE'),
+    ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa06', '22222222-2222-4222-8222-222222222201', '33333333-3333-4333-8333-333333333301', '77777777-7777-4777-8777-777777777713', 'FFRAP-2026-0002', NULL, NULL, NULL, 17500.00, 2100.00, 250.00, 200.00, 200.00, 24500.00, 23800.00, 'AVAILABLE'),
+    ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa07', '22222222-2222-4222-8222-222222222201', '33333333-3333-4333-8333-333333333301', '77777777-7777-4777-8777-777777777714', 'HBL20-2026-0001', NULL, NULL, NULL, 3900.00, 468.00, 120.00, 100.00, 120.00, 5800.00, 5600.00, 'AVAILABLE'),
+    ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa08', '22222222-2222-4222-8222-222222222201', '33333333-3333-4333-8333-333333333301', '77777777-7777-4777-8777-777777777714', 'HBL20-2026-0002', NULL, NULL, NULL, 3900.00, 468.00, 120.00, 100.00, 120.00, 5800.00, 5600.00, 'AVAILABLE'),
+    ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa09', '22222222-2222-4222-8222-222222222201', '33333333-3333-4333-8333-333333333301', '77777777-7777-4777-8777-777777777715', 'LECTRO-C5X-2026-0001', 'BAT-LC5X-9001', 'CHG-LC5X-9001', 'MOT-LC5X-9001', 29500.00, 1475.00, 450.00, 250.00, 250.00, 38999.00, 37500.00, 'AVAILABLE'),
+    ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa10', '22222222-2222-4222-8222-222222222201', '33333333-3333-4333-8333-333333333301', '77777777-7777-4777-8777-777777777715', 'LECTRO-C5X-2026-0002', 'BAT-LC5X-9002', 'CHG-LC5X-9002', 'MOT-LC5X-9002', 29500.00, 1475.00, 450.00, 250.00, 250.00, 38999.00, 37500.00, 'AVAILABLE')
+ON CONFLICT (shop_id, frame_number) DO NOTHING;
+
+COMMIT;
