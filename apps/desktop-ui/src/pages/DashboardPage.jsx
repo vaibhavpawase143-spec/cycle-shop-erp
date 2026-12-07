@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
   Bell,
@@ -38,6 +38,7 @@ import AuditLogsPanel from '../components/dashboard/AuditLogsPanel';
 import SupportUpdatesDrawer from '../components/dashboard/SupportUpdatesDrawer';
 
 function DashboardContent({ profile, activeShop, activeFirm }) {
+  const navigate = useNavigate();
   const [lang, setLang] = useState('en');
   const t = DASHBOARD_STRINGS[lang];
 
@@ -304,7 +305,7 @@ function DashboardContent({ profile, activeShop, activeFirm }) {
             </button>
             <button
               type="button"
-              onClick={() => triggerComingSoon('New Purchase Entry')}
+              onClick={() => navigate('/purchases')}
               className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
               <ShoppingBag className="w-3.5 h-3.5 text-[#0F3D91]" />

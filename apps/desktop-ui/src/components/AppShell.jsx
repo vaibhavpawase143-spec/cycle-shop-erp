@@ -7,6 +7,7 @@ import {
   Layers,
   LayoutDashboard,
   LogOut,
+  ShoppingBag,
   Store,
   Truck,
   Users,
@@ -19,6 +20,7 @@ const NAV_ITEMS = [
   { to: '/staff', label: 'Staff & Roles', icon: Users },
   { to: '/masters', label: 'Masters', icon: Layers },
   { to: '/suppliers', label: 'Suppliers', icon: Truck },
+  { to: '/purchases', label: 'Purchases', icon: ShoppingBag },
 ];
 
 export default function AppShell({ children }) {
