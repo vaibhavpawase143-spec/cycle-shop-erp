@@ -2,6 +2,7 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import LoginPage from './pages/LoginPage';
 import RegisterWizardPage from './pages/RegisterWizardPage';
 import DashboardPage from './pages/DashboardPage';
+import FirmManagementPage from './pages/FirmManagementPage';
 
 function ProtectedRoute({ children }) {
   const token = localStorage.getItem('token');
@@ -21,6 +22,22 @@ export default function App() {
         element={
           <ProtectedRoute>
             <DashboardPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/firms"
+        element={
+          <ProtectedRoute>
+            <FirmManagementPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/settings/firms"
+        element={
+          <ProtectedRoute>
+            <FirmManagementPage />
           </ProtectedRoute>
         }
       />

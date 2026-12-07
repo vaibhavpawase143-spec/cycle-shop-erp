@@ -463,8 +463,7 @@ async function getMe(req, res) {
       );
 
       const firmsRes = await client.query(
-        `SELECT f.id, f.legal_name, f.trade_name, f.gst_registration_type, f.gstin, f.state, f.state_code,
-                sfm.is_default
+        `SELECT f.*, sfm.is_default
          FROM shop_firm_map sfm
          JOIN firms f ON f.id = sfm.firm_id
          WHERE sfm.shop_id = $1
@@ -485,6 +484,7 @@ async function getMe(req, res) {
       return {
         user: userRes.rows[0] || null,
         active_shop: shopsRes.rows.find((s) => s.id === shopId) || shopsRes.rows[0] || null,
+        active_firm_id: req.user.firm_id || firmsRes.rows[0]?.id || null,
         shops: shopsRes.rows,
         firms: firmsRes.rows,
         license: license
