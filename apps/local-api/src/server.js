@@ -12,6 +12,7 @@ const purchasesRoutes = require('./routes/purchases.routes');
 const salesRoutes = require('./routes/sales.routes');
 const ledgerRoutes = require('./routes/ledger.routes');
 const gstRoutes = require('./routes/gst.routes');
+const settingsRoutes = require('./routes/settings.routes');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 5000;
@@ -29,6 +30,7 @@ app.use('/api/purchases', purchasesRoutes);
 app.use('/api/sales', salesRoutes);
 app.use('/api/ledger', ledgerRoutes);
 app.use('/api/gst', gstRoutes);
+app.use('/api/settings', settingsRoutes);
 
 app.get('/health', async (_req, res) => {
   try {

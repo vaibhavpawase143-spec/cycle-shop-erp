@@ -10,12 +10,15 @@ import {
   LayoutDashboard,
   LogOut,
   Receipt,
+  Settings,
   ShoppingBag,
   Store,
   Truck,
   Users,
 } from 'lucide-react';
 import apiClient from '../api/client';
+import { useSettings } from '../context/SettingsContext';
+import { APP_NAV_LABELS } from '../i18n/settingsStrings';
 
 const NAV_ITEMS = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -27,11 +30,13 @@ const NAV_ITEMS = [
   { to: '/sales', label: 'Sales & Billing', icon: Receipt },
   { to: '/ledger', label: 'Ledger & Payments', icon: BookOpen },
   { to: '/gst', label: 'GST & Accounting', icon: FileSpreadsheet },
+  { to: '/settings', label: 'Settings', icon: Settings },
 ];
 
 export default function AppShell({ children }) {
   const navigate = useNavigate();
   const location = useLocation();
+  const { language, refreshSettings, userPrefs } = useSettings();
   const [profile, setProfile] = useState(null);
   const [selectedShopId, setSelectedShopId] = useState('');
   const [activeFirmId, setActiveFirmId] = useState('');
@@ -61,7 +66,27 @@ export default function AppShell({ children }) {
 
   useEffect(() => {
     loadProfile();
+    refreshSettings();
   }, []);
+
+  useEffect(() => {
+    const shortcuts = userPrefs?.shortcuts_json || {};
+    const onKeyDown = (e) => {
+      if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
+      if (e.key === (shortcuts.new_sale || 'F2')) {
+        e.preventDefault();
+        navigate('/sales/new');
+      } else if (e.key === (shortcuts.new_purchase || 'F4')) {
+        e.preventDefault();
+        navigate('/purchases');
+      } else if ((e.ctrlKey || e.metaKey) && e.key === ',') {
+        e.preventDefault();
+        navigate('/settings');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [navigate, userPrefs]);
 
   async function handleShopSwitch(newShopId) {
     if (!newShopId || newShopId === selectedShopId) return;
@@ -72,6 +97,7 @@ export default function AppShell({ children }) {
       setSelectedShopId(newShopId);
       setActiveFirmId(data.active_firm_id || '');
       await loadProfile();
+      await refreshSettings();
     } catch (err) {
       alert(err.response?.data?.error || 'Failed to switch shop');
     } finally {
@@ -212,6 +238,7 @@ export default function AppShell({ children }) {
             const active =
               location.pathname === item.to ||
               (item.to === '/firms' && location.pathname === '/settings/firms');
+            const label = APP_NAV_LABELS[language]?.[item.to] || item.label;
             return (
               <Link
                 key={item.to}
@@ -223,7 +250,7 @@ export default function AppShell({ children }) {
                 }`}
               >
                 <Icon className="w-4 h-4 shrink-0" />
-                {item.label}
+                {label}
               </Link>
             );
           })}

@@ -1,5 +1,5 @@
 /**
- * Indian Rupee formatting utilities (₹ / Lakhs / Crores)
+ * Indian Rupee & Regional Date/Time formatting utilities (₹ / Lakhs / Crores)
  */
 export function formatINR(value, { decimals = 0 } = {}) {
   const num = Number(value) || 0;
@@ -24,10 +24,20 @@ export function formatINRCompact(value) {
   return formatINR(num);
 }
 
-export function formatIndianDate(dateInput) {
+export function formatIndianDate(dateInput, format = 'DD-MMM-YYYY') {
   if (!dateInput) return '—';
   const d = new Date(dateInput);
   if (Number.isNaN(d.getTime())) return String(dateInput);
+
+  if (format === 'YYYY-MM-DD') {
+    return toIsoDate(d);
+  }
+  if (format === 'DD/MM/YYYY') {
+    const dd = String(d.getDate()).padStart(2, '0');
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    return `${dd}/${mm}/${d.getFullYear()}`;
+  }
+
   return d.toLocaleDateString('en-IN', {
     day: '2-digit',
     month: 'short',
@@ -35,17 +45,18 @@ export function formatIndianDate(dateInput) {
   });
 }
 
-export function formatDateTime(dateInput) {
+export function formatDateTime(dateInput, { dateFormat = 'DD-MMM-YYYY', timeFormat = '12H' } = {}) {
   if (!dateInput) return '—';
   const d = new Date(dateInput);
   if (Number.isNaN(d.getTime())) return String(dateInput);
-  return d.toLocaleString('en-IN', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
+
+  const dateStr = formatIndianDate(d, dateFormat);
+  const timeStr = d.toLocaleTimeString('en-IN', {
     hour: '2-digit',
     minute: '2-digit',
+    hour12: timeFormat !== '24H',
   });
+  return `${dateStr}, ${timeStr}`;
 }
 
 function toIsoDate(d) {
@@ -70,12 +81,11 @@ export function getDatePresetRange(preset) {
   }
   if (preset === 'week') {
     const w = new Date(today);
-    const dayOfWeek = w.getDay(); // 0=Sun
+    const dayOfWeek = w.getDay();
     const diff = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
     w.setDate(w.getDate() - diff);
     return { from: toIsoDate(w), to };
   }
-  // 'month' default
   const m = new Date(today.getFullYear(), today.getMonth(), 1);
   return { from: toIsoDate(m), to };
 }

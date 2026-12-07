@@ -123,6 +123,8 @@ async function getUserAccessContext(client, userId) {
     isOwner || permissions.view_profit === true || permissions.reports?.profit === true;
   const canViewPurchasePrice =
     isOwner || permissions.view_purchase_price === true || permissions.reports?.landing_cost === true;
+  const canManageSettings =
+    isOwner || permissions.manage_settings === true || permissions.system?.settings === true;
 
   return {
     role: row.role_name,
@@ -130,6 +132,7 @@ async function getUserAccessContext(client, userId) {
     isOwner,
     canViewProfit,
     canViewPurchasePrice,
+    canManageSettings,
   };
 }
 

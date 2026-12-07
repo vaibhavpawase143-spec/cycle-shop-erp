@@ -13,6 +13,7 @@ import QuotationsPage from './pages/QuotationsPage';
 import InvoiceTemplatesPage from './pages/InvoiceTemplatesPage';
 import LedgerPage from './pages/LedgerPage';
 import GstAccountingPage from './pages/GstAccountingPage';
+import SettingsPage from './pages/SettingsPage';
 
 function ProtectedRoute({ children }) {
   const token = localStorage.getItem('token');
@@ -128,6 +129,14 @@ export default function App() {
         element={
           <ProtectedRoute>
             <GstAccountingPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/settings"
+        element={
+          <ProtectedRoute>
+            <SettingsPage />
           </ProtectedRoute>
         }
       />
