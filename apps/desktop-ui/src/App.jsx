@@ -7,6 +7,10 @@ import StaffManagementPage from './pages/StaffManagementPage';
 import MastersPage from './pages/MastersPage';
 import SuppliersPage from './pages/SuppliersPage';
 import PurchasesPage from './pages/PurchasesPage';
+import SalesRegisterPage from './pages/SalesRegisterPage';
+import PosBillingPage from './pages/PosBillingPage';
+import QuotationsPage from './pages/QuotationsPage';
+import InvoiceTemplatesPage from './pages/InvoiceTemplatesPage';
 
 function ProtectedRoute({ children }) {
   const token = localStorage.getItem('token');
@@ -74,6 +78,38 @@ export default function App() {
         element={
           <ProtectedRoute>
             <PurchasesPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/sales"
+        element={
+          <ProtectedRoute>
+            <SalesRegisterPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/sales/new"
+        element={
+          <ProtectedRoute>
+            <PosBillingPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/sales/quotations"
+        element={
+          <ProtectedRoute>
+            <QuotationsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/sales/templates"
+        element={
+          <ProtectedRoute>
+            <InvoiceTemplatesPage />
           </ProtectedRoute>
         }
       />

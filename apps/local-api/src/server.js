@@ -9,6 +9,7 @@ const mastersRoutes = require('./routes/masters.routes');
 const dashboardRoutes = require('./routes/dashboard.routes');
 const suppliersRoutes = require('./routes/suppliers.routes');
 const purchasesRoutes = require('./routes/purchases.routes');
+const salesRoutes = require('./routes/sales.routes');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 5000;
@@ -23,6 +24,7 @@ app.use('/api/masters', mastersRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/suppliers', suppliersRoutes);
 app.use('/api/purchases', purchasesRoutes);
+app.use('/api/sales', salesRoutes);
 
 app.get('/health', async (_req, res) => {
   try {

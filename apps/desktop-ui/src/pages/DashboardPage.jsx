@@ -297,7 +297,7 @@ function DashboardContent({ profile, activeShop, activeFirm }) {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => triggerComingSoon('New Sale Bill (POS)')}
+              onClick={() => navigate('/sales/new')}
               className="inline-flex items-center gap-1 rounded-lg bg-[#0F3D91] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
             >
               <Receipt className="w-3.5 h-3.5" />
