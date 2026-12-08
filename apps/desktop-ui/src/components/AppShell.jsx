@@ -9,12 +9,15 @@ import {
   Layers,
   LayoutDashboard,
   LogOut,
+  RefreshCw,
   ShieldCheck,
   ShoppingBag,
   Store,
   Truck,
   UserCheck,
   Users,
+  Wifi,
+  WifiOff,
 } from 'lucide-react';
 import apiClient from '../api/client';
 
@@ -28,6 +31,7 @@ const NAV_ITEMS = [
   { to: '/suppliers', label: 'Suppliers', icon: Truck },
   { to: '/customers', label: 'Customers', icon: UserCheck },
   { to: '/reports', label: 'Reports', icon: BarChart3 },
+  { to: '/sync', label: 'Offline Sync', icon: RefreshCw },
   { to: '/security', label: 'Backup & Security', icon: ShieldCheck, ownerOnly: true },
 ];
 
@@ -39,10 +43,24 @@ export default function AppShell({ children }) {
   const [activeFirmId, setActiveFirmId] = useState('');
   const [switchingFirm, setSwitchingFirm] = useState(false);
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const [lastSyncedAt, setLastSyncedAt] = useState(null);
+  const [isOnline, setIsOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
+  const [syncingNow, setSyncingNow] = useState(false);
   const [autoBackupOnClose, setAutoBackupOnClose] = useState(true);
   const [safeExiting, setSafeExiting] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+
+  async function refreshSyncStatus() {
+    try {
+      const res = await apiClient.get('/sync/status');
+      setPendingSyncCount(res.data.pending_count || 0);
+      setLastSyncedAt(res.data.last_synced_at || null);
+      return res.data.pending_count || 0;
+    } catch {
+      return 0;
+    }
+  }
 
   async function loadProfile() {
     try {
@@ -51,11 +69,11 @@ export default function AppShell({ children }) {
       setSelectedShopId(data.active_shop?.id || '');
       setActiveFirmId(data.active_firm_id || data.firms?.[0]?.id || '');
       setError('');
+      await refreshSyncStatus();
       if (data.user?.role === 'OWNER') {
         apiClient
           .get('/security/status')
           .then((res) => {
-            setPendingSyncCount(res.data.pending_sync_count || 0);
             setAutoBackupOnClose(res.data.auto_backup_on_close ?? true);
           })
           .catch(() => {});
@@ -86,6 +104,49 @@ export default function AppShell({ children }) {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [navigate]);
+
+  async function handleHeaderSyncNow(e) {
+    if (e) e.stopPropagation();
+    setSyncingNow(true);
+    try {
+      await apiClient.post('/sync/run', { trigger_type: 'MANUAL' });
+      await refreshSyncStatus();
+      window.dispatchEvent(new Event('cyclepro:synced'));
+    } catch {
+      // ignore
+    } finally {
+      setSyncingNow(false);
+    }
+  }
+
+  // Online/Offline + Auto-Sync every 60s when online & pending_count > 0
+  useEffect(() => {
+    function handleOnline() {
+      setIsOnline(true);
+      refreshSyncStatus().then((cnt) => {
+        if (cnt > 0) {
+          apiClient.post('/sync/run', { trigger_type: 'AUTO' }).then(refreshSyncStatus).catch(() => {});
+        }
+      });
+    }
+    function handleOffline() {
+      setIsOnline(false);
+    }
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+
+    const timer = setInterval(() => {
+      if (navigator.onLine && pendingSyncCount > 0) {
+        apiClient.post('/sync/run', { trigger_type: 'AUTO' }).then(refreshSyncStatus).catch(() => {});
+      }
+    }, 60000);
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      clearInterval(timer);
+    };
+  }, [pendingSyncCount]);
 
   // Exit Safety Lock + Automatic Local & Google Drive Backup on Software Close
   useEffect(() => {
@@ -237,6 +298,34 @@ export default function AppShell({ children }) {
             </select>
           </div>
 
+          {/* Live Sync Status Pill */}
+          <div className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold">
+            <Link to="/sync" className="inline-flex items-center gap-1 text-slate-700 hover:text-[#0F3D91]">
+              {isOnline ? (
+                <Wifi className="w-3.5 h-3.5 text-emerald-600" />
+              ) : (
+                <WifiOff className="w-3.5 h-3.5 text-red-600" />
+              )}
+              <span>{isOnline ? 'Online' : 'Offline'}</span>
+              <span className="rounded-full bg-[#0F3D91]/10 px-1.5 py-0.2 text-[#0F3D91]">
+                Pending: {pendingSyncCount}
+              </span>
+              {lastSyncedAt && (
+                <span className="hidden xl:inline text-slate-400">
+                  &bull; {new Date(lastSyncedAt).toLocaleTimeString()}
+                </span>
+              )}
+            </Link>
+            <button
+              type="button"
+              disabled={syncingNow}
+              onClick={handleHeaderSyncNow}
+              className="ml-1 rounded-full bg-[#0F3D91] px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-[#0c3176] disabled:opacity-60 cursor-pointer"
+            >
+              {syncingNow ? 'Syncing...' : 'Sync Now'}
+            </button>
+          </div>
+
           <span
             title="Exit Safety Lock monitors pending offline sync records"
             className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
@@ -308,7 +397,7 @@ export default function AppShell({ children }) {
         <main className="flex-1 p-6 overflow-x-auto">
           <div className="max-w-6xl mx-auto">
             {typeof children === 'function'
-              ? children({ profile, activeShop, activeFirm, reloadProfile: loadProfile })
+              ? children({ profile, activeShop, activeFirm, reloadProfile: loadProfile, refreshSyncStatus })
               : children}
           </div>
         </main>

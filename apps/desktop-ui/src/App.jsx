@@ -11,6 +11,7 @@ import SuppliersPage from './pages/SuppliersPage';
 import CustomersPage from './pages/CustomersPage';
 import ReportsPage from './pages/ReportsPage';
 import SecurityBackupPage from './pages/SecurityBackupPage';
+import SyncCenterPage from './pages/SyncCenterPage';
 
 function ProtectedRoute({ children }) {
   const token = localStorage.getItem('token');
@@ -110,6 +111,14 @@ export default function App() {
         element={
           <ProtectedRoute>
             <SecurityBackupPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/sync"
+        element={
+          <ProtectedRoute>
+            <SyncCenterPage />
           </ProtectedRoute>
         }
       />

@@ -1,0 +1,360 @@
+import { useEffect, useState } from 'react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Database,
+  Play,
+  PlusCircle,
+  RefreshCw,
+  RotateCcw,
+  ShieldCheck,
+} from 'lucide-react';
+import AppShell from '../components/AppShell';
+import apiClient from '../api/client';
+
+const TABS = [
+  { id: 'queue', label: 'Sync Overview & Queue' },
+  { id: 'history', label: 'Sync History (sync_runs)' },
+  { id: 'rules', label: 'Conflict & Offline Rules' },
+];
+
+function SyncCenterContent({ refreshSyncStatus }) {
+  const [activeTab, setActiveTab] = useState('queue');
+  const [statusData, setStatusData] = useState({
+    pending_count: 0,
+    failed_count: 0,
+    synced_count: 0,
+    last_synced_at: null,
+    is_cloud_configured: false,
+    recent_runs: [],
+  });
+  const [queueItems, setQueueItems] = useState([]);
+  const [statusFilter, setStatusFilter] = useState('');
+  const [running, setRunning] = useState(false);
+  const [feedback, setFeedback] = useState({ type: '', text: '' });
+
+  function notify(type, text) {
+    setFeedback({ type, text });
+  }
+
+  async function loadAll(filterVal = statusFilter) {
+    try {
+      const [stRes, qRes] = await Promise.all([
+        apiClient.get('/sync/status'),
+        apiClient.get('/sync/queue', { params: { status: filterVal || undefined } }),
+      ]);
+      setStatusData(stRes.data);
+      setQueueItems(qRes.data.items || []);
+      if (refreshSyncStatus) await refreshSyncStatus();
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Failed to load sync data');
+    }
+  }
+
+  useEffect(() => {
+    loadAll();
+    const onSynced = () => loadAll();
+    window.addEventListener('cyclepro:synced', onSynced);
+    return () => window.removeEventListener('cyclepro:synced', onSynced);
+  }, []);
+
+  async function handleSyncNow() {
+    setRunning(true);
+    setFeedback({ type: '', text: '' });
+    try {
+      const { data } = await apiClient.post('/sync/run', { trigger_type: 'MANUAL' });
+      await loadAll();
+      notify(
+        'success',
+        `Sync completed (${data.run.status}): ${data.run.records_synced} synced, ${data.run.records_failed} failed.`
+      );
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Sync run failed');
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  async function handleRetryFailed() {
+    setRunning(true);
+    try {
+      const { data } = await apiClient.post('/sync/retry-failed');
+      await loadAll();
+      notify('success', `Retried failed items: ${data.run.records_synced} synced.`);
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Retry failed');
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  async function handleSimulateOffline() {
+    try {
+      await apiClient.post('/sync/simulate-offline-event', {
+        table_name: 'customers',
+        operation: 'UPDATE',
+      });
+      await loadAll();
+      notify('success', 'Simulated offline PENDING record enqueued.');
+    } catch (err) {
+      notify('error', 'Failed to simulate offline event');
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 className="text-2xl font-bold text-slate-900">Offline / Online Synchronization Center</h2>
+          <p className="text-sm text-slate-500">
+            Local PostgreSQL sync_queue, UUID idempotency conflict resolution, automatic 60s background sync &amp; retry engine.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleSimulateOffline}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            <PlusCircle className="w-3.5 h-3.5" />
+            Simulate Offline Item
+          </button>
+          <button
+            type="button"
+            disabled={running}
+            onClick={handleRetryFailed}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800 hover:bg-amber-100 cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            Retry Failed
+          </button>
+          <button
+            type="button"
+            disabled={running}
+            onClick={handleSyncNow}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0c3176] disabled:opacity-60 cursor-pointer"
+          >
+            <Play className="w-3.5 h-3.5" />
+            {running ? 'Syncing...' : 'Sync Now'}
+          </button>
+        </div>
+      </div>
+
+      {feedback.text && (
+        <div
+          className={`flex items-center gap-2 rounded-lg border p-3 text-sm ${
+            feedback.type === 'error'
+              ? 'border-red-200 bg-red-50 text-red-700'
+              : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+          }`}
+        >
+          {feedback.type === 'error' ? (
+            <AlertCircle className="w-4 h-4 shrink-0" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+          )}
+          <span>{feedback.text}</span>
+        </div>
+      )}
+
+      {/* 3 Horizontal Tabs */}
+      <div className="border-b border-slate-200 flex flex-wrap gap-6">
+        {TABS.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setActiveTab(tab.id)}
+            className={`pb-3 text-sm font-semibold border-b-2 transition cursor-pointer ${
+              activeTab === tab.id
+                ? 'border-[#0F3D91] text-[#0F3D91]'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {/* TAB 1: Sync Overview & Queue */}
+      {activeTab === 'queue' && (
+        <div className="space-y-5">
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+            <div className="bg-white rounded-xl border border-slate-200 p-4">
+              <p className="text-xs font-medium text-slate-500 uppercase">Pending Records</p>
+              <p className="text-2xl font-bold text-[#0F3D91] mt-1">{statusData.pending_count}</p>
+            </div>
+            <div className="bg-white rounded-xl border border-slate-200 p-4">
+              <p className="text-xs font-medium text-slate-500 uppercase">Failed Retries</p>
+              <p className="text-2xl font-bold text-red-600 mt-1">{statusData.failed_count}</p>
+            </div>
+            <div className="bg-white rounded-xl border border-slate-200 p-4">
+              <p className="text-xs font-medium text-slate-500 uppercase">Total Synced</p>
+              <p className="text-2xl font-bold text-emerald-700 mt-1">{statusData.synced_count}</p>
+            </div>
+            <div className="bg-white rounded-xl border border-slate-200 p-4">
+              <p className="text-xs font-medium text-slate-500 uppercase">Last Synced Time</p>
+              <p className="text-sm font-bold text-slate-900 mt-1.5">
+                {statusData.last_synced_at
+                  ? new Date(statusData.last_synced_at).toLocaleString()
+                  : 'Never'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between">
+            <div className="flex gap-2">
+              {['', 'PENDING', 'FAILED', 'SYNCED'].map((st) => (
+                <button
+                  key={st || 'ALL'}
+                  type="button"
+                  onClick={() => {
+                    setStatusFilter(st);
+                    loadAll(st);
+                  }}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold border cursor-pointer ${
+                    statusFilter === st
+                      ? 'bg-[#0F3D91] text-white border-[#0F3D91]'
+                      : 'bg-white text-slate-600 border-slate-300'
+                  }`}
+                >
+                  {st || 'All'}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-50 border-b border-slate-200 uppercase text-slate-500">
+                <tr>
+                  <th className="px-4 py-3">Table &amp; Operation</th>
+                  <th className="px-4 py-3">Record UUID</th>
+                  <th className="px-4 py-3">Status</th>
+                  <th className="px-4 py-3">Retries</th>
+                  <th className="px-4 py-3">Created At</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {queueItems.map((item) => (
+                  <tr key={item.id}>
+                    <td className="px-4 py-3">
+                      <span className="font-bold text-slate-900">{item.table_name}</span>{' '}
+                      <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
+                        {item.operation}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 font-mono text-slate-600">{item.record_id}</td>
+                    <td className="px-4 py-3">
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 font-semibold ${
+                          item.status === 'SYNCED'
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : item.status === 'FAILED'
+                            ? 'bg-red-50 text-red-700'
+                            : 'bg-amber-50 text-amber-800'
+                        }`}
+                      >
+                        {item.status}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-slate-600">
+                      {item.retry_count} / {item.max_retries}
+                    </td>
+                    <td className="px-4 py-3 text-slate-500">
+                      {new Date(item.created_at).toLocaleString()}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: Sync History */}
+      {activeTab === 'history' && (
+        <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+          <table className="w-full text-xs text-left">
+            <thead className="bg-slate-50 border-b border-slate-200 uppercase text-slate-500">
+              <tr>
+                <th className="px-4 py-3">Started At</th>
+                <th className="px-4 py-3">Trigger</th>
+                <th className="px-4 py-3">Attempted / Synced / Failed</th>
+                <th className="px-4 py-3">Status</th>
+                <th className="px-4 py-3">Notes</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {(statusData.recent_runs || []).map((run) => (
+                <tr key={run.id}>
+                  <td className="px-4 py-3 text-slate-700">
+                    {new Date(run.started_at).toLocaleString()}
+                  </td>
+                  <td className="px-4 py-3 font-semibold text-[#0F3D91]">{run.trigger_type}</td>
+                  <td className="px-4 py-3">
+                    {run.records_attempted} /{' '}
+                    <strong className="text-emerald-700">{run.records_synced}</strong> /{' '}
+                    <span className="text-red-600">{run.records_failed}</span>
+                  </td>
+                  <td className="px-4 py-3">
+                    <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 font-semibold text-emerald-700">
+                      {run.status}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3 text-slate-600">{run.notes}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* TAB 3: Conflict & Offline Rules */}
+      {activeTab === 'rules' && (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-2">
+            <div className="flex items-center gap-2 text-[#0F3D91] font-bold text-sm">
+              <Database className="w-4 h-4" />
+              UUID Idempotency Protection
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Every local entity uses a client-generated v4 UUID primary key and an{' '}
+              <code>idempotency_key</code>. Cloud ingestion uses{' '}
+              <code>ON CONFLICT (id) DO UPDATE</code> so retries never duplicate bills or stock.
+            </p>
+          </div>
+          <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-2">
+            <div className="flex items-center gap-2 text-[#0F3D91] font-bold text-sm">
+              <RefreshCw className="w-4 h-4" />
+              Last-Write-Wins (LWW) Deduplication
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Multiple offline edits to the same <code>(table_name, record_id)</code> are
+              deduplicated chronologically before upload, and the cloud receiver enforces{' '}
+              <code>EXCLUDED.updated_at &gt;= target.updated_at</code>.
+            </p>
+          </div>
+          <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-2">
+            <div className="flex items-center gap-2 text-[#0F3D91] font-bold text-sm">
+              <ShieldCheck className="w-4 h-4" />
+              Offline-First Guarantee
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              All POS, Purchase, Stock, and Ledger writes commit to local PostgreSQL first,
+              automatically syncing in the background every 60 seconds when online.
+            </p>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function SyncCenterPage() {
+  return (
+    <AppShell>
+      {({ refreshSyncStatus }) => <SyncCenterContent refreshSyncStatus={refreshSyncStatus} />}
+    </AppShell>
+  );
+}
