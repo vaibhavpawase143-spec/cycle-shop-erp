@@ -2,6 +2,8 @@ require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 const pool = require('./db/pool');
+const { authenticateJwt } = require('./middleware/authRls');
+const { enforceActiveLicense } = require('./middleware/licenseGuard');
 const authRoutes = require('./routes/auth.routes');
 const firmsRoutes = require('./routes/firms.routes');
 const staffRoutes = require('./routes/staff.routes');
@@ -13,6 +15,7 @@ const customersRoutes = require('./routes/customers.routes');
 const reportsRoutes = require('./routes/reports.routes');
 const securityRoutes = require('./routes/security.routes');
 const syncRoutes = require('./routes/sync.routes');
+const licensesRoutes = require('./routes/licenses.routes');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 5000;
@@ -21,16 +24,17 @@ app.use(cors());
 app.use(express.json());
 
 app.use('/api/auth', authRoutes);
-app.use('/api/firms', firmsRoutes);
-app.use('/api/staff', staffRoutes);
-app.use('/api/masters', mastersRoutes);
-app.use('/api/purchases', purchasesRoutes);
-app.use('/api/stock', stockRoutes);
-app.use('/api/suppliers', suppliersRoutes);
-app.use('/api/customers', customersRoutes);
-app.use('/api/reports', reportsRoutes);
+app.use('/api/firms', authenticateJwt, enforceActiveLicense, firmsRoutes);
+app.use('/api/staff', authenticateJwt, enforceActiveLicense, staffRoutes);
+app.use('/api/masters', authenticateJwt, enforceActiveLicense, mastersRoutes);
+app.use('/api/purchases', authenticateJwt, enforceActiveLicense, purchasesRoutes);
+app.use('/api/stock', authenticateJwt, enforceActiveLicense, stockRoutes);
+app.use('/api/suppliers', authenticateJwt, enforceActiveLicense, suppliersRoutes);
+app.use('/api/customers', authenticateJwt, enforceActiveLicense, customersRoutes);
+app.use('/api/reports', authenticateJwt, enforceActiveLicense, reportsRoutes);
 app.use('/api/security', securityRoutes);
 app.use('/api/sync', syncRoutes);
+app.use('/api/licenses', licensesRoutes);
 
 app.get('/health', async (_req, res) => {
   try {

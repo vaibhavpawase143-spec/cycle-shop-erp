@@ -369,11 +369,37 @@ async function login(req, res) {
     const ipAddress = req.ip || req.socket?.remoteAddress || '127.0.0.1';
     const deviceName = String(req.body?.deviceName || 'Desktop App').slice(0, 150);
 
-    await client.query(
-      `INSERT INTO user_devices (id, user_id, shop_id, device_name, user_agent, ip_address, last_login_at)
-       VALUES ($1, $2, $3, $4, $5, $6, NOW())`,
-      [crypto.randomUUID(), userRow.id, userRow.shop_id, deviceName, userAgent, ipAddress]
+    // Enforce max_devices license limit (allow re-login from same device_name/user_agent)
+    const licLimitRes = await client.query(
+      `SELECT max_devices FROM licenses WHERE shop_id = $1 LIMIT 1`,
+      [userRow.shop_id]
     );
+    const maxDevices = licLimitRes.rows[0]?.max_devices || 5;
+    const activeDevRes = await client.query(
+      `SELECT COUNT(*)::int AS cnt FROM user_devices WHERE shop_id = $1 AND is_active = TRUE`,
+      [userRow.shop_id]
+    );
+    const existingDevRes = await client.query(
+      `SELECT id FROM user_devices WHERE shop_id = $1 AND user_id = $2 AND device_name = $3 AND is_active = TRUE LIMIT 1`,
+      [userRow.shop_id, userRow.id, deviceName]
+    );
+    if (existingDevRes.rows.length > 0) {
+      await client.query(`UPDATE user_devices SET last_login_at = NOW(), ip_address = $1 WHERE id = $2`, [
+        ipAddress,
+        existingDevRes.rows[0].id,
+      ]);
+    } else if ((activeDevRes.rows[0]?.cnt || 0) >= maxDevices) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({
+        error: `Device limit reached (${maxDevices} active devices max). Force-logout an unused device or upgrade your license.`,
+      });
+    } else {
+      await client.query(
+        `INSERT INTO user_devices (id, user_id, shop_id, device_name, user_agent, ip_address, last_login_at)
+         VALUES ($1, $2, $3, $4, $5, $6, NOW())`,
+        [crypto.randomUUID(), userRow.id, userRow.shop_id, deviceName, userAgent, ipAddress]
+      );
+    }
 
     const shopRes = await client.query(
       `SELECT id, owner_id, name, code AS shop_code, phone, state, state_code, shop_type, gst_status, gstin

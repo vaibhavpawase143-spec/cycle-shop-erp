@@ -6,6 +6,7 @@ import {
   Boxes,
   Building2,
   Clock,
+  KeyRound,
   Layers,
   LayoutDashboard,
   LogOut,
@@ -32,6 +33,7 @@ const NAV_ITEMS = [
   { to: '/customers', label: 'Customers', icon: UserCheck },
   { to: '/reports', label: 'Reports', icon: BarChart3 },
   { to: '/sync', label: 'Offline Sync', icon: RefreshCw },
+  { to: '/license', label: 'License & Plan', icon: KeyRound },
   { to: '/security', label: 'Backup & Security', icon: ShieldCheck, ownerOnly: true },
 ];
 
@@ -48,8 +50,18 @@ export default function AppShell({ children }) {
   const [syncingNow, setSyncingNow] = useState(false);
   const [autoBackupOnClose, setAutoBackupOnClose] = useState(true);
   const [safeExiting, setSafeExiting] = useState(false);
+  const [licenseInfo, setLicenseInfo] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+
+  async function refreshLicenseStatus() {
+    try {
+      const res = await apiClient.get('/licenses/current');
+      setLicenseInfo(res.data);
+    } catch {
+      // ignore
+    }
+  }
 
   async function refreshSyncStatus() {
     try {
@@ -70,6 +82,7 @@ export default function AppShell({ children }) {
       setActiveFirmId(data.active_firm_id || data.firms?.[0]?.id || '');
       setError('');
       await refreshSyncStatus();
+      await refreshLicenseStatus();
       if (data.user?.role === 'OWNER') {
         apiClient
           .get('/security/status')
@@ -102,7 +115,11 @@ export default function AppShell({ children }) {
       }
     }
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('cyclepro:license-updated', refreshLicenseStatus);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('cyclepro:license-updated', refreshLicenseStatus);
+    };
   }, [navigate]);
 
   async function handleHeaderSyncNow(e) {
@@ -350,10 +367,23 @@ export default function AppShell({ children }) {
             </button>
           )}
 
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 border border-amber-200 px-3 py-1 text-xs font-semibold text-amber-800">
+          <Link
+            to="/license"
+            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${
+              licenseInfo?.is_read_only
+                ? 'bg-red-50 border-red-300 text-red-700'
+                : licenseInfo?.renewal_alert_level === 'WARNING_3D'
+                ? 'bg-amber-50 border-amber-300 text-amber-800'
+                : 'bg-amber-50 border-amber-200 text-amber-800'
+            }`}
+          >
             <Clock className="w-3.5 h-3.5" />
-            {trialDays} Trial {trialDays === 1 ? 'Day' : 'Days'} Left
-          </span>
+            {licenseInfo?.is_read_only
+              ? 'Read-Only Mode (Expired)'
+              : licenseInfo?.license?.plan_type === 'TRIAL_7D'
+              ? `Trial: ${licenseInfo?.days_remaining ?? trialDays}d Left`
+              : `${licenseInfo?.license?.plan_type || 'ACTIVE'}: ${licenseInfo?.days_remaining ?? trialDays}d Left`}
+          </Link>
 
           <button
             type="button"
@@ -365,6 +395,21 @@ export default function AppShell({ children }) {
           </button>
         </div>
       </header>
+
+      {/* Red Read-Only Mode Banner when License Expired */}
+      {licenseInfo?.is_read_only && (
+        <div className="bg-red-600 text-white px-6 py-2 text-xs font-semibold flex flex-wrap items-center justify-between gap-2">
+          <span>
+            READ-ONLY MODE: Your CyclePro license has expired. Viewing, reports, and backups remain active, but creating or editing records is blocked (HTTP 402).
+          </span>
+          <Link
+            to="/license"
+            className="rounded bg-white text-red-700 px-3 py-1 font-bold hover:bg-red-50"
+          >
+            Activate License Key
+          </Link>
+        </div>
+      )}
 
       {/* Body with Left Sidebar */}
       <div className="flex-1 flex">

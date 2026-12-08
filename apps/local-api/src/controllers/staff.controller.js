@@ -126,6 +126,22 @@ async function createStaff(req, res) {
 
   try {
     const created = await withShopRls(shopId, async (client) => {
+      // Enforce max_users license seat limit
+      const licRes = await client.query(
+        `SELECT max_users FROM licenses WHERE shop_id = $1 LIMIT 1`,
+        [shopId]
+      );
+      const maxUsers = licRes.rows[0]?.max_users || 10;
+      const userCountRes = await client.query(
+        `SELECT COUNT(*)::int AS cnt FROM users WHERE shop_id = $1 AND is_active = TRUE`,
+        [shopId]
+      );
+      if ((userCountRes.rows[0]?.cnt || 0) >= maxUsers) {
+        const err = new Error(`User seat limit reached (${maxUsers} max users on current plan). Upgrade license to add more staff.`);
+        err.statusCode = 403;
+        throw err;
+      }
+
       const existing = await client.query(
         `SELECT id FROM users WHERE phone = $1 OR username = $1 LIMIT 1`,
         [cleanPhone]
@@ -190,6 +206,9 @@ async function createStaff(req, res) {
   } catch (err) {
     if (err.statusCode === 409) {
       return res.status(409).json({ error: err.message });
+    }
+    if (err.statusCode === 403) {
+      return res.status(403).json({ error: err.message });
     }
     console.error('createStaff error:', err);
     return res.status(500).json({ error: 'Failed to create staff member' });
