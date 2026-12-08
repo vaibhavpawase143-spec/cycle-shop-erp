@@ -709,28 +709,31 @@ async function paySalary(req, res) {
       if (!accountId) {
         accountId = crypto.randomUUID();
         await client.query(
-          `INSERT INTO accounts (id, shop_id, firm_id, name, account_type, opening_balance, current_balance)
-           VALUES ($1, $2, $3, 'Main Cash Counter', 'CASH', 0, 0)`,
+          `INSERT INTO accounts (id, shop_id, firm_id, name, account_name, account_type, opening_balance, current_balance, is_default)
+           VALUES ($1, $2, $3, 'Main Cash Counter', 'Main Cash Counter', 'CASH', 0, 0, TRUE)`,
           [accountId, shopId, firmId]
         );
       }
 
       const expenseId = crypto.randomUUID();
       const description = `Salary for ${staffName} (${salary_month})`;
+      const now = new Date();
+      const fyStart = now.getMonth() + 1 >= 4 ? now.getFullYear() : now.getFullYear() - 1;
+      const financialYear = `${fyStart}-${String((fyStart + 1) % 100).padStart(2, '0')}`;
 
       // 1. Create Expense entry
       await client.query(
-        `INSERT INTO expenses (id, shop_id, firm_id, account_id, expense_date, category, amount, payment_mode, description, created_by)
-         VALUES ($1, $2, $3, $4, CURRENT_DATE, 'Staff Salary', $5, $6, $7, $8)`,
+        `INSERT INTO expenses (id, shop_id, firm_id, account_id, expense_date, category, amount, total_amount, payment_mode, description, created_by)
+         VALUES ($1, $2, $3, $4, CURRENT_DATE, 'Staff Salary', $5, $5, $6, $7, $8)`,
         [expenseId, shopId, firmId, accountId, netPayable, payment_mode, description, paidBy]
       );
 
       // 2. Create Ledger entry
       const ledgerId = crypto.randomUUID();
       await client.query(
-        `INSERT INTO ledger_entries (id, shop_id, firm_id, account_id, entry_date, reference_type, reference_id, debit_amount, credit_amount, description)
-         VALUES ($1, $2, $3, $4, CURRENT_DATE, 'STAFF_SALARY', $5, $6, 0, $7)`,
-        [ledgerId, shopId, firmId, accountId, expenseId, netPayable, description]
+        `INSERT INTO ledger_entries (id, shop_id, firm_id, account_id, financial_year, party_type, party_id, entry_date, reference_type, reference_id, debit_amount, credit_amount, description, narration)
+         VALUES ($1, $2, $3, $4, $5, 'ACCOUNT', $4, CURRENT_DATE, 'STAFF_SALARY', $6, $7, 0, $8, $8)`,
+        [ledgerId, shopId, firmId, accountId, financialYear, expenseId, netPayable, description]
       );
 
       // 3. Create Staff Salary record

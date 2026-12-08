@@ -140,17 +140,25 @@ async function createCustomer(req, res) {
           [shopId, firmId]
         );
         if (accRes.rows[0]?.id) {
+          const now = new Date();
+          const fyStart = now.getMonth() + 1 >= 4 ? now.getFullYear() : now.getFullYear() - 1;
+          const fy = `${fyStart}-${String((fyStart + 1) % 100).padStart(2, '0')}`;
+          const openDesc = `Opening Udhar Balance (${cleanName})`;
           await client.query(
-            `INSERT INTO ledger_entries (id, shop_id, firm_id, account_id, entry_date, reference_type, reference_id, debit_amount, credit_amount, description)
-             VALUES ($1, $2, $3, $4, CURRENT_DATE, 'CUSTOMER_OPENING', $5, $6, 0, $7)`,
+            `INSERT INTO ledger_entries (
+               id, shop_id, firm_id, account_id, financial_year, party_type, party_id,
+               entry_date, reference_type, reference_id, debit_amount, credit_amount, description, narration
+             )
+             VALUES ($1, $2, $3, $4, $5, 'CUSTOMER', $6, CURRENT_DATE, 'CUSTOMER_OPENING', $6, $7, 0, $8, $8)`,
             [
               crypto.randomUUID(),
               shopId,
               firmId,
               accRes.rows[0].id,
+              fy,
               custId,
               openBal.toFixed(2),
-              `Opening Udhar Balance (${cleanName})`,
+              openDesc,
             ]
           );
         }
@@ -394,8 +402,8 @@ async function handleCustomerAdvance(req, res) {
       if (!accountId && firmId) {
         accountId = crypto.randomUUID();
         await client.query(
-          `INSERT INTO accounts (id, shop_id, firm_id, name, account_type, opening_balance, current_balance)
-           VALUES ($1, $2, $3, 'Main Cash Counter', 'CASH', 0, 0)`,
+          `INSERT INTO accounts (id, shop_id, firm_id, name, account_name, account_type, opening_balance, current_balance, is_default)
+           VALUES ($1, $2, $3, 'Main Cash Counter', 'Main Cash Counter', 'CASH', 0, 0, TRUE)`,
           [accountId, shopId, firmId]
         );
       }
@@ -416,14 +424,25 @@ async function handleCustomerAdvance(req, res) {
         );
 
         const paymentId = crypto.randomUUID();
+        const now = new Date();
+        const dateStamp = now.toISOString().slice(0, 10).replace(/-/g, '');
+        const fyStart = now.getMonth() + 1 >= 4 ? now.getFullYear() : now.getFullYear() - 1;
+        const fy = `${fyStart}-${String((fyStart + 1) % 100).padStart(2, '0')}`;
+        const payNo = `${action === 'ADD_ADVANCE' ? 'REC' : 'PAY'}-${dateStamp}-${paymentId.slice(0, 6).toUpperCase()}`;
+
         await client.query(
-          `INSERT INTO payments (id, shop_id, firm_id, account_id, party_type, customer_id, payment_date, payment_mode, amount, reference_number, notes, created_by)
-           VALUES ($1, $2, $3, $4, 'CUSTOMER', $5, CURRENT_DATE, $6, $7, $8, $9, $10)`,
+          `INSERT INTO payments (
+             id, shop_id, firm_id, account_id, payment_no, payment_type,
+             party_type, party_id, customer_id, payment_date, payment_mode, amount, reference_number, notes, created_by
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, 'CUSTOMER', $7, $7, CURRENT_DATE, $8, $9, $10, $11, $12)`,
           [
             paymentId,
             shopId,
             firmId,
             accountId,
+            payNo,
+            action === 'ADD_ADVANCE' ? 'ADVANCE' : 'REFUND',
             id,
             payment_mode,
             amt.toFixed(2),
@@ -433,19 +452,25 @@ async function handleCustomerAdvance(req, res) {
           ]
         );
 
+        const desc = `${action === 'ADD_ADVANCE' ? 'Advance Received' : 'Advance Refunded'} (${payment_mode})`;
         await client.query(
-          `INSERT INTO ledger_entries (id, shop_id, firm_id, account_id, entry_date, reference_type, reference_id, debit_amount, credit_amount, description)
-           VALUES ($1, $2, $3, $4, CURRENT_DATE, $5, $6, $7, $8, $9)`,
+          `INSERT INTO ledger_entries (
+             id, shop_id, firm_id, account_id, financial_year, party_type, party_id,
+             entry_date, reference_type, reference_id, debit_amount, credit_amount, description, narration
+           )
+           VALUES ($1, $2, $3, $4, $5, 'CUSTOMER', $6, CURRENT_DATE, $7, $8, $9, $10, $11, $11)`,
           [
             crypto.randomUUID(),
             shopId,
             firmId,
             accountId,
+            fy,
+            id,
             action === 'ADD_ADVANCE' ? 'CUSTOMER_ADVANCE' : 'CUSTOMER_REFUND',
             id,
             action === 'REFUND_ADVANCE' ? amt.toFixed(2) : 0,
             action === 'ADD_ADVANCE' ? amt.toFixed(2) : 0,
-            `${action === 'ADD_ADVANCE' ? 'Advance Received' : 'Advance Refunded'} (${payment_mode})`,
+            desc,
           ]
         );
       }

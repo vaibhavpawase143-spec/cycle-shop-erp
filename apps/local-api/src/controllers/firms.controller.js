@@ -210,8 +210,8 @@ async function createFirm(req, res) {
 
       // Default cash counter for the new firm
       await client.query(
-        `INSERT INTO accounts (id, shop_id, firm_id, name, account_type, opening_balance, current_balance)
-         VALUES ($1, $2, $3, 'Main Cash Counter', 'CASH', 0, 0)
+        `INSERT INTO accounts (id, shop_id, firm_id, name, account_name, account_type, opening_balance, current_balance, is_default)
+         VALUES ($1, $2, $3, 'Main Cash Counter', 'Main Cash Counter', 'CASH', 0, 0, TRUE)
          ON CONFLICT (shop_id, firm_id, name) DO NOTHING`,
         [crypto.randomUUID(), shopId, firmId]
       );
@@ -422,8 +422,8 @@ async function mapFirmToShop(req, res) {
       );
 
       await client.query(
-        `INSERT INTO accounts (id, shop_id, firm_id, name, account_type, opening_balance, current_balance)
-         VALUES ($1, $2, $3, 'Main Cash Counter', 'CASH', 0, 0)
+        `INSERT INTO accounts (id, shop_id, firm_id, name, account_name, account_type, opening_balance, current_balance, is_default)
+         VALUES ($1, $2, $3, 'Main Cash Counter', 'Main Cash Counter', 'CASH', 0, 0, TRUE)
          ON CONFLICT (shop_id, firm_id, name) DO NOTHING`,
         [crypto.randomUUID(), shopId, firmId]
       );

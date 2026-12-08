@@ -1,6 +1,12 @@
 const crypto = require('crypto');
 const { withShopRls } = require('../middleware/authRls');
 
+function getIndianFy(dateStr) {
+  const d = dateStr ? new Date(dateStr) : new Date();
+  const start = d.getMonth() + 1 >= 4 ? d.getFullYear() : d.getFullYear() - 1;
+  return `${start}-${String((start + 1) % 100).padStart(2, '0')}`;
+}
+
 async function enqueueSync(client, shopId, entityType, entityId, operation, payload) {
   await client.query(
     `INSERT INTO sync_queue (id, shop_id, entity_type, entity_id, operation, payload, status)
@@ -102,8 +108,8 @@ async function createSupplier(req, res) {
   try {
     const supplier = await withShopRls(shopId, async (client) => {
       const r = await client.query(
-        `INSERT INTO suppliers (id, shop_id, name, branch_name, gstin, state, phone, address, credit_days)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        `INSERT INTO suppliers (id, shop_id, name, supplier_name, branch_name, supplier_type, gstin, state, phone, mobile, address, credit_days)
+         VALUES ($1, $2, $3, $3, $4, 'Distributor', $5, $6, $7, $7, $8, $9)
          RETURNING *`,
         [
           id,
@@ -385,22 +391,25 @@ async function createPurchase(req, res) {
         paidAmt <= 0 ? 'UNPAID' : paidAmt >= totalAmount ? 'PAID' : 'PARTIAL';
 
       // 1. Insert Purchase header
+      const balanceAmt = Math.max(0, totalAmount - paidAmt);
       const pRes = await client.query(
         `INSERT INTO purchases (
-           id, shop_id, firm_id, supplier_id, internal_pur_no, invoice_number,
+           id, shop_id, firm_id, supplier_id, internal_pur_no, invoice_number, supplier_invoice_no,
            purchase_date, invoice_date, credit_days, due_date, shipped_to_address,
            place_of_supply, reverse_charge, irn, ack_no, ack_date, eway_bill_no,
-           gst_mode, subtotal, gst_total, cgst_total, sgst_total, igst_total,
-           transport_total, freight_forwarding_charges, total_amount, paid_amount,
-           payment_status, notes, created_by
+           gst_mode, subtotal, taxable_amount, gst_total, cgst_total, sgst_total, igst_total,
+           cgst_amount, sgst_amount, igst_amount,
+           transport_total, freight_forwarding_charges, total_amount, grand_total, paid_amount, balance_amount,
+           payment_terms, payment_status, notes, created_by
          )
          VALUES (
-           $1, $2, $3, $4, $5, $6,
+           $1, $2, $3, $4, $5, $6, $6,
            $7::date, $7::date, $8, $9::date, $10,
            $11, $12, $13, $14, $15::date, $16,
-           $17, $18, $19, $20, $21, $22,
-           $23, $24, $25, $26,
-           $27, $28, $29
+           $17, $18, $18, $19, $20, $21, $22,
+           $20, $21, $22,
+           $23, $24, $25, $25, $26, $27,
+           $28, $29, $30, $31
          )
          RETURNING *`,
         [
@@ -430,6 +439,8 @@ async function createPurchase(req, res) {
           Number(freight_forwarding_charges) || 0,
           totalAmount.toFixed(2),
           paidAmt.toFixed(2),
+          balanceAmt.toFixed(2),
+          paidAmt >= totalAmount ? 'Cash' : 'Credit',
           paymentStatus,
           String(notes || '').trim() || null,
           userId,
@@ -454,15 +465,15 @@ async function createPurchase(req, res) {
         await client.query(
           `INSERT INTO purchase_items (
              id, shop_id, purchase_id, variant_id, hsn_code, unit_uqc,
-             quantity, invoiced_qty, received_qty, unit_price, discount_percent,
+             quantity, invoiced_qty, received_qty, unit_price, purchase_rate, discount_percent,
              gst_rate, gst_amount, cgst_amount, sgst_amount, igst_amount,
-             transport_cost_per_unit, fitting_cost_per_unit, accessories_cost_per_unit, total_amount
+             transport_cost_per_unit, fitting_cost_per_unit, accessories_cost_per_unit, total_amount, line_total
            )
            VALUES (
              $1, $2, $3, $4, $5, 'PCS',
-             $6, $6, $7, $8, $9,
+             $6, $6, $7, $8, $8, $9,
              $10, $11, $12, $13, $14,
-             $15, $16, $17, $18
+             $15, $16, $17, $18, $18
            )`,
           [
             itemId,
@@ -586,30 +597,43 @@ async function createPurchase(req, res) {
       );
       const accountId = accRes.rows[0]?.id;
       if (accountId) {
+        const purDesc = `Purchase ${internalPurNo} (${supplier.name || supplier.supplier_name})`;
+        const purFy = getIndianFy(invDate);
         await client.query(
-          `INSERT INTO ledger_entries (id, shop_id, firm_id, account_id, entry_date, reference_type, reference_id, debit_amount, credit_amount, description)
-           VALUES ($1, $2, $3, $4, $5::date, 'PURCHASE', $6, 0, $7, $8)`,
+          `INSERT INTO ledger_entries (
+             id, shop_id, firm_id, account_id, financial_year, party_type, party_id,
+             entry_date, reference_type, reference_id, debit_amount, credit_amount, description, narration
+           )
+           VALUES ($1, $2, $3, $4, $5, 'SUPPLIER', $6, $7::date, 'PURCHASE', $8, 0, $9, $10, $10)`,
           [
             crypto.randomUUID(),
             shopId,
             firm.id,
             accountId,
+            purFy,
+            supplier_id,
             invDate,
             purchaseId,
             totalAmount.toFixed(2),
-            `Purchase ${internalPurNo} (${supplier.name})`,
+            purDesc,
           ]
         );
 
         if (paidAmt > 0) {
+          const payId = crypto.randomUUID();
+          const payNo = `PAY-${invDate.replace(/-/g, '')}-${payId.slice(0, 6).toUpperCase()}`;
           await client.query(
-            `INSERT INTO payments (id, shop_id, firm_id, account_id, party_type, supplier_id, purchase_id, payment_date, payment_mode, amount, notes, created_by)
-             VALUES ($1, $2, $3, $4, 'SUPPLIER', $5, $6, $7::date, $8, $9, $10, $11)`,
+            `INSERT INTO payments (
+               id, shop_id, firm_id, account_id, payment_no, payment_type,
+               party_type, party_id, supplier_id, purchase_id, payment_date, payment_mode, amount, notes, created_by
+             )
+             VALUES ($1, $2, $3, $4, $5, 'PAYMENT', 'SUPPLIER', $6, $6, $7, $8::date, $9, $10, $11, $12)`,
             [
-              crypto.randomUUID(),
+              payId,
               shopId,
               firm.id,
               accountId,
+              payNo,
               supplier_id,
               purchaseId,
               invDate,
@@ -845,18 +869,24 @@ async function createPurchaseReturn(req, res) {
         [shopId, firm?.id || unit.firm_id]
       );
       if (accRes.rows[0]?.id) {
+        const retDesc = `Purchase Return ${returnNo} (${unit.frame_number})`;
         await client.query(
-          `INSERT INTO ledger_entries (id, shop_id, firm_id, account_id, entry_date, reference_type, reference_id, debit_amount, credit_amount, description)
-           VALUES ($1, $2, $3, $4, $5::date, 'PURCHASE_RETURN', $6, $7, 0, $8)`,
+          `INSERT INTO ledger_entries (
+             id, shop_id, firm_id, account_id, financial_year, party_type, party_id,
+             entry_date, reference_type, reference_id, debit_amount, credit_amount, description, narration
+           )
+           VALUES ($1, $2, $3, $4, $5, 'SUPPLIER', $6, $7::date, 'PURCHASE_RETURN', $8, $9, 0, $10, $10)`,
           [
             crypto.randomUUID(),
             shopId,
             firm?.id || unit.firm_id,
             accRes.rows[0].id,
+            getIndianFy(retDate),
+            resolvedSupplierId,
             retDate,
             returnId,
             amount.toFixed(2),
-            `Purchase Return ${returnNo} (${unit.frame_number})`,
+            retDesc,
           ]
         );
       }
