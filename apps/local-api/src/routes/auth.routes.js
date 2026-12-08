@@ -7,6 +7,7 @@ const {
   login,
   getMe,
   requestShopClosure,
+  switchShop,
 } = require('../controllers/auth.controller');
 
 const router = express.Router();
@@ -17,5 +18,6 @@ router.post('/register', register);
 router.post('/login', login);
 router.get('/me', authenticateJwt, getMe);
 router.post('/request-closure', authenticateJwt, requestShopClosure);
+router.post('/switch-shop', authenticateJwt, switchShop);
 
 module.exports = router;

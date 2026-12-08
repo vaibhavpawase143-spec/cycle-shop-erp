@@ -9,10 +9,17 @@ import PurchasesPage from './pages/PurchasesPage';
 import StockPage from './pages/StockPage';
 import SuppliersPage from './pages/SuppliersPage';
 import CustomersPage from './pages/CustomersPage';
+import SalesRegisterPage from './pages/SalesRegisterPage';
+import PosBillingPage from './pages/PosBillingPage';
+import QuotationsPage from './pages/QuotationsPage';
+import InvoiceTemplatesPage from './pages/InvoiceTemplatesPage';
+import LedgerPage from './pages/LedgerPage';
+import GstAccountingPage from './pages/GstAccountingPage';
 import ReportsPage from './pages/ReportsPage';
 import SecurityBackupPage from './pages/SecurityBackupPage';
 import SyncCenterPage from './pages/SyncCenterPage';
 import LicensePage from './pages/LicensePage';
+import SettingsPage from './pages/SettingsPage';
 import SuperAdminLoginPage from './pages/SuperAdminLoginPage';
 import SuperAdminPage from './pages/SuperAdminPage';
 
@@ -119,6 +126,54 @@ export default function App() {
         }
       />
       <Route
+        path="/sales"
+        element={
+          <ProtectedRoute>
+            <SalesRegisterPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/sales/new"
+        element={
+          <ProtectedRoute>
+            <PosBillingPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/sales/quotations"
+        element={
+          <ProtectedRoute>
+            <QuotationsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/sales/templates"
+        element={
+          <ProtectedRoute>
+            <InvoiceTemplatesPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/ledger"
+        element={
+          <ProtectedRoute>
+            <LedgerPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/gst"
+        element={
+          <ProtectedRoute>
+            <GstAccountingPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
         path="/reports"
         element={
           <ProtectedRoute>
@@ -147,6 +202,14 @@ export default function App() {
         element={
           <ProtectedRoute>
             <LicensePage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/settings"
+        element={
+          <ProtectedRoute>
+            <SettingsPage />
           </ProtectedRoute>
         }
       />

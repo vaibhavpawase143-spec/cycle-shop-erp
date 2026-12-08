@@ -1,0 +1,36 @@
+export const SALES_STRINGS = {
+  en: {
+    registerTitle: 'Sales & Billing Register',
+    registerSubtitle: 'Retail & Wholesale Bicycle Invoices (PCS) • Frame-Locked Concurrency, Returns & Warranty',
+    posTitle: 'POS & Cycle Billing',
+    posSubtitle: 'Barcode Frame Scanner • Split Payments (Cash / UPI / Bank / Udhar) • Instant Warranty',
+    newBill: '+ New Sale Bill',
+    quotations: 'Quotations',
+    templates: 'Invoice Designer',
+    warrantyCheck: 'Warranty Check',
+    kpis: {
+      totalSales: 'Total Sales',
+      cashCollected: 'Cash Collected',
+      upiBank: 'UPI / Bank Collected',
+      creditUdhar: 'New Credit (Udhar)',
+      returns: 'Returns / Exchanges',
+    },
+  },
+  mr: {
+    registerTitle: 'विक्री व बिलिंग नोंदवही',
+    registerSubtitle: 'रिटेल आणि होलसेल सायकल बिले (PCS) • फ्रेम नंबर लॉक, रिटर्न्स आणि वॉरंटी',
+    posTitle: 'POS व सायकल बिलिंग',
+    posSubtitle: 'फ्रेम नंबर स्कॅनर • रोख / UPI / बँक / उधार विभागणी • त्वरित वॉरंटी',
+    newBill: '+ नवीन विक्री बिल',
+    quotations: 'कोटेशन (अंदाजपत्रक)',
+    templates: 'बिल डिझायनर',
+    warrantyCheck: 'वॉरंटी तपासणी',
+    kpis: {
+      totalSales: 'एकूण विक्री',
+      cashCollected: 'रोख जमा',
+      upiBank: 'UPI / बँक जमा',
+      creditUdhar: 'नवीन उधार बाकी',
+      returns: 'रिटर्न / एक्सचेंज',
+    },
+  },
+};

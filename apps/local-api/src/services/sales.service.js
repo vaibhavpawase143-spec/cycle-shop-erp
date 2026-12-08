@@ -1,0 +1,1740 @@
+const crypto = require('crypto');
+const { withShopRls } = require('../middleware/authRls');
+const { recordAuditLog, enqueueSync } = require('../utils/auditLogger');
+const { getExistingTables, columnExists, getUserAccessContext } = require('../utils/schemaHelpers');
+
+function toNumber(val) {
+  const n = Number(val);
+  return Number.isFinite(n) ? Number(n.toFixed(2)) : 0;
+}
+
+function normalizeState(s) {
+  return String(s || '').trim().toLowerCase();
+}
+
+async function resolveFirmContext(client, shopId, preferredFirmId) {
+  const res = await client.query(
+    `SELECT f.id, f.legal_name, f.gst_registration_type, f.gstin, f.state
+     FROM shop_firm_map sfm
+     JOIN firms f ON f.id = sfm.firm_id
+     WHERE sfm.shop_id = $1
+     ORDER BY (f.id = $2) DESC, sfm.is_default DESC, f.created_at ASC
+     LIMIT 1`,
+    [shopId, preferredFirmId || null]
+  );
+  return res.rows[0] || null;
+}
+
+async function generateNextSequenceNo(client, shopId, type, dateInput) {
+  const dateStr =
+    dateInput && /^\d{4}-\d{2}-\d{2}$/.test(String(dateInput).trim())
+      ? String(dateInput).trim()
+      : new Date().toISOString().slice(0, 10);
+  const compact = dateStr.replace(/-/g, '');
+  const upperType = String(type || 'RETAIL').toUpperCase();
+
+  if (upperType === 'QUOTATION') {
+    const prefix = `QUO-${compact}-`;
+    const r = await client.query(
+      `SELECT quotation_no FROM quotations
+       WHERE shop_id = $1 AND quotation_no LIKE $2
+       ORDER BY quotation_no DESC LIMIT 1`,
+      [shopId, `${prefix}%`]
+    );
+    let seq = 1;
+    if (r.rows.length > 0) {
+      const parsed = parseInt(String(r.rows[0].quotation_no).slice(prefix.length), 10);
+      if (Number.isFinite(parsed) && parsed >= 1) seq = parsed + 1;
+    }
+    return `${prefix}${String(seq).padStart(3, '0')}`;
+  }
+
+  const prefix = upperType === 'WHOLESALE' ? `WHO-${compact}-` : `RET-${compact}-`;
+  const r = await client.query(
+    `SELECT invoice_no FROM sales_invoices
+     WHERE shop_id = $1 AND invoice_no LIKE $2
+     ORDER BY invoice_no DESC LIMIT 1`,
+    [shopId, `${prefix}%`]
+  );
+  let seq = 1;
+  if (r.rows.length > 0) {
+    const parsed = parseInt(String(r.rows[0].invoice_no).slice(prefix.length), 10);
+    if (Number.isFinite(parsed) && parsed >= 1) seq = parsed + 1;
+  }
+  return `${prefix}${String(seq).padStart(3, '0')}`;
+}
+
+async function getOrCreateAccount(client, { shopId, firmId, accountType, preferredAccountId = null }) {
+  if (preferredAccountId) {
+    const check = await client.query(
+      `SELECT id, current_balance FROM accounts WHERE id = $1 AND shop_id = $2 AND is_active = TRUE LIMIT 1`,
+      [preferredAccountId, shopId]
+    );
+    if (check.rows.length > 0) return check.rows[0];
+  }
+
+  const existing = await client.query(
+    `SELECT id, current_balance FROM accounts
+     WHERE shop_id = $1 AND firm_id = $2 AND account_type = $3 AND is_active = TRUE
+     ORDER BY created_at ASC LIMIT 1`,
+    [shopId, firmId, accountType]
+  );
+  if (existing.rows.length > 0) return existing.rows[0];
+
+  const defaultName =
+    accountType === 'UPI'
+      ? 'Shop UPI QR'
+      : accountType === 'BANK'
+      ? 'Main Bank Account'
+      : accountType === 'CARD'
+      ? 'POS Card Terminal'
+      : 'Main Cash Counter';
+
+  const id = crypto.randomUUID();
+  const ins = await client.query(
+    `INSERT INTO accounts (id, shop_id, firm_id, name, account_type, opening_balance, current_balance)
+     VALUES ($1, $2, $3, $4, $5, 0, 0)
+     ON CONFLICT (shop_id, firm_id, name) DO UPDATE SET is_active = TRUE
+     RETURNING id, current_balance`,
+    [id, shopId, firmId, defaultName, accountType]
+  );
+  return ins.rows[0];
+}
+
+function calculateSalesTotals({
+  lineItems,
+  billingMode = 'GST',
+  intraState = true,
+  discountType = 'FLAT',
+  discountValue = 0,
+  additionalCharges = 0,
+  roundOff = 0,
+  advanceAdjusted = 0,
+  splitPayments = {},
+}) {
+  if (!Array.isArray(lineItems) || lineItems.length === 0) {
+    const err = new Error('At least one cycle unit with a valid frame number is required');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const cleanMode = ['GST', 'COMPOSITION', 'NON_GST'].includes(String(billingMode).toUpperCase())
+    ? String(billingMode).toUpperCase()
+    : 'GST';
+
+  let subtotal = 0;
+  let itemDiscountsTotal = 0;
+  let rawItemGst = 0;
+
+  const computedItems = lineItems.map((it) => {
+    const sellingPrice = Math.max(0, toNumber(it.selling_price));
+    const itemDiscount = Math.min(sellingPrice, Math.max(0, toNumber(it.item_discount || 0)));
+    const netPrice = toNumber(sellingPrice - itemDiscount);
+    const gstRate = cleanMode === 'GST' ? Math.max(0, toNumber(it.gst_rate ?? 5)) : 0;
+    const gstAmount = cleanMode === 'GST' ? toNumber((netPrice * gstRate) / 100) : 0;
+    const lineTotal = toNumber(netPrice + gstAmount);
+
+    subtotal = toNumber(subtotal + sellingPrice);
+    itemDiscountsTotal = toNumber(itemDiscountsTotal + itemDiscount);
+    rawItemGst = toNumber(rawItemGst + gstAmount);
+
+    return {
+      ...it,
+      qty: 1,
+      selling_price: sellingPrice,
+      item_discount: itemDiscount,
+      net_price: netPrice,
+      gst_rate: gstRate,
+      gst_amount: gstAmount,
+      line_total: lineTotal,
+    };
+  });
+
+  const netAfterItemDiscounts = toNumber(subtotal - itemDiscountsTotal);
+  const cleanDiscType = String(discountType || 'FLAT').toUpperCase() === 'PERCENT' ? 'PERCENT' : 'FLAT';
+  const rawDiscVal = Math.max(0, toNumber(discountValue || 0));
+  const billLevelDiscount =
+    cleanDiscType === 'PERCENT'
+      ? toNumber((netAfterItemDiscounts * Math.min(100, rawDiscVal)) / 100)
+      : Math.min(netAfterItemDiscounts, rawDiscVal);
+
+  const extraCharges = Math.max(0, toNumber(additionalCharges || 0));
+  const taxableAmount = toNumber(Math.max(0, netAfterItemDiscounts - billLevelDiscount) + extraCharges);
+
+  const ratio =
+    netAfterItemDiscounts > 0 ? Math.max(0, netAfterItemDiscounts - billLevelDiscount) / netAfterItemDiscounts : 1;
+  const effectiveGst = cleanMode === 'GST' ? toNumber(rawItemGst * ratio) : 0;
+
+  const cgstAmount = cleanMode === 'GST' && intraState ? toNumber(effectiveGst / 2) : 0;
+  const sgstAmount = cleanMode === 'GST' && intraState ? toNumber(effectiveGst - cgstAmount) : 0;
+  const igstAmount = cleanMode === 'GST' && !intraState ? effectiveGst : 0;
+  const totalTax = toNumber(cgstAmount + sgstAmount + igstAmount);
+
+  const roundOffVal = toNumber(roundOff || 0);
+  const grandTotal = toNumber(Math.max(0, taxableAmount + totalTax + roundOffVal));
+
+  const advAdj = Math.min(grandTotal, Math.max(0, toNumber(advanceAdjusted || 0)));
+  const cashAmt = Math.max(0, toNumber(splitPayments.cash_amount || 0));
+  const upiAmt = Math.max(0, toNumber(splitPayments.upi_amount || 0));
+  const bankAmt = Math.max(0, toNumber(splitPayments.bank_amount || 0));
+  const cardAmt = Math.max(0, toNumber(splitPayments.card_amount || 0));
+
+  const totalCollectedNow = toNumber(cashAmt + upiAmt + bankAmt + cardAmt);
+  const totalSettled = toNumber(Math.min(grandTotal, advAdj + totalCollectedNow));
+  const balanceAmount = toNumber(Math.max(0, grandTotal - totalSettled));
+  const paymentStatus = balanceAmount === 0 && grandTotal > 0 ? 'PAID' : totalSettled > 0 ? 'PARTIAL' : 'UNPAID';
+
+  const totalDiscountCombined = toNumber(itemDiscountsTotal + billLevelDiscount);
+  const effectiveDiscountPercent = subtotal > 0 ? toNumber((totalDiscountCombined / subtotal) * 100) : 0;
+
+  return {
+    billingMode: cleanMode,
+    intraState,
+    computedItems,
+    subtotal,
+    item_discounts_total: itemDiscountsTotal,
+    bill_level_discount: billLevelDiscount,
+    total_discount: totalDiscountCombined,
+    effective_discount_percent: effectiveDiscountPercent,
+    discount_type: cleanDiscType,
+    discount_value: rawDiscVal,
+    additional_charges: extraCharges,
+    taxable_amount: taxableAmount,
+    cgst_amount: cgstAmount,
+    sgst_amount: sgstAmount,
+    igst_amount: igstAmount,
+    total_tax: totalTax,
+    round_off: roundOffVal,
+    grand_total: grandTotal,
+    advance_adjusted: advAdj,
+    cash_amount: cashAmt,
+    upi_amount: upiAmt,
+    bank_amount: bankAmt,
+    card_amount: cardAmt,
+    paid_amount: totalSettled,
+    balance_amount: balanceAmount,
+    payment_status: paymentStatus,
+  };
+}
+
+async function getNextNumber({ shopId, firmId = null, type = 'RETAIL', date = null }) {
+  return withShopRls(shopId, async (client) => {
+    const [nextNo, shopRes, firm, accRes] = await Promise.all([
+      generateNextSequenceNo(client, shopId, type, date),
+      client.query(`SELECT state, state_code, gst_status FROM shops WHERE id = $1 LIMIT 1`, [shopId]),
+      resolveFirmContext(client, shopId, firmId),
+      client.query(
+        `SELECT id, name, account_type, current_balance
+         FROM accounts
+         WHERE shop_id = $1 AND is_active = TRUE
+         ORDER BY (account_type = 'CASH') DESC, name ASC`,
+        [shopId]
+      ),
+    ]);
+
+    const gstReg = firm?.gst_registration_type || 'REGULAR';
+    const defaultBillingMode =
+      gstReg === 'COMPOSITION' ? 'COMPOSITION' : gstReg === 'NON_GST' ? 'NON_GST' : 'GST';
+
+    return {
+      next_number: nextNo,
+      type: String(type || 'RETAIL').toUpperCase(),
+      shop_state: shopRes.rows[0]?.state || 'Maharashtra',
+      default_billing_mode: defaultBillingMode,
+      firm,
+      accounts: accRes.rows,
+    };
+  });
+}
+
+async function searchAvailableUnits({ shopId, userId, q = '' }) {
+  return withShopRls(shopId, async (client) => {
+    const access = await getUserAccessContext(client, userId);
+    const canSeeCost = access.canViewPurchasePrice || access.isOwner;
+    const cleanQ = String(q || '').trim();
+    const params = [shopId];
+    let filterClause = '';
+
+    if (cleanQ) {
+      params.push(`%${cleanQ}%`);
+      filterClause = `AND (
+        cu.frame_number ILIKE $2
+        OR COALESCE(cu.battery_no, '') ILIKE $2
+        OR COALESCE(cu.motor_no, '') ILIKE $2
+        OR cm.name ILIKE $2
+        OR b.name ILIKE $2
+        OR COALESCE(cv.sku_code, cv.sku, '') ILIKE $2
+      )`;
+    }
+
+    const res = await client.query(
+      `SELECT cu.id, cu.variant_id, cu.frame_number, cu.battery_no, cu.charger_no, cu.motor_no,
+              cu.selling_price, cu.mrp, cu.landing_cost, cu.status,
+              COALESCE(cv.sku_code, cv.sku) AS sku,
+              COALESCE(cv.size, cv.wheel_size) AS size,
+              cv.color,
+              COALESCE(cv.default_selling_price, cv.mrp) AS default_selling_price,
+              cv.default_gst_rate,
+              cm.id AS model_id, cm.name AS model_name,
+              COALESCE(cm.is_electric, cm.is_e_cycle) AS is_electric,
+              cm.hsn_code,
+              COALESCE(cm.gst_rate, cv.default_gst_rate, 12.00) AS gst_rate,
+              COALESCE(cm.warranty_months, 12) AS warranty_months,
+              b.name AS brand_name,
+              c.name AS category_name
+       FROM cycle_units cu
+       JOIN cycle_variants cv ON cv.id = cu.variant_id
+       JOIN cycle_models cm ON cm.id = cv.model_id
+       JOIN brands b ON b.id = cm.brand_id
+       JOIN categories c ON c.id = cm.category_id
+       WHERE cu.shop_id = $1 AND cu.status = 'AVAILABLE' ${filterClause}
+       ORDER BY cu.created_at DESC
+       LIMIT 40`,
+      params
+    );
+
+    return {
+      units: res.rows.map((u) => ({
+        ...u,
+        selling_price: toNumber(u.selling_price || u.default_selling_price || u.mrp),
+        mrp: toNumber(u.mrp),
+        landing_cost: canSeeCost ? toNumber(u.landing_cost) : null,
+      })),
+    };
+  });
+}
+
+async function searchCustomersQuick({ shopId, q = '' }) {
+  return withShopRls(shopId, async (client) => {
+    const hasCustCode = await columnExists(client, 'customers', 'customer_code');
+    const codeExpr = hasCustCode ? 'customer_code' : 'NULL::varchar AS customer_code';
+    const fullNameExpr = hasCustCode ? 'COALESCE(full_name, name)' : 'name';
+    const mobileExpr = hasCustCode ? 'COALESCE(mobile, phone)' : 'phone';
+    const balExpr = hasCustCode ? 'COALESCE(current_balance, 0)' : '0';
+    const advExpr = hasCustCode ? 'COALESCE(advance_balance, 0)' : '0';
+
+    const cleanQ = String(q || '').trim();
+    const params = [shopId];
+    let filterClause = '';
+    if (cleanQ) {
+      params.push(`%${cleanQ}%`);
+      filterClause = `AND (
+        name ILIKE $2
+        OR phone ILIKE $2
+        ${hasCustCode ? 'OR COALESCE(full_name, \'\') ILIKE $2 OR COALESCE(mobile, \'\') ILIKE $2 OR COALESCE(customer_code, \'\') ILIKE $2' : ''}
+      )`;
+    }
+
+    const res = await client.query(
+      `SELECT id, ${codeExpr}, ${fullNameExpr} AS full_name, ${mobileExpr} AS mobile,
+              city, state, gstin, ${balExpr} AS current_balance, ${advExpr} AS advance_balance
+       FROM customers
+       WHERE shop_id = $1 ${hasCustCode ? 'AND COALESCE(is_active, TRUE) = TRUE' : ''} ${filterClause}
+       ORDER BY created_at DESC
+       LIMIT 25`,
+      params
+    );
+    return { customers: res.rows };
+  });
+}
+
+async function resolveOrCreateCustomer(client, { shopId, firmId, customerId, newCustomer, isWalkin }) {
+  const hasCustCode = await columnExists(client, 'customers', 'customer_code');
+
+  if (customerId) {
+    const res = await client.query(
+      `SELECT * FROM customers WHERE id = $1 AND shop_id = $2 LIMIT 1`,
+      [customerId, shopId]
+    );
+    if (res.rows.length === 0) {
+      const err = new Error('Selected customer not found');
+      err.statusCode = 404;
+      throw err;
+    }
+    return res.rows[0];
+  }
+
+  if (newCustomer && (newCustomer.name || newCustomer.full_name) && (newCustomer.mobile || newCustomer.phone)) {
+    const cleanName = String(newCustomer.full_name || newCustomer.name).trim();
+    const cleanPhone = String(newCustomer.mobile || newCustomer.phone).trim();
+    const cleanCity = String(newCustomer.village_city || newCustomer.city || '').trim() || null;
+    const cleanState = String(newCustomer.state || 'Maharashtra').trim();
+
+    const existing = await client.query(
+      `SELECT * FROM customers WHERE shop_id = $1 AND phone = $2 LIMIT 1`,
+      [shopId, cleanPhone]
+    );
+    if (existing.rows.length > 0) return existing.rows[0];
+
+    const cntRes = await client.query(`SELECT COUNT(*)::int AS cnt FROM customers WHERE shop_id = $1`, [shopId]);
+    const nextCode = `CUS-${String((cntRes.rows[0]?.cnt || 0) + 1).padStart(6, '0')}`;
+    const newId = crypto.randomUUID();
+
+    const insQuery = hasCustCode
+      ? `INSERT INTO customers (
+           id, shop_id, firm_id, customer_code, name, full_name, phone, mobile, whatsapp_no,
+           city, village_city, state, gstin, address, is_walkin, is_active
+         )
+         VALUES ($1, $2, $3, $4, $5, $5, $6, $6, $6, $7, $7, $8, $9, $10, FALSE, TRUE)
+         RETURNING *`
+      : `INSERT INTO customers (id, shop_id, name, phone, city, state, gstin, address)
+         VALUES ($1, $2, $5, $6, $7, $8, $9, $10)
+         RETURNING *`;
+
+    const insParams = hasCustCode
+      ? [
+          newId,
+          shopId,
+          firmId,
+          nextCode,
+          cleanName,
+          cleanPhone,
+          cleanCity,
+          cleanState,
+          newCustomer.gstin ? String(newCustomer.gstin).trim().toUpperCase() : null,
+          newCustomer.address ? String(newCustomer.address).trim() : null,
+        ]
+      : [
+          newId,
+          shopId,
+          cleanName,
+          cleanPhone,
+          cleanCity,
+          cleanState,
+          newCustomer.gstin ? String(newCustomer.gstin).trim().toUpperCase() : null,
+          newCustomer.address ? String(newCustomer.address).trim() : null,
+        ];
+
+    const created = await client.query(insQuery, insParams);
+    return created.rows[0];
+  }
+
+  if (isWalkin || (!customerId && !newCustomer)) {
+    const existingWalkin = await client.query(
+      `SELECT * FROM customers WHERE shop_id = $1 AND phone = '0000000000' LIMIT 1`,
+      [shopId]
+    );
+    if (existingWalkin.rows.length > 0) return existingWalkin.rows[0];
+
+    const walkinId = crypto.randomUUID();
+    const walkinRes = await client.query(
+      hasCustCode
+        ? `INSERT INTO customers (id, shop_id, firm_id, customer_code, name, full_name, phone, mobile, state, is_walkin, is_active)
+           VALUES ($1, $2, $3, 'CUS-000000', 'Walk-in Customer', 'Walk-in Customer', '0000000000', '0000000000', 'Maharashtra', TRUE, TRUE)
+           RETURNING *`
+        : `INSERT INTO customers (id, shop_id, name, phone, state)
+           VALUES ($1, $2, 'Walk-in Customer', '0000000000', 'Maharashtra')
+           RETURNING *`,
+      hasCustCode ? [walkinId, shopId, firmId] : [walkinId, shopId]
+    );
+    return walkinRes.rows[0];
+  }
+}
+
+async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, deviceId }) {
+  const invoiceType = String(payload.invoice_type || 'RETAIL').toUpperCase() === 'WHOLESALE' ? 'WHOLESALE' : 'RETAIL';
+  const rawItems = Array.isArray(payload.items) ? payload.items : [];
+
+  if (rawItems.length === 0) {
+    const err = new Error('At least one bicycle/e-cycle item with a frame number is required');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  // Mandatory frame/cycle_unit_id validation + duplicate unit check inside cart
+  const seenUnits = new Set();
+  for (let i = 0; i < rawItems.length; i += 1) {
+    const item = rawItems[i];
+    if (!item?.cycle_unit_id && !item?.frame_number) {
+      const err = new Error(`Item ${i + 1}: Frame Number / cycle_unit_id is mandatory for complete cycle billing`);
+      err.statusCode = 400;
+      throw err;
+    }
+    const key = item.cycle_unit_id || String(item.frame_number).trim().toUpperCase();
+    if (seenUnits.has(key)) {
+      const err = new Error(`Duplicate cycle frame selected in cart: ${key}`);
+      err.statusCode = 400;
+      throw err;
+    }
+    seenUnits.add(key);
+  }
+
+  return withShopRls(shopId, async (client) => {
+    const access = await getUserAccessContext(client, userId);
+    const firm = await resolveFirmContext(client, shopId, payload.firm_id || firmId);
+    if (!firm) {
+      const err = new Error('Active legal firm context is required');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const shopRes = await client.query(
+      `SELECT id, state, approval_rules_json FROM shops WHERE id = $1 LIMIT 1`,
+      [shopId]
+    );
+    const shopRow = shopRes.rows[0] || { state: 'Maharashtra', approval_rules_json: {} };
+
+    const customer = await resolveOrCreateCustomer(client, {
+      shopId,
+      firmId: firm.id,
+      customerId: payload.customer_id || null,
+      newCustomer: payload.new_customer || null,
+      isWalkin: payload.is_walkin !== false,
+    });
+
+    // Concurrency Lock (FOR UPDATE) on EVERY sold cycle_unit
+    const lockedUnits = [];
+    for (const item of rawItems) {
+      const unitRes = item.cycle_unit_id
+        ? await client.query(
+            `SELECT cu.id, cu.variant_id, cu.frame_number, cu.battery_no, cu.charger_no, cu.motor_no,
+                    cu.status, cu.landing_cost, cu.selling_price, cu.mrp,
+                    cm.hsn_code, COALESCE(cm.gst_rate, cv.default_gst_rate, 12.00) AS default_gst_rate,
+                    COALESCE(cm.warranty_months, 12) AS warranty_months,
+                    COALESCE(cm.is_electric, cm.is_e_cycle) AS is_electric
+             FROM cycle_units cu
+             JOIN cycle_variants cv ON cv.id = cu.variant_id
+             JOIN cycle_models cm ON cm.id = cv.model_id
+             WHERE cu.id = $1 AND cu.shop_id = $2
+             FOR UPDATE OF cu`,
+            [item.cycle_unit_id, shopId]
+          )
+        : await client.query(
+            `SELECT cu.id, cu.variant_id, cu.frame_number, cu.battery_no, cu.charger_no, cu.motor_no,
+                    cu.status, cu.landing_cost, cu.selling_price, cu.mrp,
+                    cm.hsn_code, COALESCE(cm.gst_rate, cv.default_gst_rate, 12.00) AS default_gst_rate,
+                    COALESCE(cm.warranty_months, 12) AS warranty_months,
+                    COALESCE(cm.is_electric, cm.is_e_cycle) AS is_electric
+             FROM cycle_units cu
+             JOIN cycle_variants cv ON cv.id = cu.variant_id
+             JOIN cycle_models cm ON cm.id = cv.model_id
+             WHERE cu.frame_number = $1 AND cu.shop_id = $2
+             FOR UPDATE OF cu`,
+            [String(item.frame_number).trim().toUpperCase(), shopId]
+          );
+
+      if (unitRes.rows.length === 0) {
+        const err = new Error(`Cycle unit / frame number not found: ${item.frame_number || item.cycle_unit_id}`);
+        err.statusCode = 404;
+        throw err;
+      }
+
+      const unit = unitRes.rows[0];
+      if (unit.status !== 'AVAILABLE') {
+        const err = new Error(`Frame number ${unit.frame_number} is already sold or unavailable (${unit.status})`);
+        err.statusCode = 409;
+        throw err;
+      }
+
+      lockedUnits.push({
+        unit,
+        selling_price: item.selling_price !== undefined ? item.selling_price : unit.selling_price || unit.mrp,
+        item_discount: item.item_discount || 0,
+        gst_rate: item.gst_rate !== undefined ? item.gst_rate : unit.default_gst_rate,
+        hsn_code: item.hsn_code || unit.hsn_code || '87120010',
+      });
+    }
+
+    const defaultBillingMode =
+      firm.gst_registration_type === 'COMPOSITION'
+        ? 'COMPOSITION'
+        : firm.gst_registration_type === 'NON_GST'
+        ? 'NON_GST'
+        : 'GST';
+    const billingMode = payload.billing_mode || defaultBillingMode;
+    const placeOfSupply = String(payload.place_of_supply || customer.state || shopRow.state || 'Maharashtra').trim();
+    const intraState = normalizeState(shopRow.state) === normalizeState(placeOfSupply);
+
+    const calc = calculateSalesTotals({
+      lineItems: lockedUnits,
+      billingMode,
+      intraState,
+      discountType: payload.discount_type || 'FLAT',
+      discountValue: payload.discount_value || 0,
+      additionalCharges: payload.additional_charges || 0,
+      roundOff: payload.round_off || 0,
+      advanceAdjusted: payload.advance_adjusted || 0,
+      splitPayments: payload.split_payments || {},
+    });
+
+    // Staff discount threshold / owner approval check
+    const maxStaffDiscPct = Number(shopRow.approval_rules_json?.max_staff_discount_percent ?? 10);
+    const hasUnlimitedDiscount =
+      access.isOwner || access.permissions?.all === true || access.permissions?.sales?.unlimited_discount === true;
+    if (!hasUnlimitedDiscount && calc.effective_discount_percent > maxStaffDiscPct && !payload.owner_override_approved) {
+      const err = new Error(
+        `Total discount (${calc.effective_discount_percent.toFixed(1)}%) exceeds staff limit (${maxStaffDiscPct}%). Owner approval required.`
+      );
+      err.statusCode = 403;
+      throw err;
+    }
+
+    // Verify customer advance balance if advance_adjusted > 0
+    const availCustomerAdv = toNumber(customer.advance_balance || 0);
+    if (calc.advance_adjusted > availCustomerAdv && calc.advance_adjusted > 0) {
+      const err = new Error(`Advance adjusted (₹${calc.advance_adjusted}) exceeds customer available advance (₹${availCustomerAdv})`);
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const invoiceDate = payload.invoice_date || new Date().toISOString();
+    const dateOnly = String(invoiceDate).slice(0, 10);
+    const invoiceNo = payload.invoice_no
+      ? String(payload.invoice_no).trim()
+      : await generateNextSequenceNo(client, shopId, invoiceType, dateOnly);
+
+    const invoiceId = crypto.randomUUID();
+    const gstModeCol =
+      calc.billingMode === 'COMPOSITION' ? 'COMPOSITION' : calc.billingMode === 'NON_GST' ? 'NON_GST' : 'REGULAR';
+
+    const invRes = await client.query(
+      `INSERT INTO sales_invoices (
+         id, shop_id, firm_id, customer_id,
+         invoice_number, invoice_no, invoice_type, billing_mode, invoice_date,
+         gst_mode, subtotal, discount_type, discount_value, discount_amount,
+         additional_charges, taxable_amount, cgst_amount, sgst_amount, igst_amount,
+         round_off, grand_total, total_amount, advance_adjusted, paid_amount, balance_amount,
+         payment_status, delivery_details_json, terms_snapshot, status, notes, created_by, is_active, sync_status
+       )
+       VALUES (
+         $1, $2, $3, $4,
+         $5, $5, $6, $7, $8::timestamptz,
+         $9, $10, $11, $12, $13,
+         $14, $15, $16, $17, $18,
+         $19, $20, $20, $21, $22, $23,
+         $24, $25::jsonb, $26, 'CONFIRMED', $27, $28, TRUE, 'PENDING'
+       )
+       RETURNING *`,
+      [
+        invoiceId,
+        shopId,
+        firm.id,
+        customer.id,
+        invoiceNo,
+        invoiceType,
+        calc.billingMode,
+        invoiceDate,
+        gstModeCol,
+        calc.subtotal,
+        calc.discount_type,
+        calc.discount_value,
+        calc.total_discount,
+        calc.additional_charges,
+        calc.taxable_amount,
+        calc.cgst_amount,
+        calc.sgst_amount,
+        calc.igst_amount,
+        calc.round_off,
+        calc.grand_total,
+        calc.advance_adjusted,
+        calc.paid_amount,
+        calc.balance_amount,
+        calc.payment_status,
+        JSON.stringify(payload.delivery_details_json || {}),
+        payload.terms_snapshot || null,
+        payload.notes || null,
+        userId,
+      ]
+    );
+    const createdInvoice = invRes.rows[0];
+
+    const insertedItems = [];
+    const insertedWarranties = [];
+    let totalLandingCost = 0;
+
+    for (const line of calc.computedItems) {
+      const u = line.unit;
+      totalLandingCost = toNumber(totalLandingCost + toNumber(u.landing_cost));
+
+      const serialsJson = u.is_electric || u.battery_no || u.charger_no || u.motor_no
+        ? { battery_no: u.battery_no || null, charger_no: u.charger_no || null, motor_no: u.motor_no || null }
+        : null;
+
+      const itemId = crypto.randomUUID();
+      const siRes = await client.query(
+        `INSERT INTO sales_items (
+           id, shop_id, sales_invoice_id, invoice_id, cycle_unit_id, variant_id,
+           frame_number_snapshot, e_cycle_serials_json, hsn_code, unit_uqc,
+           quantity, qty, unit_price, selling_price, discount_amount, item_discount,
+           gst_rate, gst_amount, total_amount, line_total, is_active, sync_status
+         )
+         VALUES (
+           $1, $2, $3, $3, $4, $5,
+           $6, $7::jsonb, $8, 'PCS',
+           1, 1, $9, $9, $10, $10,
+           $11, $12, $13, $13, TRUE, 'PENDING'
+         )
+         RETURNING *`,
+        [
+          itemId,
+          shopId,
+          invoiceId,
+          u.id,
+          u.variant_id,
+          u.frame_number,
+          serialsJson ? JSON.stringify(serialsJson) : null,
+          line.hsn_code,
+          line.selling_price,
+          line.item_discount,
+          line.gst_rate,
+          line.gst_amount,
+          line.line_total,
+        ]
+      );
+      insertedItems.push(siRes.rows[0]);
+
+      // Mark cycle unit as SOLD
+      await client.query(
+        `UPDATE cycle_units SET status = 'SOLD', sold_at = NOW(), updated_at = NOW(), sync_status = 'PENDING'
+         WHERE id = $1 AND shop_id = $2`,
+        [u.id, shopId]
+      );
+
+      // Auto-generate warranty records
+      const wMonths = Math.max(1, parseInt(u.warranty_months, 10) || 12);
+      const startDt = dateOnly;
+      const endObj = new Date(startDt);
+      endObj.setMonth(endObj.getMonth() + wMonths);
+      const endDt = endObj.toISOString().slice(0, 10);
+
+      const warrantyTypes = u.is_electric
+        ? ['FULL_CYCLE', 'E_CYCLE_BATTERY', 'E_CYCLE_MOTOR']
+        : ['FULL_CYCLE'];
+
+      for (const wType of warrantyTypes) {
+        const wId = crypto.randomUUID();
+        const wRes = await client.query(
+          `INSERT INTO warranty_records (
+             id, shop_id, customer_id, cycle_unit_id, sales_invoice_id, invoice_id,
+             warranty_type, warranty_months, start_date, expiry_date, end_date, status, sync_status
+           )
+           VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $9, 'ACTIVE', 'PENDING')
+           RETURNING *`,
+          [wId, shopId, customer.id, u.id, invoiceId, wType, wMonths, startDt, endDt]
+        );
+        insertedWarranties.push(wRes.rows[0]);
+      }
+    }
+
+    // Record Split Payments into payments, accounts & ledger_entries
+    const split = payload.split_payments || {};
+    const paymentLegs = [
+      { mode: 'CASH', accType: 'CASH', amount: calc.cash_amount, accId: split.cash_account_id, ref: null },
+      { mode: 'UPI', accType: 'UPI', amount: calc.upi_amount, accId: split.upi_account_id, ref: split.upi_reference || null },
+      { mode: 'BANK_TRANSFER', accType: 'BANK', amount: calc.bank_amount, accId: split.bank_account_id, ref: split.bank_reference || null },
+      { mode: 'CARD', accType: 'CARD', amount: calc.card_amount, accId: split.card_account_id, ref: split.card_reference || null },
+    ];
+
+    const recordedPayments = [];
+    for (const leg of paymentLegs) {
+      if (leg.amount <= 0) continue;
+      const acc = await getOrCreateAccount(client, {
+        shopId,
+        firmId: firm.id,
+        accountType: leg.accType,
+        preferredAccountId: leg.accId,
+      });
+
+      const payId = crypto.randomUUID();
+      const payRes = await client.query(
+        `INSERT INTO payments (
+           id, shop_id, firm_id, account_id, party_type, customer_id, sales_invoice_id,
+           payment_date, payment_mode, amount, reference_number, notes, created_by
+         )
+         VALUES ($1, $2, $3, $4, 'CUSTOMER', $5, $6, $7, $8, $9, $10, $11, $12)
+         RETURNING *`,
+        [
+          payId,
+          shopId,
+          firm.id,
+          acc.id,
+          customer.id,
+          invoiceId,
+          dateOnly,
+          leg.mode,
+          leg.amount,
+          leg.ref || invoiceNo,
+          `POS receipt (${leg.mode}) for ${invoiceNo}`,
+          userId,
+        ]
+      );
+      recordedPayments.push(payRes.rows[0]);
+
+      await client.query(
+        `UPDATE accounts SET current_balance = current_balance + $1, updated_at = NOW() WHERE id = $2`,
+        [leg.amount, acc.id]
+      );
+
+      await client.query(
+        `INSERT INTO ledger_entries (
+           id, shop_id, firm_id, account_id, entry_date, reference_type, reference_id,
+           debit_amount, credit_amount, description
+         )
+         VALUES ($1, $2, $3, $4, $5, 'SALES_RECEIPT', $6, $7, 0, $8)`,
+        [crypto.randomUUID(), shopId, firm.id, acc.id, dateOnly, invoiceId, leg.amount, `Receipt ${invoiceNo} (${leg.mode})`]
+      );
+    }
+
+    // Update customer Udhar (current_balance) & Advance (advance_balance) if columns exist
+    const hasCustBal = await columnExists(client, 'customers', 'current_balance');
+    if (hasCustBal && (calc.balance_amount > 0 || calc.advance_adjusted > 0)) {
+      await client.query(
+        `UPDATE customers
+         SET current_balance = current_balance + $1,
+             advance_balance = GREATEST(advance_balance - $2, 0),
+             updated_at = NOW()
+         WHERE id = $3 AND shop_id = $4`,
+        [calc.balance_amount, calc.advance_adjusted, customer.id, shopId]
+      );
+    }
+
+    // Update daily_shop_summaries
+    const hasExtSummary = await columnExists(client, 'daily_shop_summaries', 'estimated_profit');
+    const estimatedProfit = toNumber(calc.taxable_amount - totalLandingCost);
+    const upiBankTotal = toNumber(calc.upi_amount + calc.bank_amount + calc.card_amount);
+
+    if (hasExtSummary) {
+      await client.query(
+        `INSERT INTO daily_shop_summaries (
+           id, shop_id, firm_id, summary_date, units_sold, total_sales, total_gst,
+           cash_collected, upi_bank_collected, estimated_profit, cash_in_hand, sync_status
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $8, 'PENDING')
+         ON CONFLICT (shop_id, firm_id, summary_date)
+         DO UPDATE SET
+           units_sold = daily_shop_summaries.units_sold + EXCLUDED.units_sold,
+           total_sales = daily_shop_summaries.total_sales + EXCLUDED.total_sales,
+           total_gst = daily_shop_summaries.total_gst + EXCLUDED.total_gst,
+           cash_collected = daily_shop_summaries.cash_collected + EXCLUDED.cash_collected,
+           upi_bank_collected = daily_shop_summaries.upi_bank_collected + EXCLUDED.upi_bank_collected,
+           estimated_profit = daily_shop_summaries.estimated_profit + EXCLUDED.estimated_profit,
+           cash_in_hand = daily_shop_summaries.cash_in_hand + EXCLUDED.cash_in_hand,
+           updated_at = NOW(),
+           sync_status = 'PENDING'`,
+        [
+          crypto.randomUUID(),
+          shopId,
+          firm.id,
+          dateOnly,
+          calc.computedItems.length,
+          calc.grand_total,
+          calc.total_tax,
+          calc.cash_amount,
+          upiBankTotal,
+          estimatedProfit,
+        ]
+      );
+    }
+
+    const fullInvoice = {
+      ...createdInvoice,
+      customer,
+      items: insertedItems,
+      warranties: insertedWarranties,
+      payments: recordedPayments,
+    };
+
+    await enqueueSync(client, {
+      shopId,
+      entityType: 'sales_invoices',
+      entityId: invoiceId,
+      operation: 'INSERT',
+      payload: fullInvoice,
+    });
+
+    await recordAuditLog(client, {
+      shopId,
+      userId,
+      moduleName: 'SALES',
+      actionType: 'CREATE_INVOICE',
+      recordId: invoiceId,
+      newValue: {
+        invoice_no: invoiceNo,
+        invoice_type: invoiceType,
+        grand_total: calc.grand_total,
+        frames: insertedItems.map((i) => i.frame_number_snapshot),
+      },
+      ipAddress,
+      deviceId,
+    });
+
+    return fullInvoice;
+  });
+}
+
+async function listSalesInvoices({
+  shopId,
+  q = '',
+  invoiceType = '',
+  billingMode = '',
+  paymentStatus = '',
+  customerId = '',
+  from = '',
+  to = '',
+  cursor = null,
+  limit = 25,
+}) {
+  const safeLimit = Math.min(100, Math.max(1, Number(limit) || 25));
+
+  return withShopRls(shopId, async (client) => {
+    const hasCustCode = await columnExists(client, 'customers', 'customer_code');
+    const custNameExpr = hasCustCode ? 'COALESCE(c.full_name, c.name)' : 'c.name';
+    const custMobExpr = hasCustCode ? 'COALESCE(c.mobile, c.phone)' : 'c.phone';
+
+    const conditions = ['si.shop_id = $1', 'COALESCE(si.is_active, TRUE) = TRUE'];
+    const params = [shopId];
+
+    if (invoiceType && invoiceType !== 'ALL') {
+      params.push(invoiceType.toUpperCase());
+      conditions.push(`si.invoice_type = $${params.length}`);
+    }
+    if (billingMode && billingMode !== 'ALL') {
+      params.push(billingMode.toUpperCase());
+      conditions.push(`si.billing_mode = $${params.length}`);
+    }
+    if (paymentStatus && paymentStatus !== 'ALL') {
+      params.push(paymentStatus.toUpperCase());
+      conditions.push(`si.payment_status = $${params.length}`);
+    }
+    if (customerId) {
+      params.push(customerId);
+      conditions.push(`si.customer_id = $${params.length}`);
+    }
+    if (from && /^\d{4}-\d{2}-\d{2}$/.test(from)) {
+      params.push(from);
+      conditions.push(`si.invoice_date::date >= $${params.length}::date`);
+    }
+    if (to && /^\d{4}-\d{2}-\d{2}$/.test(to)) {
+      params.push(to);
+      conditions.push(`si.invoice_date::date <= $${params.length}::date`);
+    }
+
+    const cleanQ = String(q || '').trim();
+    if (cleanQ) {
+      params.push(`%${cleanQ}%`);
+      const pIdx = params.length;
+      conditions.push(`(
+        COALESCE(si.invoice_no, si.invoice_number) ILIKE $${pIdx}
+        OR ${custNameExpr} ILIKE $${pIdx}
+        OR ${custMobExpr} ILIKE $${pIdx}
+        OR EXISTS (
+          SELECT 1 FROM sales_items item
+          WHERE item.shop_id = $1
+            AND COALESCE(item.invoice_id, item.sales_invoice_id) = si.id
+            AND item.frame_number_snapshot ILIKE $${pIdx}
+        )
+      )`);
+    }
+
+    if (cursor) {
+      try {
+        const decoded = Buffer.from(String(cursor), 'base64').toString('utf8');
+        const [cursorTs, cursorId] = decoded.split('|');
+        if (cursorTs && cursorId) {
+          params.push(cursorTs, cursorId);
+          conditions.push(`(si.invoice_date, si.id) < ($${params.length - 1}::timestamptz, $${params.length}::uuid)`);
+        }
+      } catch (_err) {
+        // Ignore malformed cursor
+      }
+    }
+
+    params.push(safeLimit + 1);
+    const listRes = await client.query(
+      `SELECT si.*,
+              ${custNameExpr} AS customer_name,
+              ${custMobExpr} AS customer_mobile,
+              COALESCE(item_agg.units_count, 0)::int AS units_count,
+              COALESCE(item_agg.frames, '[]'::json) AS frames
+       FROM sales_invoices si
+       JOIN customers c ON c.id = si.customer_id
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*) AS units_count,
+                json_agg(frame_number_snapshot) AS frames
+         FROM sales_items item
+         WHERE item.shop_id = $1
+           AND COALESCE(item.invoice_id, item.sales_invoice_id) = si.id
+       ) item_agg ON TRUE
+       WHERE ${conditions.join(' AND ')}
+       ORDER BY si.invoice_date DESC, si.id DESC
+       LIMIT $${params.length}`,
+      params
+    );
+
+    const hasMore = listRes.rows.length > safeLimit;
+    const invoices = hasMore ? listRes.rows.slice(0, safeLimit) : listRes.rows;
+
+    // KPI summary across active non-cancelled invoices
+    const kpiRes = await client.query(
+      `SELECT COUNT(*)::int AS invoices_count,
+              COALESCE(SUM(COALESCE(si.grand_total, si.total_amount)), 0) AS total_sales,
+              COALESCE(SUM(si.balance_amount), 0) AS new_credit_udhar
+       FROM sales_invoices si
+       WHERE si.shop_id = $1 AND COALESCE(si.is_active, TRUE) = TRUE AND si.status <> 'CANCELLED'`,
+      [shopId]
+    );
+
+    const payAggRes = await client.query(
+      `SELECT
+         COALESCE(SUM(CASE WHEN payment_mode = 'CASH' THEN amount ELSE 0 END), 0) AS cash_collected,
+         COALESCE(SUM(CASE WHEN payment_mode IN ('UPI', 'BANK_TRANSFER', 'CARD', 'CHEQUE') THEN amount ELSE 0 END), 0) AS upi_bank_collected
+       FROM payments
+       WHERE shop_id = $1 AND party_type = 'CUSTOMER' AND sales_invoice_id IS NOT NULL`,
+      [shopId]
+    );
+
+    const retAggRes = await client.query(
+      `SELECT COUNT(*)::int AS returns_count FROM sales_returns WHERE shop_id = $1`,
+      [shopId]
+    );
+
+    let nextCursor = null;
+    if (hasMore && invoices.length > 0) {
+      const last = invoices[invoices.length - 1];
+      nextCursor = Buffer.from(`${new Date(last.invoice_date).toISOString()}|${last.id}`).toString('base64');
+    }
+
+    return {
+      invoices,
+      kpis: {
+        invoices_count: kpiRes.rows[0]?.invoices_count || 0,
+        total_sales: toNumber(kpiRes.rows[0]?.total_sales),
+        cash_collected: toNumber(payAggRes.rows[0]?.cash_collected),
+        upi_bank_collected: toNumber(payAggRes.rows[0]?.upi_bank_collected),
+        new_credit_udhar: toNumber(kpiRes.rows[0]?.new_credit_udhar),
+        returns_count: retAggRes.rows[0]?.returns_count || 0,
+      },
+      next_cursor: nextCursor,
+      has_more: hasMore,
+    };
+  });
+}
+
+async function getSalesInvoiceById({ shopId, invoiceId }) {
+  return withShopRls(shopId, async (client) => {
+    const hasCustCode = await columnExists(client, 'customers', 'customer_code');
+    const custNameExpr = hasCustCode ? 'COALESCE(c.full_name, c.name)' : 'c.name';
+    const custMobExpr = hasCustCode ? 'COALESCE(c.mobile, c.phone)' : 'c.phone';
+
+    // Single query using JOIN + correlated json_agg (zero N+1 queries)
+    const res = await client.query(
+      `SELECT si.*,
+              ${custNameExpr} AS customer_name,
+              ${custMobExpr} AS customer_mobile,
+              c.address AS customer_address,
+              c.city AS customer_city,
+              c.state AS customer_state,
+              c.gstin AS customer_gstin,
+              sh.name AS shop_name,
+              sh.address AS shop_address,
+              sh.city AS shop_city,
+              sh.state AS shop_state,
+              sh.phone AS shop_phone,
+              f.legal_name AS firm_legal_name,
+              f.gstin AS firm_gstin,
+              f.bank_name AS firm_bank_name,
+              f.account_no AS firm_account_no,
+              f.ifsc_code AS firm_ifsc_code,
+              f.upi_id AS firm_upi_id,
+              (
+                SELECT COALESCE(json_agg(item_row ORDER BY item_row.created_at ASC), '[]'::json)
+                FROM (
+                  SELECT s_it.*,
+                         COALESCE(cv.sku_code, cv.sku) AS sku,
+                         COALESCE(cv.size, cv.wheel_size) AS size,
+                         cv.color,
+                         cm.name AS model_name,
+                         COALESCE(cm.is_electric, cm.is_e_cycle) AS is_electric,
+                         b.name AS brand_name
+                  FROM sales_items s_it
+                  JOIN cycle_variants cv ON cv.id = s_it.variant_id
+                  JOIN cycle_models cm ON cm.id = cv.model_id
+                  JOIN brands b ON b.id = cm.brand_id
+                  WHERE s_it.shop_id = $2
+                    AND COALESCE(s_it.invoice_id, s_it.sales_invoice_id) = si.id
+                ) item_row
+              ) AS items,
+              (
+                SELECT COALESCE(json_agg(w_row ORDER BY w_row.created_at ASC), '[]'::json)
+                FROM (
+                  SELECT wr.*, cu.frame_number
+                  FROM warranty_records wr
+                  JOIN cycle_units cu ON cu.id = wr.cycle_unit_id
+                  WHERE wr.shop_id = $2
+                    AND COALESCE(wr.invoice_id, wr.sales_invoice_id) = si.id
+                ) w_row
+              ) AS warranties,
+              (
+                SELECT COALESCE(json_agg(p_row ORDER BY p_row.created_at ASC), '[]'::json)
+                FROM (
+                  SELECT p.*, a.name AS account_name
+                  FROM payments p
+                  LEFT JOIN accounts a ON a.id = p.account_id
+                  WHERE p.shop_id = $2 AND p.sales_invoice_id = si.id
+                ) p_row
+              ) AS payments,
+              (
+                SELECT COALESCE(json_agg(r_row ORDER BY r_row.return_date DESC), '[]'::json)
+                FROM (
+                  SELECT sr.*, cu.frame_number
+                  FROM sales_returns sr
+                  JOIN cycle_units cu ON cu.id = sr.cycle_unit_id
+                  WHERE sr.shop_id = $2 AND sr.original_invoice_id = si.id
+                ) r_row
+              ) AS returns,
+              (
+                SELECT row_to_json(tpl_row)
+                FROM (
+                  SELECT * FROM invoice_templates
+                  WHERE shop_id = $2
+                  ORDER BY is_default DESC, created_at ASC
+                  LIMIT 1
+                ) tpl_row
+              ) AS default_template
+       FROM sales_invoices si
+       JOIN customers c ON c.id = si.customer_id
+       JOIN shops sh ON sh.id = si.shop_id
+       JOIN firms f ON f.id = si.firm_id
+       WHERE si.id = $1 AND si.shop_id = $2
+       LIMIT 1`,
+      [invoiceId, shopId]
+    );
+
+    if (res.rows.length === 0) return null;
+    return { invoice: res.rows[0] };
+  });
+}
+
+async function cancelSalesInvoice({ shopId, userId, invoiceId, reason = '', ipAddress, deviceId }) {
+  return withShopRls(shopId, async (client) => {
+    const access = await getUserAccessContext(client, userId);
+    const canCancel =
+      access.isOwner ||
+      access.permissions?.all === true ||
+      access.permissions?.pos?.delete === true ||
+      access.permissions?.system?.settings === true;
+    if (!canCancel) {
+      const err = new Error('Forbidden: owner or delete permission required to cancel sales invoice');
+      err.statusCode = 403;
+      throw err;
+    }
+
+    const invRes = await client.query(
+      `SELECT * FROM sales_invoices WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
+      [invoiceId, shopId]
+    );
+    if (invRes.rows.length === 0) return null;
+    const inv = invRes.rows[0];
+    if (inv.status === 'CANCELLED') {
+      const err = new Error('Invoice is already cancelled');
+      err.statusCode = 409;
+      throw err;
+    }
+
+    // Restore sold units to AVAILABLE and deactivate sales_items
+    const itemsRes = await client.query(
+      `SELECT id, cycle_unit_id FROM sales_items
+       WHERE shop_id = $1 AND COALESCE(invoice_id, sales_invoice_id) = $2 AND is_active = TRUE`,
+      [shopId, invoiceId]
+    );
+    for (const it of itemsRes.rows) {
+      await client.query(
+        `UPDATE cycle_units SET status = 'AVAILABLE', sold_at = NULL, updated_at = NOW(), sync_status = 'PENDING'
+         WHERE id = $1 AND shop_id = $2`,
+        [it.cycle_unit_id, shopId]
+      );
+      await client.query(
+        `UPDATE sales_items SET is_active = FALSE, updated_at = NOW(), sync_status = 'PENDING' WHERE id = $1`,
+        [it.id]
+      );
+    }
+
+    await client.query(
+      `UPDATE warranty_records SET status = 'VOIDED', updated_at = NOW(), sync_status = 'PENDING'
+       WHERE shop_id = $1 AND COALESCE(invoice_id, sales_invoice_id) = $2`,
+      [shopId, invoiceId]
+    );
+
+    // Reverse recorded account balances & insert reversal ledger entries
+    const payRes = await client.query(
+      `SELECT * FROM payments WHERE shop_id = $1 AND sales_invoice_id = $2`,
+      [shopId, invoiceId]
+    );
+    for (const p of payRes.rows) {
+      await client.query(
+        `UPDATE accounts SET current_balance = current_balance - $1, updated_at = NOW() WHERE id = $2`,
+        [p.amount, p.account_id]
+      );
+      await client.query(
+        `INSERT INTO ledger_entries (
+           id, shop_id, firm_id, account_id, entry_date, reference_type, reference_id,
+           debit_amount, credit_amount, description
+         )
+         VALUES ($1, $2, $3, $4, CURRENT_DATE, 'SALES_CANCEL_REVERSAL', $5, 0, $6, $7)`,
+        [crypto.randomUUID(), shopId, inv.firm_id, p.account_id, invoiceId, p.amount, `Reversal for cancelled ${inv.invoice_no}`]
+      );
+    }
+
+    const hasCustBal = await columnExists(client, 'customers', 'current_balance');
+    if (hasCustBal) {
+      await client.query(
+        `UPDATE customers
+         SET current_balance = GREATEST(current_balance - $1, 0),
+             advance_balance = advance_balance + $2,
+             updated_at = NOW()
+         WHERE id = $3 AND shop_id = $4`,
+        [toNumber(inv.balance_amount), toNumber(inv.advance_adjusted), inv.customer_id, shopId]
+      );
+    }
+
+    const updInv = await client.query(
+      `UPDATE sales_invoices
+       SET status = 'CANCELLED',
+           notes = COALESCE(notes || E'\\n', '') || $1,
+           updated_at = NOW(),
+           sync_status = 'PENDING'
+       WHERE id = $2 AND shop_id = $3
+       RETURNING *`,
+      [`Cancelled: ${String(reason || 'Owner cancellation').trim()}`, invoiceId, shopId]
+    );
+
+    await enqueueSync(client, {
+      shopId,
+      entityType: 'sales_invoices',
+      entityId: invoiceId,
+      operation: 'UPDATE',
+      payload: updInv.rows[0],
+    });
+    await recordAuditLog(client, {
+      shopId,
+      userId,
+      moduleName: 'SALES',
+      actionType: 'CANCEL_INVOICE',
+      recordId: invoiceId,
+      oldValue: { status: inv.status, grand_total: inv.grand_total },
+      newValue: { status: 'CANCELLED', reason },
+      ipAddress,
+      deviceId,
+    });
+
+    return { invoice: updInv.rows[0] };
+  });
+}
+
+// ============================================================================
+// Quotations CRUD & 1-Click Convert to Invoice
+// ============================================================================
+
+async function listQuotations({ shopId }) {
+  return withShopRls(shopId, async (client) => {
+    const hasCustCode = await columnExists(client, 'customers', 'customer_code');
+    const custNameExpr = hasCustCode ? 'COALESCE(c.full_name, c.name)' : 'c.name';
+    const custMobExpr = hasCustCode ? 'COALESCE(c.mobile, c.phone)' : 'c.phone';
+
+    const res = await client.query(
+      `SELECT q.*, ${custNameExpr} AS customer_name, ${custMobExpr} AS customer_mobile
+       FROM quotations q
+       JOIN customers c ON c.id = q.customer_id
+       WHERE q.shop_id = $1
+       ORDER BY q.quotation_date DESC, q.created_at DESC
+       LIMIT 100`,
+      [shopId]
+    );
+    return { quotations: res.rows };
+  });
+}
+
+async function createQuotation({ shopId, userId, firmId, payload, ipAddress, deviceId }) {
+  const items = Array.isArray(payload.items) ? payload.items : [];
+  if (items.length === 0) {
+    const err = new Error('At least one cycle item is required for a quotation');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  return withShopRls(shopId, async (client) => {
+    const firm = await resolveFirmContext(client, shopId, firmId);
+    const customer = await resolveOrCreateCustomer(client, {
+      shopId,
+      firmId: firm?.id || null,
+      customerId: payload.customer_id || null,
+      newCustomer: payload.new_customer || null,
+      isWalkin: payload.is_walkin !== false,
+    });
+
+    const quotationDate = payload.quotation_date || new Date().toISOString().slice(0, 10);
+    const quotationNo = payload.quotation_no
+      ? String(payload.quotation_no).trim()
+      : await generateNextSequenceNo(client, shopId, 'QUOTATION', quotationDate);
+
+    let grandTotal = 0;
+    const normalizedItems = items.map((it) => {
+      const qty = Math.max(1, parseInt(it.qty, 10) || 1);
+      const price = Math.max(0, toNumber(it.selling_price));
+      const gstRate = Math.max(0, toNumber(it.gst_rate ?? 5));
+      const lineTotal = toNumber(qty * price * (1 + gstRate / 100));
+      grandTotal = toNumber(grandTotal + lineTotal);
+      return {
+        variant_id: it.variant_id,
+        model_name: it.model_name || '',
+        sku: it.sku || '',
+        qty,
+        selling_price: price,
+        gst_rate: gstRate,
+        line_total: lineTotal,
+      };
+    });
+
+    const qId = crypto.randomUUID();
+    const res = await client.query(
+      `INSERT INTO quotations (
+         id, shop_id, quotation_no, customer_id, quotation_date, valid_until,
+         items_json, grand_total, notes, status, created_by, sync_status
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, 'OPEN', $10, 'PENDING')
+       RETURNING *`,
+      [
+        qId,
+        shopId,
+        quotationNo,
+        customer.id,
+        quotationDate,
+        payload.valid_until || null,
+        JSON.stringify(normalizedItems),
+        payload.grand_total !== undefined ? toNumber(payload.grand_total) : grandTotal,
+        payload.notes || null,
+        userId,
+      ]
+    );
+    const created = res.rows[0];
+
+    await enqueueSync(client, {
+      shopId,
+      entityType: 'quotations',
+      entityId: qId,
+      operation: 'INSERT',
+      payload: created,
+    });
+    await recordAuditLog(client, {
+      shopId,
+      userId,
+      moduleName: 'SALES',
+      actionType: 'CREATE_QUOTATION',
+      recordId: qId,
+      newValue: created,
+      ipAddress,
+      deviceId,
+    });
+
+    return { quotation: created };
+  });
+}
+
+async function convertQuotationToInvoice({ shopId, userId, firmId, quotationId, payload, ipAddress, deviceId }) {
+  const qCheck = await withShopRls(shopId, async (client) => {
+    const r = await client.query(
+      `SELECT * FROM quotations WHERE id = $1 AND shop_id = $2 LIMIT 1`,
+      [quotationId, shopId]
+    );
+    return r.rows[0] || null;
+  });
+
+  if (!qCheck) return null;
+  if (qCheck.status !== 'OPEN') {
+    const err = new Error(`Quotation cannot be converted; current status is ${qCheck.status}`);
+    err.statusCode = 409;
+    throw err;
+  }
+
+  const invoice = await createSalesInvoice({
+    shopId,
+    userId,
+    firmId,
+    payload: {
+      ...payload,
+      customer_id: payload.customer_id || qCheck.customer_id,
+      notes: payload.notes || `Converted from ${qCheck.quotation_no}`,
+    },
+    ipAddress,
+    deviceId,
+  });
+
+  await withShopRls(shopId, async (client) => {
+    await client.query(
+      `UPDATE quotations
+       SET status = 'CONVERTED', converted_invoice_id = $1, updated_at = NOW(), sync_status = 'PENDING'
+       WHERE id = $2 AND shop_id = $3`,
+      [invoice.id, quotationId, shopId]
+    );
+  });
+
+  return { invoice, quotation_id: quotationId };
+}
+
+// ============================================================================
+// Sales Returns & Exchanges
+// ============================================================================
+
+async function createSalesReturn({ shopId, userId, payload, ipAddress, deviceId }) {
+  const originalInvoiceId = payload.original_invoice_id;
+  const cycleUnitId = payload.cycle_unit_id;
+  const reason = String(payload.reason || '').trim();
+  const condition = String(payload.condition || 'GOOD').toUpperCase() === 'DAMAGED' ? 'DAMAGED' : 'GOOD';
+  const returnType = ['REFUND', 'CREDIT_NOTE', 'EXCHANGE'].includes(String(payload.return_type || 'REFUND').toUpperCase())
+    ? String(payload.return_type || 'REFUND').toUpperCase()
+    : 'REFUND';
+
+  if (!originalInvoiceId || !cycleUnitId || !reason) {
+    const err = new Error('original_invoice_id, cycle_unit_id, and reason are required');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  return withShopRls(shopId, async (client) => {
+    const invRes = await client.query(
+      `SELECT * FROM sales_invoices WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
+      [originalInvoiceId, shopId]
+    );
+    if (invRes.rows.length === 0) return null;
+    const inv = invRes.rows[0];
+
+    const unitRes = await client.query(
+      `SELECT * FROM cycle_units WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
+      [cycleUnitId, shopId]
+    );
+    if (unitRes.rows.length === 0) {
+      const err = new Error('Cycle unit not found');
+      err.statusCode = 404;
+      throw err;
+    }
+    const unit = unitRes.rows[0];
+    if (unit.status !== 'SOLD') {
+      const err = new Error(`Cannot process return for ${unit.frame_number}; status is ${unit.status}`);
+      err.statusCode = 409;
+      throw err;
+    }
+
+    const itemRes = await client.query(
+      `SELECT * FROM sales_items
+       WHERE shop_id = $1 AND COALESCE(invoice_id, sales_invoice_id) = $2 AND cycle_unit_id = $3 AND is_active = TRUE
+       LIMIT 1`,
+      [shopId, originalInvoiceId, cycleUnitId]
+    );
+    if (itemRes.rows.length === 0) {
+      const err = new Error('Cycle unit is not an active line item on this sales invoice');
+      err.statusCode = 400;
+      throw err;
+    }
+    const item = itemRes.rows[0];
+
+    const refundAmount =
+      payload.refund_amount !== undefined && payload.refund_amount !== ''
+        ? Math.max(0, toNumber(payload.refund_amount))
+        : toNumber(item.line_total);
+    const returnDate = payload.return_date || new Date().toISOString().slice(0, 10);
+
+    const nextUnitStatus = condition === 'DAMAGED' ? 'DAMAGED' : 'RETURNED';
+    await client.query(
+      `UPDATE cycle_units SET status = $1, sold_at = NULL, updated_at = NOW(), sync_status = 'PENDING'
+       WHERE id = $2 AND shop_id = $3`,
+      [nextUnitStatus, cycleUnitId, shopId]
+    );
+    await client.query(
+      `UPDATE sales_items SET is_active = FALSE, updated_at = NOW(), sync_status = 'PENDING' WHERE id = $1`,
+      [item.id]
+    );
+    await client.query(
+      `UPDATE warranty_records SET status = 'VOIDED', updated_at = NOW(), sync_status = 'PENDING'
+       WHERE shop_id = $1 AND cycle_unit_id = $2 AND COALESCE(invoice_id, sales_invoice_id) = $3`,
+      [shopId, cycleUnitId, originalInvoiceId]
+    );
+
+    const returnId = crypto.randomUUID();
+    const retRes = await client.query(
+      `INSERT INTO sales_returns (
+         id, shop_id, original_invoice_id, customer_id, cycle_unit_id,
+         return_date, reason, condition, return_type, exchange_invoice_id, refund_amount, status, created_by, sync_status
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'COMPLETED', $12, 'PENDING')
+       RETURNING *`,
+      [
+        returnId,
+        shopId,
+        originalInvoiceId,
+        inv.customer_id,
+        cycleUnitId,
+        returnDate,
+        reason,
+        condition,
+        returnType,
+        payload.exchange_invoice_id || null,
+        refundAmount,
+        userId,
+      ]
+    );
+
+    if (returnType === 'REFUND' && refundAmount > 0) {
+      const acc = await getOrCreateAccount(client, {
+        shopId,
+        firmId: inv.firm_id,
+        accountType: payload.refund_mode === 'UPI' ? 'UPI' : 'CASH',
+      });
+      await client.query(
+        `UPDATE accounts SET current_balance = current_balance - $1, updated_at = NOW() WHERE id = $2`,
+        [refundAmount, acc.id]
+      );
+      await client.query(
+        `INSERT INTO ledger_entries (
+           id, shop_id, firm_id, account_id, entry_date, reference_type, reference_id,
+           debit_amount, credit_amount, description
+         )
+         VALUES ($1, $2, $3, $4, $5, 'SALES_RETURN_REFUND', $6, 0, $7, $8)`,
+        [crypto.randomUUID(), shopId, inv.firm_id, acc.id, returnDate, returnId, refundAmount, `Refund for ${unit.frame_number} (${inv.invoice_no})`]
+      );
+    } else if (returnType === 'CREDIT_NOTE' && refundAmount > 0) {
+      const hasCustBal = await columnExists(client, 'customers', 'current_balance');
+      if (hasCustBal) {
+        const custRes = await client.query(`SELECT current_balance FROM customers WHERE id = $1`, [inv.customer_id]);
+        const curBal = toNumber(custRes.rows[0]?.current_balance || 0);
+        const reduceUdhar = Math.min(curBal, refundAmount);
+        const addAdvance = toNumber(refundAmount - reduceUdhar);
+        await client.query(
+          `UPDATE customers
+           SET current_balance = GREATEST(current_balance - $1, 0),
+               advance_balance = advance_balance + $2,
+               updated_at = NOW()
+           WHERE id = $3 AND shop_id = $4`,
+          [reduceUdhar, addAdvance, inv.customer_id, shopId]
+        );
+      }
+    }
+
+    // Update original invoice status
+    const remItemsRes = await client.query(
+      `SELECT COUNT(*)::int AS active_cnt FROM sales_items
+       WHERE shop_id = $1 AND COALESCE(invoice_id, sales_invoice_id) = $2 AND is_active = TRUE`,
+      [shopId, originalInvoiceId]
+    );
+    const nextInvStatus = (remItemsRes.rows[0]?.active_cnt || 0) === 0 ? 'RETURNED' : 'PARTIALLY_RETURNED';
+    const nextInvBal = toNumber(Math.max(0, toNumber(inv.balance_amount) - refundAmount));
+
+    await client.query(
+      `UPDATE sales_invoices
+       SET status = $1, balance_amount = $2, updated_at = NOW(), sync_status = 'PENDING'
+       WHERE id = $3 AND shop_id = $4`,
+      [nextInvStatus, nextInvBal, originalInvoiceId, shopId]
+    );
+
+    await enqueueSync(client, {
+      shopId,
+      entityType: 'sales_returns',
+      entityId: returnId,
+      operation: 'INSERT',
+      payload: retRes.rows[0],
+    });
+    await recordAuditLog(client, {
+      shopId,
+      userId,
+      moduleName: 'SALES',
+      actionType: 'SALES_RETURN',
+      recordId: originalInvoiceId,
+      oldValue: { unit_status: 'SOLD', invoice_status: inv.status },
+      newValue: { return: retRes.rows[0], unit_status: nextUnitStatus, invoice_status: nextInvStatus },
+      ipAddress,
+      deviceId,
+    });
+
+    return { sales_return: retRes.rows[0], unit_status: nextUnitStatus, invoice_status: nextInvStatus };
+  });
+}
+
+async function listSalesReturns({ shopId }) {
+  return withShopRls(shopId, async (client) => {
+    const hasCustCode = await columnExists(client, 'customers', 'customer_code');
+    const custNameExpr = hasCustCode ? 'COALESCE(c.full_name, c.name)' : 'c.name';
+
+    const res = await client.query(
+      `SELECT sr.*,
+              si.invoice_no,
+              ${custNameExpr} AS customer_name,
+              cu.frame_number,
+              cm.name AS model_name
+       FROM sales_returns sr
+       JOIN sales_invoices si ON si.id = sr.original_invoice_id
+       JOIN customers c ON c.id = sr.customer_id
+       JOIN cycle_units cu ON cu.id = sr.cycle_unit_id
+       JOIN cycle_variants cv ON cv.id = cu.variant_id
+       JOIN cycle_models cm ON cm.id = cv.model_id
+       WHERE sr.shop_id = $1
+       ORDER BY sr.return_date DESC, sr.created_at DESC
+       LIMIT 100`,
+      [shopId]
+    );
+    return { returns: res.rows };
+  });
+}
+
+// ============================================================================
+// Warranty Check & Invoice Templates
+// ============================================================================
+
+async function checkWarrantyByFrame({ shopId, frameNo }) {
+  const cleanFrame = String(frameNo || '').trim().toUpperCase();
+  if (!cleanFrame) return { found: false, warranties: [] };
+
+  return withShopRls(shopId, async (client) => {
+    const hasCustCode = await columnExists(client, 'customers', 'customer_code');
+    const custNameExpr = hasCustCode ? 'COALESCE(c.full_name, c.name)' : 'c.name';
+    const custMobExpr = hasCustCode ? 'COALESCE(c.mobile, c.phone)' : 'c.phone';
+
+    const unitRes = await client.query(
+      `SELECT cu.id, cu.frame_number, cu.battery_no, cu.motor_no, cu.charger_no, cu.status, cu.sold_at,
+              cm.name AS model_name, b.name AS brand_name, COALESCE(cv.sku_code, cv.sku) AS sku
+       FROM cycle_units cu
+       JOIN cycle_variants cv ON cv.id = cu.variant_id
+       JOIN cycle_models cm ON cm.id = cv.model_id
+       JOIN brands b ON b.id = cm.brand_id
+       WHERE cu.shop_id = $1 AND UPPER(cu.frame_number) = $2
+       LIMIT 1`,
+      [shopId, cleanFrame]
+    );
+    if (unitRes.rows.length === 0) return { found: false, warranties: [] };
+    const unit = unitRes.rows[0];
+
+    const wRes = await client.query(
+      `SELECT wr.*,
+              si.invoice_no, si.invoice_date,
+              ${custNameExpr} AS customer_name, ${custMobExpr} AS customer_mobile,
+              GREATEST(0, (COALESCE(wr.end_date, wr.expiry_date) - CURRENT_DATE))::int AS days_remaining
+       FROM warranty_records wr
+       LEFT JOIN sales_invoices si ON si.id = COALESCE(wr.invoice_id, wr.sales_invoice_id)
+       LEFT JOIN customers c ON c.id = wr.customer_id
+       WHERE wr.shop_id = $1 AND wr.cycle_unit_id = $2
+       ORDER BY wr.created_at DESC`,
+      [shopId, unit.id]
+    );
+
+    return {
+      found: true,
+      unit,
+      warranties: wRes.rows,
+    };
+  });
+}
+
+async function listTemplates({ shopId }) {
+  return withShopRls(shopId, async (client) => {
+    const res = await client.query(
+      `SELECT * FROM invoice_templates WHERE shop_id = $1 ORDER BY is_default DESC, created_at ASC`,
+      [shopId]
+    );
+    return { templates: res.rows };
+  });
+}
+
+async function saveTemplate({ shopId, userId, payload, ipAddress, deviceId }) {
+  const templateName = String(payload.template_name || 'Custom Invoice Template').trim();
+  const paperSize = ['A4', '80MM', '58MM'].includes(String(payload.paper_size || 'A4').toUpperCase())
+    ? String(payload.paper_size || 'A4').toUpperCase()
+    : 'A4';
+
+  return withShopRls(shopId, async (client) => {
+    if (payload.is_default) {
+      await client.query(`UPDATE invoice_templates SET is_default = FALSE WHERE shop_id = $1`, [shopId]);
+    }
+
+    let template;
+    if (payload.id) {
+      const upd = await client.query(
+        `UPDATE invoice_templates
+         SET template_name = $1,
+             paper_size = $2,
+             logo_config_json = $3::jsonb,
+             visible_fields_json = $4::jsonb,
+             header_footer_json = $5::jsonb,
+             terms_and_conditions = $6,
+             is_default = COALESCE($7, is_default),
+             updated_at = NOW(),
+             sync_status = 'PENDING'
+         WHERE id = $8 AND shop_id = $9
+         RETURNING *`,
+        [
+          templateName,
+          paperSize,
+          JSON.stringify(payload.logo_config_json || {}),
+          JSON.stringify(payload.visible_fields_json || {}),
+          JSON.stringify(payload.header_footer_json || {}),
+          payload.terms_and_conditions || '',
+          typeof payload.is_default === 'boolean' ? payload.is_default : null,
+          payload.id,
+          shopId,
+        ]
+      );
+      template = upd.rows[0];
+    }
+
+    if (!template) {
+      const id = crypto.randomUUID();
+      const ins = await client.query(
+        `INSERT INTO invoice_templates (
+           id, shop_id, template_name, paper_size,
+           logo_config_json, visible_fields_json, header_footer_json,
+           terms_and_conditions, is_default, sync_status
+         )
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8, $9, 'PENDING')
+         RETURNING *`,
+        [
+          id,
+          shopId,
+          templateName,
+          paperSize,
+          JSON.stringify(payload.logo_config_json || {}),
+          JSON.stringify(payload.visible_fields_json || {}),
+          JSON.stringify(payload.header_footer_json || {}),
+          payload.terms_and_conditions || '',
+          Boolean(payload.is_default),
+        ]
+      );
+      template = ins.rows[0];
+    }
+
+    await enqueueSync(client, {
+      shopId,
+      entityType: 'invoice_templates',
+      entityId: template.id,
+      operation: payload.id ? 'UPDATE' : 'INSERT',
+      payload: template,
+    });
+    await recordAuditLog(client, {
+      shopId,
+      userId,
+      moduleName: 'SALES',
+      actionType: 'SAVE_INVOICE_TEMPLATE',
+      recordId: template.id,
+      newValue: template,
+      ipAddress,
+      deviceId,
+    });
+
+    return { template };
+  });
+}
+
+module.exports = {
+  calculateSalesTotals,
+  getNextNumber,
+  searchAvailableUnits,
+  searchCustomersQuick,
+  createSalesInvoice,
+  listSalesInvoices,
+  getSalesInvoiceById,
+  cancelSalesInvoice,
+  listQuotations,
+  createQuotation,
+  convertQuotationToInvoice,
+  createSalesReturn,
+  listSalesReturns,
+  checkWarrantyByFrame,
+  listTemplates,
+  saveTemplate,
+};

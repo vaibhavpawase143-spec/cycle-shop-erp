@@ -3,14 +3,18 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   BarChart3,
   Bike,
+  BookOpen,
   Boxes,
   Building2,
   Clock,
+  FileSpreadsheet,
   KeyRound,
   Layers,
   LayoutDashboard,
   LogOut,
+  Receipt,
   RefreshCw,
+  Settings,
   ShieldCheck,
   ShoppingBag,
   Store,
@@ -21,6 +25,8 @@ import {
   WifiOff,
 } from 'lucide-react';
 import apiClient from '../api/client';
+import { useSettings } from '../context/SettingsContext';
+import { APP_NAV_LABELS } from '../i18n/settingsStrings';
 
 const NAV_ITEMS = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -31,18 +37,24 @@ const NAV_ITEMS = [
   { to: '/stock', label: 'Stock & Frame No.', icon: Boxes },
   { to: '/suppliers', label: 'Suppliers', icon: Truck },
   { to: '/customers', label: 'Customers', icon: UserCheck },
+  { to: '/sales', label: 'Sales & Billing', icon: Receipt },
+  { to: '/ledger', label: 'Ledger & Payments', icon: BookOpen },
+  { to: '/gst', label: 'GST & Accounting', icon: FileSpreadsheet },
   { to: '/reports', label: 'Reports', icon: BarChart3 },
   { to: '/sync', label: 'Offline Sync', icon: RefreshCw },
   { to: '/license', label: 'License & Plan', icon: KeyRound },
+  { to: '/settings', label: 'Settings', icon: Settings },
   { to: '/security', label: 'Backup & Security', icon: ShieldCheck, ownerOnly: true },
 ];
 
 export default function AppShell({ children }) {
   const navigate = useNavigate();
   const location = useLocation();
+  const { language, refreshSettings, userPrefs } = useSettings();
   const [profile, setProfile] = useState(null);
   const [selectedShopId, setSelectedShopId] = useState('');
   const [activeFirmId, setActiveFirmId] = useState('');
+  const [switchingShop, setSwitchingShop] = useState(false);
   const [switchingFirm, setSwitchingFirm] = useState(false);
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
@@ -105,13 +117,22 @@ export default function AppShell({ children }) {
 
   useEffect(() => {
     loadProfile();
+    refreshSettings();
   }, []);
 
   useEffect(() => {
+    const shortcuts = userPrefs?.shortcuts_json || {};
     function onKeyDown(e) {
-      if (e.key === 'F4') {
+      if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
+      if (e.key === (shortcuts.new_sale || 'F2')) {
+        e.preventDefault();
+        navigate('/sales/new');
+      } else if (e.key === (shortcuts.new_purchase || 'F4')) {
         e.preventDefault();
         navigate('/purchases?tab=new');
+      } else if ((e.ctrlKey || e.metaKey) && e.key === ',') {
+        e.preventDefault();
+        navigate('/settings');
       }
     }
     window.addEventListener('keydown', onKeyDown);
@@ -120,7 +141,7 @@ export default function AppShell({ children }) {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('cyclepro:license-updated', refreshLicenseStatus);
     };
-  }, [navigate]);
+  }, [navigate, userPrefs]);
 
   async function handleHeaderSyncNow(e) {
     if (e) e.stopPropagation();
@@ -210,6 +231,23 @@ export default function AppShell({ children }) {
     }
   }
 
+  async function handleShopSwitch(newShopId) {
+    if (!newShopId || newShopId === selectedShopId) return;
+    setSwitchingShop(true);
+    try {
+      const { data } = await apiClient.post('/auth/switch-shop', { shop_id: newShopId });
+      localStorage.setItem('token', data.token);
+      setSelectedShopId(newShopId);
+      setActiveFirmId(data.active_firm_id || '');
+      await loadProfile();
+      await refreshSettings();
+    } catch (err) {
+      alert(err.response?.data?.error || 'Failed to switch shop');
+    } finally {
+      setSwitchingShop(false);
+    }
+  }
+
   async function handleFirmSwitch(newFirmId) {
     if (!newFirmId || newFirmId === activeFirmId) return;
     setSwitchingFirm(true);
@@ -285,9 +323,10 @@ export default function AppShell({ children }) {
             <Store className="w-4 h-4 text-slate-500" />
             <select
               aria-label="Shop Switcher"
+              disabled={switchingShop}
               value={selectedShopId}
-              onChange={(e) => setSelectedShopId(e.target.value)}
-              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-[#0F3D91] focus:outline-none"
+              onChange={(e) => handleShopSwitch(e.target.value)}
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-[#0F3D91] focus:outline-none disabled:opacity-60"
             >
               {(profile?.shops || []).map((shop) => (
                 <option key={shop.id} value={shop.id}>
@@ -422,6 +461,7 @@ export default function AppShell({ children }) {
             const active =
               location.pathname === item.to ||
               (item.to === '/firms' && location.pathname === '/settings/firms');
+            const label = APP_NAV_LABELS[language]?.[item.to] || item.label;
             return (
               <Link
                 key={item.to}
@@ -433,14 +473,14 @@ export default function AppShell({ children }) {
                 }`}
               >
                 <Icon className="w-4 h-4 shrink-0" />
-                {item.label}
+                {label}
               </Link>
             );
           })}
         </aside>
 
         <main className="flex-1 p-6 overflow-x-auto">
-          <div className="max-w-6xl mx-auto">
+          <div className="max-w-7xl mx-auto">
             {typeof children === 'function'
               ? children({ profile, activeShop, activeFirm, reloadProfile: loadProfile, refreshSyncStatus })
               : children}

@@ -3,6 +3,7 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const pool = require('../db/pool');
 const { withShopRls } = require('../middleware/authRls');
+const { getUserAccessContext, resolveAuthorizedShopId } = require('../utils/schemaHelpers');
 
 const MOBILE_REGEX = /^[6-9]\d{9}$/;
 const GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
@@ -478,6 +479,8 @@ async function getMe(req, res) {
         [userId]
       );
 
+      const access = await getUserAccessContext(client, userId);
+
       const shopsRes = await client.query(
         `SELECT s.id, s.name, s.code AS shop_code, s.shop_type, s.gst_status, s.gstin, s.state, s.state_code,
                 COALESCE(usa.is_default, FALSE) AS is_default
@@ -508,7 +511,14 @@ async function getMe(req, res) {
       const license = licenseRes.rows[0] || null;
 
       return {
-        user: userRes.rows[0] || null,
+        user: userRes.rows[0]
+          ? {
+              ...userRes.rows[0],
+              permissions: access.permissions,
+              can_view_profit: access.canViewProfit,
+              can_view_purchase_price: access.canViewPurchasePrice,
+            }
+          : null,
         active_shop: shopsRes.rows.find((s) => s.id === shopId) || shopsRes.rows[0] || null,
         active_firm_id: req.user.firm_id || firmsRes.rows[0]?.id || null,
         shops: shopsRes.rows,
@@ -564,6 +574,63 @@ async function requestShopClosure(req, res) {
   }
 }
 
+async function switchShop(req, res) {
+  const { user_id: userId, owner_id: ownerId, role } = req.user;
+  const targetShopId = String(req.body?.shop_id || '').trim();
+
+  if (!targetShopId) {
+    return res.status(400).json({ error: 'shop_id is required' });
+  }
+
+  try {
+    const authorizedShopId = await resolveAuthorizedShopId(req.user, targetShopId);
+    const result = await withShopRls(authorizedShopId, async (client) => {
+      const shopRes = await client.query(
+        `SELECT id, owner_id, name, code AS shop_code, phone, state, state_code, shop_type, gst_status, gstin
+         FROM shops WHERE id = $1 LIMIT 1`,
+        [authorizedShopId]
+      );
+      const firmRes = await client.query(
+        `SELECT f.id, f.legal_name, f.trade_name, f.gst_registration_type, f.gstin, f.state, f.state_code
+         FROM shop_firm_map sfm
+         JOIN firms f ON f.id = sfm.firm_id
+         WHERE sfm.shop_id = $1
+         ORDER BY sfm.is_default DESC, f.created_at ASC
+         LIMIT 1`,
+        [authorizedShopId]
+      );
+      return {
+        shop: shopRes.rows[0] || null,
+        firm: firmRes.rows[0] || null,
+      };
+    });
+
+    if (!result.shop) {
+      return res.status(404).json({ error: 'Shop not found' });
+    }
+
+    const token = signAuthToken({
+      userId,
+      ownerId,
+      shopId: authorizedShopId,
+      firmId: result.firm?.id || null,
+      role,
+    });
+
+    return res.json({
+      token,
+      active_shop: result.shop,
+      active_firm_id: result.firm?.id || null,
+    });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ error: err.message });
+    }
+    console.error('switchShop error:', err);
+    return res.status(500).json({ error: 'Failed to switch shop' });
+  }
+}
+
 module.exports = {
   sendOtp,
   verifyOtp,
@@ -571,4 +638,5 @@ module.exports = {
   login,
   getMe,
   requestShopClosure,
+  switchShop,
 };

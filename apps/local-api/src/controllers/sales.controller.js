@@ -1,0 +1,270 @@
+const salesService = require('../services/sales.service');
+const { UUID_REGEX } = require('../utils/schemaHelpers');
+
+function getRequestMeta(req) {
+  return {
+    ipAddress: req.ip || req.socket?.remoteAddress || '127.0.0.1',
+    deviceId: String(req.headers['x-device-id'] || req.headers['user-agent'] || 'desktop-app').slice(0, 150),
+  };
+}
+
+function handleError(res, err, fallbackMessage) {
+  if (err.statusCode) {
+    return res.status(err.statusCode).json({ error: err.message });
+  }
+  if (err.code === '23505') {
+    return res.status(409).json({
+      error: 'Duplicate invoice number or cycle frame already sold',
+      detail: err.detail || err.message,
+    });
+  }
+  console.error(`${fallbackMessage}:`, err);
+  return res.status(500).json({ error: fallbackMessage });
+}
+
+async function getNextNumber(req, res) {
+  try {
+    const data = await salesService.getNextNumber({
+      shopId: req.user.shop_id,
+      firmId: req.user.firm_id || null,
+      type: req.query.type || 'RETAIL',
+      date: req.query.date || null,
+    });
+    return res.json(data);
+  } catch (err) {
+    return handleError(res, err, 'Failed to generate next invoice/quotation number');
+  }
+}
+
+async function searchAvailableUnits(req, res) {
+  try {
+    const data = await salesService.searchAvailableUnits({
+      shopId: req.user.shop_id,
+      userId: req.user.user_id,
+      q: req.query.q || '',
+    });
+    return res.json(data);
+  } catch (err) {
+    return handleError(res, err, 'Failed to search available cycle units');
+  }
+}
+
+async function searchCustomersQuick(req, res) {
+  try {
+    const data = await salesService.searchCustomersQuick({
+      shopId: req.user.shop_id,
+      q: req.query.q || '',
+    });
+    return res.json(data);
+  } catch (err) {
+    return handleError(res, err, 'Failed to search customers');
+  }
+}
+
+async function createInvoice(req, res) {
+  try {
+    const meta = getRequestMeta(req);
+    const invoice = await salesService.createSalesInvoice({
+      shopId: req.user.shop_id,
+      userId: req.user.user_id,
+      firmId: req.user.firm_id || null,
+      payload: req.body || {},
+      ...meta,
+    });
+    return res.status(201).json({ invoice });
+  } catch (err) {
+    return handleError(res, err, 'Failed to create sales invoice');
+  }
+}
+
+async function listInvoices(req, res) {
+  try {
+    const data = await salesService.listSalesInvoices({
+      shopId: req.user.shop_id,
+      q: req.query.q || '',
+      invoiceType: req.query.invoice_type || '',
+      billingMode: req.query.billing_mode || '',
+      paymentStatus: req.query.payment_status || '',
+      customerId: req.query.customer_id && UUID_REGEX.test(req.query.customer_id) ? req.query.customer_id : '',
+      from: req.query.from || '',
+      to: req.query.to || '',
+      cursor: req.query.cursor || null,
+      limit: req.query.limit || 25,
+    });
+    return res.json(data);
+  } catch (err) {
+    return handleError(res, err, 'Failed to load sales register');
+  }
+}
+
+async function getInvoiceById(req, res) {
+  try {
+    const { id } = req.params;
+    if (!UUID_REGEX.test(id)) {
+      return res.status(400).json({ error: 'Invalid invoice id' });
+    }
+    const data = await salesService.getSalesInvoiceById({
+      shopId: req.user.shop_id,
+      invoiceId: id,
+    });
+    if (!data) {
+      return res.status(404).json({ error: 'Sales invoice not found' });
+    }
+    return res.json(data);
+  } catch (err) {
+    return handleError(res, err, 'Failed to load sales invoice');
+  }
+}
+
+async function cancelInvoice(req, res) {
+  try {
+    const { id } = req.params;
+    if (!UUID_REGEX.test(id)) {
+      return res.status(400).json({ error: 'Invalid invoice id' });
+    }
+    const meta = getRequestMeta(req);
+    const data = await salesService.cancelSalesInvoice({
+      shopId: req.user.shop_id,
+      userId: req.user.user_id,
+      invoiceId: id,
+      reason: req.body?.reason || '',
+      ...meta,
+    });
+    if (!data) {
+      return res.status(404).json({ error: 'Sales invoice not found' });
+    }
+    return res.json(data);
+  } catch (err) {
+    return handleError(res, err, 'Failed to cancel sales invoice');
+  }
+}
+
+async function listQuotations(req, res) {
+  try {
+    const data = await salesService.listQuotations({ shopId: req.user.shop_id });
+    return res.json(data);
+  } catch (err) {
+    return handleError(res, err, 'Failed to load quotations');
+  }
+}
+
+async function createQuotation(req, res) {
+  try {
+    const meta = getRequestMeta(req);
+    const data = await salesService.createQuotation({
+      shopId: req.user.shop_id,
+      userId: req.user.user_id,
+      firmId: req.user.firm_id || null,
+      payload: req.body || {},
+      ...meta,
+    });
+    return res.status(201).json(data);
+  } catch (err) {
+    return handleError(res, err, 'Failed to create quotation');
+  }
+}
+
+async function convertQuotation(req, res) {
+  try {
+    const { id } = req.params;
+    if (!UUID_REGEX.test(id)) {
+      return res.status(400).json({ error: 'Invalid quotation id' });
+    }
+    const meta = getRequestMeta(req);
+    const data = await salesService.convertQuotationToInvoice({
+      shopId: req.user.shop_id,
+      userId: req.user.user_id,
+      firmId: req.user.firm_id || null,
+      quotationId: id,
+      payload: req.body || {},
+      ...meta,
+    });
+    if (!data) {
+      return res.status(404).json({ error: 'Quotation not found' });
+    }
+    return res.status(201).json(data);
+  } catch (err) {
+    return handleError(res, err, 'Failed to convert quotation to invoice');
+  }
+}
+
+async function createReturn(req, res) {
+  try {
+    const meta = getRequestMeta(req);
+    const data = await salesService.createSalesReturn({
+      shopId: req.user.shop_id,
+      userId: req.user.user_id,
+      payload: req.body || {},
+      ...meta,
+    });
+    if (!data) {
+      return res.status(404).json({ error: 'Original sales invoice not found' });
+    }
+    return res.status(201).json(data);
+  } catch (err) {
+    return handleError(res, err, 'Failed to process sales return');
+  }
+}
+
+async function listReturns(req, res) {
+  try {
+    const data = await salesService.listSalesReturns({ shopId: req.user.shop_id });
+    return res.json(data);
+  } catch (err) {
+    return handleError(res, err, 'Failed to load sales returns');
+  }
+}
+
+async function checkWarranty(req, res) {
+  try {
+    const data = await salesService.checkWarrantyByFrame({
+      shopId: req.user.shop_id,
+      frameNo: req.query.frameNo || '',
+    });
+    return res.json(data);
+  } catch (err) {
+    return handleError(res, err, 'Failed to check warranty');
+  }
+}
+
+async function listTemplates(req, res) {
+  try {
+    const data = await salesService.listTemplates({ shopId: req.user.shop_id });
+    return res.json(data);
+  } catch (err) {
+    return handleError(res, err, 'Failed to load invoice templates');
+  }
+}
+
+async function saveTemplate(req, res) {
+  try {
+    const meta = getRequestMeta(req);
+    const data = await salesService.saveTemplate({
+      shopId: req.user.shop_id,
+      userId: req.user.user_id,
+      payload: req.body || {},
+      ...meta,
+    });
+    return res.status(201).json(data);
+  } catch (err) {
+    return handleError(res, err, 'Failed to save invoice template');
+  }
+}
+
+module.exports = {
+  getNextNumber,
+  searchAvailableUnits,
+  searchCustomersQuick,
+  createInvoice,
+  listInvoices,
+  getInvoiceById,
+  cancelInvoice,
+  listQuotations,
+  createQuotation,
+  convertQuotation,
+  createReturn,
+  listReturns,
+  checkWarranty,
+  listTemplates,
+  saveTemplate,
+};
