@@ -150,10 +150,16 @@ function PosBillingContent({ activeShop }) {
 
   useEffect(() => {
     if (!shopId || customerMode !== 'existing') return;
+    const q = customerQuery.trim();
+    if (!q) {
+      setCustomerOptions([]);
+      setCustomerHighlightIdx(0);
+      return;
+    }
     const timer = setTimeout(async () => {
       try {
         const { data } = await apiClient.get('/sales/customers-quick', {
-          params: { q: customerQuery.trim() || undefined },
+          params: { q },
         });
         setCustomerOptions(data.customers || []);
         setCustomerHighlightIdx(0);
@@ -202,8 +208,9 @@ function PosBillingContent({ activeShop }) {
     const brandFilter = String(row.brand_name || '').trim().toLowerCase();
     const modelFilter = String(row.model_name || '').trim().toLowerCase();
 
-    // 1. BRAND field: Search ONLY brand names matching what the user typed
+    // 1. BRAND field: Only show matching brands AFTER user types something
     if (field === 'brand') {
+      if (!brandFilter) return [];
       const brandMap = new Map();
       const ensureBrand = (rawName) => {
         const clean = String(rawName || '').trim();
@@ -274,6 +281,10 @@ function PosBillingContent({ activeShop }) {
     const q = String(field === 'frame' ? row.frame_number : row.model_name)
       .trim()
       .toLowerCase();
+
+    // Only show suggestions when something relevant has been entered
+    if (field === 'frame' && !q) return [];
+    if (field === 'model' && !brandFilter && !q) return [];
 
     const stockMatches = availableUnits
       .filter((u) => {
