@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
+  BarChart3,
   Bike,
   Boxes,
   Building2,
@@ -25,6 +26,7 @@ const NAV_ITEMS = [
   { to: '/stock', label: 'Stock & Frame No.', icon: Boxes },
   { to: '/suppliers', label: 'Suppliers', icon: Truck },
   { to: '/customers', label: 'Customers', icon: UserCheck },
+  { to: '/reports', label: 'Reports', icon: BarChart3 },
 ];
 
 export default function AppShell({ children }) {

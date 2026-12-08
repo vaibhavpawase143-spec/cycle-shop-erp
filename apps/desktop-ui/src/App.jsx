@@ -9,6 +9,7 @@ import PurchasesPage from './pages/PurchasesPage';
 import StockPage from './pages/StockPage';
 import SuppliersPage from './pages/SuppliersPage';
 import CustomersPage from './pages/CustomersPage';
+import ReportsPage from './pages/ReportsPage';
 
 function ProtectedRoute({ children }) {
   const token = localStorage.getItem('token');
@@ -92,6 +93,14 @@ export default function App() {
         element={
           <ProtectedRoute>
             <CustomersPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/reports"
+        element={
+          <ProtectedRoute>
+            <ReportsPage />
           </ProtectedRoute>
         }
       />

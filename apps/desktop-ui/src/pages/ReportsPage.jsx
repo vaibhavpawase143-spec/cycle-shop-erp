@@ -1,0 +1,650 @@
+import { useEffect, useState } from 'react';
+import {
+  AlertCircle,
+  BarChart3,
+  CheckCircle2,
+  Download,
+  FileJson,
+  Lock,
+  Plus,
+  Printer,
+  Trash2,
+  X,
+} from 'lucide-react';
+import AppShell from '../components/AppShell';
+import apiClient from '../api/client';
+
+function getDateRangePreset(preset) {
+  const now = new Date();
+  const iso = (d) => d.toISOString().slice(0, 10);
+  const today = iso(now);
+
+  if (preset === 'TODAY') return { from: today, to: today };
+  if (preset === 'WEEK') {
+    const start = new Date(now);
+    start.setDate(now.getDate() - 7);
+    return { from: iso(start), to: today };
+  }
+  if (preset === 'MONTH') {
+    const start = new Date(now.getFullYear(), now.getMonth(), 1);
+    return { from: iso(start), to: today };
+  }
+  if (preset === 'FY') {
+    const fyYear = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+    return { from: `${fyYear}-04-01`, to: today };
+  }
+  return { from: '2020-01-01', to: today };
+}
+
+function ReportsContent({ profile }) {
+  const [categories, setCategories] = useState({});
+  const [customSources, setCustomSources] = useState({});
+  const [activeCat, setActiveCat] = useState('PURCHASE');
+  const [activeReport, setActiveReport] = useState(null);
+  const [reportResult, setReportResult] = useState(null);
+  const [loadingReport, setLoadingReport] = useState(false);
+  const [feedback, setFeedback] = useState({ type: '', text: '' });
+
+  // Top Filter Bar
+  const [preset, setPreset] = useState('FY');
+  const [fromDate, setFromDate] = useState(getDateRangePreset('FY').from);
+  const [toDate, setToDate] = useState(getDateRangePreset('FY').to);
+  const [firmId, setFirmId] = useState('');
+  const [scope, setScope] = useState('SINGLE_SHOP');
+
+  // Saved Templates & Custom Builder
+  const [templates, setTemplates] = useState([]);
+  const [builderOpen, setBuilderOpen] = useState(false);
+  const [customForm, setCustomForm] = useState({
+    template_name: '',
+    data_source: 'STOCK',
+    columns: ['frame_number', 'model_name', 'size', 'age_bucket', 'selling_price'],
+    from_date: '',
+    to_date: '',
+    status: '',
+    state: '',
+    group_by: '',
+    agg_func: 'COUNT',
+    agg_column: '',
+  });
+
+  function notify(type, text) {
+    setFeedback({ type, text });
+  }
+
+  async function loadCatalogAndTemplates() {
+    try {
+      const [catRes, tplRes] = await Promise.all([
+        apiClient.get('/reports/catalog'),
+        apiClient.get('/reports/templates'),
+      ]);
+      setCategories(catRes.data.categories || {});
+      setCustomSources(catRes.data.custom_sources || {});
+      setTemplates(tplRes.data.templates || []);
+
+      const defaultRep = catRes.data.categories?.PURCHASE?.reports?.[0];
+      if (defaultRep) {
+        runReport('PURCHASE', defaultRep);
+      }
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Failed to load reports catalog');
+    }
+  }
+
+  useEffect(() => {
+    loadCatalogAndTemplates();
+  }, []);
+
+  function handlePresetChange(nextPreset) {
+    setPreset(nextPreset);
+    if (nextPreset !== 'CUSTOM') {
+      const r = getDateRangePreset(nextPreset);
+      setFromDate(r.from);
+      setToDate(r.to);
+    }
+  }
+
+  async function runReport(catKey, rep, overrideParams = {}) {
+    setActiveCat(catKey);
+    setActiveReport(rep);
+    setLoadingReport(true);
+    try {
+      const { data } = await apiClient.get(`/reports/run/${catKey}/${rep.key}`, {
+        params: {
+          from_date: overrideParams.fromDate ?? fromDate,
+          to_date: overrideParams.toDate ?? toDate,
+          firm_id: (overrideParams.firmId ?? firmId) || undefined,
+          scope: overrideParams.scope ?? scope,
+        },
+      });
+      setReportResult({ title: rep.title, ...data });
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Failed to run report');
+    } finally {
+      setLoadingReport(false);
+    }
+  }
+
+  async function handleRunCustomReport(cfg = customForm) {
+    setLoadingReport(true);
+    try {
+      const { data } = await apiClient.post('/reports/custom', cfg);
+      setReportResult({
+        title: cfg.template_name || `Custom ${cfg.data_source} Report`,
+        ...data,
+        meta: { scope: 'SINGLE_SHOP', is_custom: true },
+      });
+      setBuilderOpen(false);
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Failed to run custom report');
+    } finally {
+      setLoadingReport(false);
+    }
+  }
+
+  async function handleSaveTemplate() {
+    if (!customForm.template_name.trim()) {
+      notify('error', 'Enter a Template Name before saving');
+      return;
+    }
+    try {
+      await apiClient.post('/reports/templates', {
+        template_name: customForm.template_name.trim(),
+        data_source: customForm.data_source,
+        config_json: customForm,
+      });
+      const tplRes = await apiClient.get('/reports/templates');
+      setTemplates(tplRes.data.templates || []);
+      notify('success', `Template "${customForm.template_name}" saved.`);
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Failed to save template');
+    }
+  }
+
+  async function handleDeleteTemplate(id) {
+    try {
+      await apiClient.delete(`/reports/templates/${id}`);
+      setTemplates((prev) => prev.filter((t) => t.id !== id));
+      notify('success', 'Template deleted.');
+    } catch (err) {
+      notify('error', 'Failed to delete template');
+    }
+  }
+
+  async function handleExport(format) {
+    if (!reportResult) return;
+    try {
+      const response = await apiClient.post(
+        '/reports/export',
+        {
+          format,
+          title: reportResult.title,
+          columns: reportResult.columns,
+          rows: reportResult.rows,
+        },
+        { responseType: 'blob' }
+      );
+      if (format === 'PRINT_HTML') {
+        const htmlText = await response.data.text();
+        const w = window.open('', '_blank');
+        if (w) {
+          w.document.write(htmlText);
+          w.document.close();
+          w.print();
+        }
+        notify('success', 'Print-ready report opened.');
+        return;
+      }
+      const ext = format === 'JSON' ? 'json' : 'csv';
+      const url = URL.createObjectURL(new Blob([response.data]));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${reportResult.title.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.${ext}`;
+      a.click();
+      URL.revokeObjectURL(url);
+      notify('success', `Exported ${format} successfully.`);
+    } catch (err) {
+      notify('error', 'Export failed');
+    }
+  }
+
+  const catKeys = Object.keys(categories);
+  const currentSourceCols = customSources[customForm.data_source]?.columns || {};
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 className="text-2xl font-bold text-slate-900">Reports &amp; Analytics</h2>
+          <p className="text-sm text-slate-500">
+            28 core bicycle &amp; E-Cycle reports, dynamic custom report builder, and role-safe exports.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setBuilderOpen(true)}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
+        >
+          <Plus className="w-4 h-4" />
+          Custom Report Builder
+        </button>
+      </div>
+
+      {/* Top Filter Bar */}
+      <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {[
+            { id: 'TODAY', label: 'Today' },
+            { id: 'WEEK', label: 'This Week' },
+            { id: 'MONTH', label: 'This Month' },
+            { id: 'FY', label: 'Current FY' },
+            { id: 'CUSTOM', label: 'Custom' },
+          ].map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              onClick={() => handlePresetChange(p.id)}
+              className={`rounded-lg px-3 py-1.5 text-xs font-semibold border cursor-pointer ${
+                preset === p.id
+                  ? 'bg-[#0F3D91] text-white border-[#0F3D91]'
+                  : 'bg-white text-slate-600 border-slate-300'
+              }`}
+            >
+              {p.label}
+            </button>
+          ))}
+          <input
+            type="date"
+            value={fromDate}
+            onChange={(e) => {
+              setPreset('CUSTOM');
+              setFromDate(e.target.value);
+            }}
+            className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+          />
+          <input
+            type="date"
+            value={toDate}
+            onChange={(e) => {
+              setPreset('CUSTOM');
+              setToDate(e.target.value);
+            }}
+            className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Filter by Firm"
+            value={firmId}
+            onChange={(e) => setFirmId(e.target.value)}
+            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+          >
+            <option value="">All Firms</option>
+            {(profile?.firms || []).map((f) => (
+              <option key={f.id} value={f.id}>
+                {f.legal_name}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Report Scope"
+            value={scope}
+            onChange={(e) => setScope(e.target.value)}
+            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold"
+          >
+            <option value="SINGLE_SHOP">This Shop (Offline)</option>
+            <option value="ALL_SHOPS">All Shops Consolidated</option>
+          </select>
+
+          {activeReport && (
+            <button
+              type="button"
+              onClick={() => runReport(activeCat, activeReport)}
+              className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+            >
+              Refresh
+            </button>
+          )}
+        </div>
+      </div>
+
+      {feedback.text && (
+        <div
+          className={`flex items-center gap-2 rounded-lg border p-3 text-sm ${
+            feedback.type === 'error'
+              ? 'border-red-200 bg-red-50 text-red-700'
+              : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+          }`}
+        >
+          {feedback.type === 'error' ? (
+            <AlertCircle className="w-4 h-4 shrink-0" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+          )}
+          <span>{feedback.text}</span>
+        </div>
+      )}
+
+      {/* Saved Custom Templates Strip */}
+      {templates.length > 0 && (
+        <div className="bg-white rounded-xl border border-slate-200 p-3.5 flex flex-wrap items-center gap-2">
+          <span className="text-xs font-bold text-slate-500 uppercase mr-2">Saved Templates:</span>
+          {templates.map((tpl) => (
+            <span
+              key={tpl.id}
+              className="inline-flex items-center gap-1.5 rounded-full bg-blue-50 border border-blue-200 px-3 py-1 text-xs font-semibold text-[#0F3D91]"
+            >
+              <button
+                type="button"
+                onClick={() => handleRunCustomReport({ ...tpl.config_json, template_name: tpl.template_name })}
+                className="hover:underline cursor-pointer"
+              >
+                {tpl.template_name} ({tpl.data_source})
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDeleteTemplate(tpl.id)}
+                className="text-blue-400 hover:text-red-600 cursor-pointer"
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+
+      {/* 5 Category Tabs */}
+      <div className="border-b border-slate-200 flex flex-wrap gap-6">
+        {catKeys.map((k) => {
+          const cat = categories[k];
+          return (
+            <button
+              key={k}
+              type="button"
+              onClick={() => setActiveCat(k)}
+              className={`pb-3 text-sm font-semibold border-b-2 transition cursor-pointer ${
+                activeCat === k
+                  ? 'border-[#0F3D91] text-[#0F3D91]'
+                  : 'border-transparent text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              {cat.label} ({cat.reports.length})
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Report Cards Grid */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+        {(categories[activeCat]?.reports || []).map((rep) => {
+          const isSelected = activeReport?.key === rep.key;
+          return (
+            <button
+              key={rep.key}
+              type="button"
+              onClick={() => runReport(activeCat, rep)}
+              className={`text-left rounded-xl border p-4 transition cursor-pointer ${
+                isSelected
+                  ? 'border-[#0F3D91] bg-blue-50/70 ring-1 ring-[#0F3D91]/20'
+                  : 'border-slate-200 bg-white hover:border-slate-300'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-bold text-sm text-slate-900">{rep.title}</p>
+                {rep.ownerOnly && (
+                  <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" title="Owner / Cost Permission" />
+                )}
+              </div>
+              <p className="text-xs text-slate-500 mt-1">{rep.description}</p>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Report Output Panel */}
+      {reportResult && (
+        <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+            <div className="flex items-center gap-2">
+              <BarChart3 className="w-5 h-5 text-[#0F3D91]" />
+              <h3 className="text-base font-bold text-slate-900">{reportResult.title}</h3>
+              {reportResult.meta?.is_offline_snapshot && (
+                <span className="rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                  Offline Snapshot ({new Date(reportResult.meta.last_synced_at).toLocaleTimeString()})
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => handleExport('CSV')}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Export CSV
+              </button>
+              <button
+                type="button"
+                onClick={() => handleExport('JSON')}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                <FileJson className="w-3.5 h-3.5" />
+                Export JSON
+              </button>
+              <button
+                type="button"
+                onClick={() => handleExport('PRINT_HTML')}
+                className="inline-flex items-center gap-1 rounded-lg bg-[#0F3D91] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                Print / PDF
+              </button>
+            </div>
+          </div>
+
+          {/* Summary KPIs */}
+          {Object.keys(reportResult.summary_kpis || {}).length > 0 && (
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              {Object.entries(reportResult.summary_kpis).map(([k, v]) => (
+                <div key={k} className="rounded-lg bg-slate-50 border border-slate-200 p-3">
+                  <p className="text-[11px] uppercase text-slate-500 font-medium">
+                    {k.replace(/_/g, ' ')}
+                  </p>
+                  <p className="text-lg font-bold text-[#0F3D91] mt-0.5">
+                    {typeof v === 'number' && !k.includes('count') && !k.includes('pcs') && !k.includes('invoices') && !k.includes('bills') && !k.includes('variants')
+                      ? `₹${v.toLocaleString('en-IN')}`
+                      : v}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {loadingReport ? (
+            <p className="text-xs text-slate-500 py-4">Running report...</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left border border-slate-200 rounded-lg overflow-hidden">
+                <thead className="bg-slate-50 text-slate-500 uppercase">
+                  <tr>
+                    {(reportResult.columns || []).map((col) => (
+                      <th key={col.key} className="px-3 py-2.5">
+                        {col.label}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {(reportResult.rows || []).length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={(reportResult.columns || []).length || 1}
+                        className="px-3 py-6 text-center text-slate-500"
+                      >
+                        No matching records for the selected filters.
+                      </td>
+                    </tr>
+                  ) : (
+                    reportResult.rows.map((row, idx) => (
+                      <tr key={idx} className="hover:bg-slate-50">
+                        {reportResult.columns.map((col) => (
+                          <td key={col.key} className="px-3 py-2 text-slate-800">
+                            {row[col.key] ?? '—'}
+                          </td>
+                        ))}
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Custom Report Builder Modal */}
+      {builderOpen && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/40">
+          <div className="w-full max-w-lg bg-white h-full overflow-y-auto p-6 shadow-xl flex flex-col justify-between">
+            <div className="space-y-4">
+              <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+                <h3 className="text-lg font-bold text-slate-900">Custom Report Builder</h3>
+                <button
+                  type="button"
+                  onClick={() => setBuilderOpen(false)}
+                  className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Template Name (for saving)
+                </label>
+                <input
+                  type="text"
+                  value={customForm.template_name}
+                  onChange={(e) => setCustomForm({ ...customForm, template_name: e.target.value })}
+                  placeholder="e.g. Available E-Cycle Valuation"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Data Source</label>
+                <select
+                  value={customForm.data_source}
+                  onChange={(e) => {
+                    const ds = e.target.value;
+                    const cols = Object.keys(customSources[ds]?.columns || {}).slice(0, 4);
+                    setCustomForm({
+                      ...customForm,
+                      data_source: ds,
+                      columns: cols,
+                      group_by: '',
+                      agg_column: '',
+                    });
+                  }}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                >
+                  {Object.keys(customSources).map((ds) => (
+                    <option key={ds} value={ds}>
+                      {ds}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Select Columns
+                </label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {Object.entries(currentSourceCols).map(([colKey, colDef]) => (
+                    <label key={colKey} className="flex items-center gap-2 text-xs text-slate-700">
+                      <input
+                        type="checkbox"
+                        checked={customForm.columns.includes(colKey)}
+                        onChange={(e) => {
+                          const next = e.target.checked
+                            ? [...customForm.columns, colKey]
+                            : customForm.columns.filter((c) => c !== colKey);
+                          setCustomForm({ ...customForm, columns: next });
+                        }}
+                      />
+                      {colDef.label}
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Group By (optional)
+                  </label>
+                  <select
+                    value={customForm.group_by}
+                    onChange={(e) => setCustomForm({ ...customForm, group_by: e.target.value })}
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs bg-white"
+                  >
+                    <option value="">None (Detailed Rows)</option>
+                    {Object.entries(currentSourceCols).map(([colKey, colDef]) => (
+                      <option key={colKey} value={colKey}>
+                        {colDef.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Aggregation
+                  </label>
+                  <select
+                    value={customForm.agg_func}
+                    onChange={(e) => setCustomForm({ ...customForm, agg_func: e.target.value })}
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs bg-white"
+                  >
+                    <option value="COUNT">COUNT</option>
+                    <option value="SUM">SUM</option>
+                    <option value="AVG">AVG</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div className="pt-4 border-t border-slate-200 flex gap-2">
+              <button
+                type="button"
+                onClick={handleSaveTemplate}
+                className="flex-1 rounded-lg border border-[#0F3D91] px-4 py-2 text-xs font-semibold text-[#0F3D91] hover:bg-blue-50 cursor-pointer"
+              >
+                Save as Template
+              </button>
+              <button
+                type="button"
+                onClick={() => handleRunCustomReport(customForm)}
+                className="flex-1 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
+              >
+                Run Preview
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function ReportsPage() {
+  return (
+    <AppShell>
+      {({ profile }) => <ReportsContent profile={profile} />}
+    </AppShell>
+  );
+}
