@@ -9,6 +9,7 @@ import {
   Layers,
   LayoutDashboard,
   LogOut,
+  ShieldCheck,
   ShoppingBag,
   Store,
   Truck,
@@ -27,6 +28,7 @@ const NAV_ITEMS = [
   { to: '/suppliers', label: 'Suppliers', icon: Truck },
   { to: '/customers', label: 'Customers', icon: UserCheck },
   { to: '/reports', label: 'Reports', icon: BarChart3 },
+  { to: '/security', label: 'Backup & Security', icon: ShieldCheck, ownerOnly: true },
 ];
 
 export default function AppShell({ children }) {
@@ -36,6 +38,7 @@ export default function AppShell({ children }) {
   const [selectedShopId, setSelectedShopId] = useState('');
   const [activeFirmId, setActiveFirmId] = useState('');
   const [switchingFirm, setSwitchingFirm] = useState(false);
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -46,6 +49,12 @@ export default function AppShell({ children }) {
       setSelectedShopId(data.active_shop?.id || '');
       setActiveFirmId(data.active_firm_id || data.firms?.[0]?.id || '');
       setError('');
+      if (data.user?.role === 'OWNER') {
+        apiClient
+          .get('/security/status')
+          .then((res) => setPendingSyncCount(res.data.pending_sync_count || 0))
+          .catch(() => {});
+      }
     } catch (err) {
       if (err.response?.status === 401 || err.response?.status === 403) {
         localStorage.removeItem('token');
@@ -72,6 +81,17 @@ export default function AppShell({ children }) {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [navigate]);
+
+  // Exit Safety Lock: warn if pending offline sync records exist
+  useEffect(() => {
+    if (pendingSyncCount <= 0) return undefined;
+    function onBeforeUnload(e) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [pendingSyncCount]);
 
   async function handleFirmSwitch(newFirmId) {
     if (!newFirmId || newFirmId === activeFirmId) return;
@@ -178,6 +198,18 @@ export default function AppShell({ children }) {
             </select>
           </div>
 
+          <span
+            title="Exit Safety Lock monitors pending offline sync records"
+            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
+              pendingSyncCount > 0
+                ? 'bg-blue-50 border-blue-200 text-[#0F3D91]'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+            }`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            {pendingSyncCount > 0 ? `Safety Lock (${pendingSyncCount} Pending Sync)` : 'Safe to Exit'}
+          </span>
+
           <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 border border-amber-200 px-3 py-1 text-xs font-semibold text-amber-800">
             <Clock className="w-3.5 h-3.5" />
             {trialDays} Trial {trialDays === 1 ? 'Day' : 'Days'} Left
@@ -200,7 +232,7 @@ export default function AppShell({ children }) {
           <p className="px-3 pb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
             Navigation
           </p>
-          {NAV_ITEMS.map((item) => {
+          {NAV_ITEMS.filter((item) => !item.ownerOnly || profile?.user?.role === 'OWNER').map((item) => {
             const Icon = item.icon;
             const active =
               location.pathname === item.to ||

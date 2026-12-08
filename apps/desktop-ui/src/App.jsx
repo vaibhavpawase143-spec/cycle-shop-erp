@@ -10,6 +10,7 @@ import StockPage from './pages/StockPage';
 import SuppliersPage from './pages/SuppliersPage';
 import CustomersPage from './pages/CustomersPage';
 import ReportsPage from './pages/ReportsPage';
+import SecurityBackupPage from './pages/SecurityBackupPage';
 
 function ProtectedRoute({ children }) {
   const token = localStorage.getItem('token');
@@ -101,6 +102,14 @@ export default function App() {
         element={
           <ProtectedRoute>
             <ReportsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/security"
+        element={
+          <ProtectedRoute>
+            <SecurityBackupPage />
           </ProtectedRoute>
         }
       />

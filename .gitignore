@@ -12,6 +12,7 @@ build/
 # Logs & Binaries
 *.log
 *.exe
+backups/
 
 # OS files
 .DS_Store
