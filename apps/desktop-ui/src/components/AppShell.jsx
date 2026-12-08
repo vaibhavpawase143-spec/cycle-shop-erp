@@ -39,6 +39,8 @@ export default function AppShell({ children }) {
   const [activeFirmId, setActiveFirmId] = useState('');
   const [switchingFirm, setSwitchingFirm] = useState(false);
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const [autoBackupOnClose, setAutoBackupOnClose] = useState(true);
+  const [safeExiting, setSafeExiting] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -52,7 +54,10 @@ export default function AppShell({ children }) {
       if (data.user?.role === 'OWNER') {
         apiClient
           .get('/security/status')
-          .then((res) => setPendingSyncCount(res.data.pending_sync_count || 0))
+          .then((res) => {
+            setPendingSyncCount(res.data.pending_sync_count || 0);
+            setAutoBackupOnClose(res.data.auto_backup_on_close ?? true);
+          })
           .catch(() => {});
       }
     } catch (err) {
@@ -82,16 +87,50 @@ export default function AppShell({ children }) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [navigate]);
 
-  // Exit Safety Lock: warn if pending offline sync records exist
+  // Exit Safety Lock + Automatic Local & Google Drive Backup on Software Close
   useEffect(() => {
-    if (pendingSyncCount <= 0) return undefined;
     function onBeforeUnload(e) {
-      e.preventDefault();
-      e.returnValue = '';
+      if (pendingSyncCount > 0) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    }
+    function onPageHide() {
+      const token = localStorage.getItem('token');
+      if (token && autoBackupOnClose && profile?.user?.role === 'OWNER') {
+        fetch('http://localhost:5000/api/security/backup/auto-close', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ trigger: 'pagehide' }),
+          keepalive: true,
+        }).catch(() => {});
+      }
     }
     window.addEventListener('beforeunload', onBeforeUnload);
-    return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [pendingSyncCount]);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, [pendingSyncCount, autoBackupOnClose, profile?.user?.role]);
+
+  async function handleSafeExitAndBackup() {
+    setSafeExiting(true);
+    try {
+      const { data } = await apiClient.post('/security/backup/auto-close');
+      alert(
+        `Safe Exit Backup Complete!\nLocal: ${data.backup.file_name}\nCloud: ${data.backup.cloud_upload_status}`
+      );
+      await loadProfile();
+    } catch (err) {
+      alert(err.response?.data?.error || 'Safe Exit backup failed');
+    } finally {
+      setSafeExiting(false);
+    }
+  }
 
   async function handleFirmSwitch(newFirmId) {
     if (!newFirmId || newFirmId === activeFirmId) return;
@@ -209,6 +248,18 @@ export default function AppShell({ children }) {
             <ShieldCheck className="w-3.5 h-3.5" />
             {pendingSyncCount > 0 ? `Safety Lock (${pendingSyncCount} Pending Sync)` : 'Safe to Exit'}
           </span>
+
+          {profile?.user?.role === 'OWNER' && (
+            <button
+              type="button"
+              disabled={safeExiting}
+              onClick={handleSafeExitAndBackup}
+              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              {safeExiting ? 'Backing up...' : 'Safe Exit & Backup'}
+            </button>
+          )}
 
           <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 border border-amber-200 px-3 py-1 text-xs font-semibold text-amber-800">
             <Clock className="w-3.5 h-3.5" />

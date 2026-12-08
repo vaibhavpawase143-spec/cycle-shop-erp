@@ -3,11 +3,15 @@ import {
   AlertCircle,
   AlertTriangle,
   CheckCircle2,
+  Cloud,
+  CloudOff,
   DatabaseBackup,
   HardDrive,
   Lock,
   RefreshCw,
   ShieldCheck,
+  Unlink,
+  X,
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
@@ -22,10 +26,21 @@ const TABS = [
 function SecurityBackupContent() {
   const [activeTab, setActiveTab] = useState('backup');
   const [status, setStatus] = useState(null);
+  const [gdrive, setGdrive] = useState({
+    is_connected: false,
+    linked_email: null,
+    drive_folder_name: null,
+    auto_backup_on_close: true,
+    pending_upload_count: 0,
+  });
   const [backups, setBackups] = useState([]);
   const [auditLogs, setAuditLogs] = useState([]);
   const [feedback, setFeedback] = useState({ type: '', text: '' });
   const [runningBackup, setRunningBackup] = useState(false);
+
+  // Google Drive local link modal
+  const [linkModalOpen, setLinkModalOpen] = useState(false);
+  const [linkEmail, setLinkEmail] = useState('');
 
   // Restore Wizard state
   const [restoreForm, setRestoreForm] = useState({
@@ -45,8 +60,9 @@ function SecurityBackupContent() {
 
   async function loadAll() {
     try {
-      const [stRes, logsRes, auditRes] = await Promise.all([
+      const [stRes, gdRes, logsRes, auditRes] = await Promise.all([
         apiClient.get('/security/status'),
+        apiClient.get('/security/gdrive/status'),
         apiClient.get('/security/backup/logs'),
         apiClient.get('/security/audit-logs', {
           params: {
@@ -56,6 +72,7 @@ function SecurityBackupContent() {
         }),
       ]);
       setStatus(stRes.data);
+      setGdrive(gdRes.data);
       const list = logsRes.data.backups || [];
       setBackups(list);
       setAuditLogs(auditRes.data.audit_logs || []);
@@ -81,12 +98,76 @@ function SecurityBackupContent() {
       await loadAll();
       notify(
         'success',
-        `AES-256-GCM encrypted backup created: ${data.backup.file_name} (${data.backup.file_size_bytes} bytes).`
+        `AES-256-GCM encrypted backup created: ${data.backup.file_name} (Cloud: ${data.backup.cloud_upload_status}).`
       );
     } catch (err) {
       notify('error', err.response?.data?.error || 'Backup creation failed');
     } finally {
       setRunningBackup(false);
+    }
+  }
+
+  async function handleLinkGoogleDrive() {
+    try {
+      const { data } = await apiClient.get('/security/gdrive/auth-url');
+      if (data.oauth_configured && data.auth_url) {
+        window.location.href = data.auth_url;
+        return;
+      }
+      setLinkModalOpen(true);
+    } catch (err) {
+      setLinkModalOpen(true);
+    }
+  }
+
+  async function handleLinkLocalSubmit(e) {
+    e.preventDefault();
+    try {
+      const { data } = await apiClient.post('/security/gdrive/link-local', {
+        linked_email: linkEmail.trim(),
+      });
+      setLinkModalOpen(false);
+      setLinkEmail('');
+      await loadAll();
+      notify(
+        'success',
+        `Google Drive linked (${data.config.linked_email} → ${data.config.drive_folder_name}).`
+      );
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Failed to link Google Drive');
+    }
+  }
+
+  async function handleDisconnectDrive() {
+    try {
+      await apiClient.post('/security/gdrive/disconnect');
+      await loadAll();
+      notify('success', 'Google Drive disconnected.');
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Failed to disconnect Google Drive');
+    }
+  }
+
+  async function handleToggleAutoClose(nextVal) {
+    try {
+      await apiClient.patch('/security/gdrive/settings', { auto_backup_on_close: nextVal });
+      await loadAll();
+      notify(
+        'success',
+        `Auto-Backup on Software Close turned ${nextVal ? 'ON' : 'OFF'}.`
+      );
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Failed to update Auto-Backup setting');
+    }
+  }
+
+  async function handleRetryPendingUploads() {
+    try {
+      const { data } = await apiClient.post('/security/gdrive/retry-pending');
+      await loadAll();
+      notify('success', `Uploaded ${data.uploaded_count} pending backup(s) to Google Drive.`);
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Failed to sync pending backups');
     }
   }
 
@@ -143,7 +224,7 @@ function SecurityBackupContent() {
         <div>
           <h2 className="text-2xl font-bold text-slate-900">Backup, Restore &amp; Data Security</h2>
           <p className="text-sm text-slate-500">
-            AES-256-GCM encrypted local snapshots, Monthly DR verification, Selective/PITR restore &amp; tamper-proof audit trail.
+            AES-256-GCM encrypted local snapshots, Google Drive cloud backup, Monthly DR verification &amp; tamper-proof audit trail.
           </p>
         </div>
 
@@ -196,6 +277,85 @@ function SecurityBackupContent() {
       {/* TAB 1: Backup & Health */}
       {activeTab === 'backup' && (
         <div className="space-y-5">
+          {/* Google Drive Cloud Backup Card */}
+          <div className="bg-white rounded-xl border border-blue-200 p-5 flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <div
+                className={`w-10 h-10 rounded-lg flex items-center justify-center ${
+                  gdrive.is_connected ? 'bg-emerald-50 text-emerald-700' : 'bg-blue-50 text-[#0F3D91]'
+                }`}
+              >
+                {gdrive.is_connected ? <Cloud className="w-5 h-5" /> : <CloudOff className="w-5 h-5" />}
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Google Drive Cloud Backup{' '}
+                  {gdrive.is_connected ? (
+                    <span className="ml-1 rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] text-emerald-700">
+                      Connected
+                    </span>
+                  ) : (
+                    <span className="ml-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-600">
+                      Not Linked
+                    </span>
+                  )}
+                </h3>
+                {gdrive.is_connected ? (
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    Account: <strong>{gdrive.linked_email}</strong> &bull; Folder:{' '}
+                    <span className="font-mono">{gdrive.drive_folder_name}</span>
+                  </p>
+                ) : (
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Link your Google Drive to automatically mirror AES-256 encrypted backups on software close.
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(gdrive.auto_backup_on_close)}
+                  onChange={(e) => handleToggleAutoClose(e.target.checked)}
+                />
+                Auto-Backup on Software Close
+              </label>
+
+              {gdrive.is_connected ? (
+                <>
+                  {gdrive.pending_upload_count > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleRetryPendingUploads}
+                      className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                    >
+                      Sync Pending ({gdrive.pending_upload_count}) to Drive
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleDisconnectDrive}
+                    className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 cursor-pointer"
+                  >
+                    <Unlink className="w-3.5 h-3.5" />
+                    Disconnect
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleLinkGoogleDrive}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
+                >
+                  <Cloud className="w-4 h-4" />
+                  Link Google Drive
+                </button>
+              )}
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
             <div className="bg-white rounded-xl border border-slate-200 p-4">
               <p className="text-xs font-medium text-slate-500 uppercase">Last Local Backup</p>
@@ -241,9 +401,9 @@ function SecurityBackupContent() {
             <table className="w-full text-xs text-left">
               <thead className="bg-slate-50 border-b border-slate-200 uppercase text-slate-500">
                 <tr>
-                  <th className="px-4 py-3">Backup File</th>
-                  <th className="px-4 py-3">Size &amp; Algo</th>
-                  <th className="px-4 py-3">SHA-256 Checksum</th>
+                  <th className="px-4 py-3">Backup File &amp; Trigger</th>
+                  <th className="px-4 py-3">Local Status</th>
+                  <th className="px-4 py-3">Google Drive Status</th>
                   <th className="px-4 py-3">DR Status</th>
                 </tr>
               </thead>
@@ -259,14 +419,29 @@ function SecurityBackupContent() {
                     <tr key={b.id}>
                       <td className="px-4 py-3">
                         <p className="font-mono font-bold text-slate-900">{b.file_name}</p>
-                        <p className="text-slate-500">{new Date(b.created_at).toLocaleString()}</p>
+                        <p className="text-slate-500">
+                          {new Date(b.created_at).toLocaleString()} &bull; {b.trigger_source || 'MANUAL'}
+                        </p>
                       </td>
                       <td className="px-4 py-3">
-                        {(Number(b.file_size_bytes) / 1024).toFixed(2)} KB &bull;{' '}
-                        <span className="font-semibold text-emerald-700">{b.encryption_algo}</span>
+                        <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 font-semibold text-emerald-700">
+                          LOCAL VERIFIED ({(Number(b.file_size_bytes) / 1024).toFixed(1)} KB)
+                        </span>
                       </td>
-                      <td className="px-4 py-3 font-mono text-[11px] text-slate-500">
-                        {b.checksum_hash.slice(0, 16)}...
+                      <td className="px-4 py-3">
+                        {b.cloud_upload_status === 'UPLOADED' ? (
+                          <span className="rounded-full bg-blue-50 border border-blue-200 px-2.5 py-0.5 font-semibold text-[#0F3D91]">
+                            GOOGLE DRIVE UPLOADED
+                          </span>
+                        ) : b.cloud_upload_status === 'PENDING_UPLOAD' ? (
+                          <span className="rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 font-semibold text-amber-800">
+                            PENDING UPLOAD
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-slate-100 px-2.5 py-0.5 font-semibold text-slate-600">
+                            NOT LINKED
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-3">
                         <span
@@ -479,6 +654,53 @@ function SecurityBackupContent() {
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {/* Link Google Drive Modal (Local/Dev Mode when GOOGLE_CLIENT_ID is not set) */}
+      {linkModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
+          <form
+            onSubmit={handleLinkLocalSubmit}
+            className="bg-white rounded-xl max-w-md w-full p-6 space-y-4 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-bold text-slate-900">Link Google Drive Account</h3>
+              <button
+                type="button"
+                onClick={() => setLinkModalOpen(false)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-500">
+              Enter your Gmail address to link your shop&apos;s Google Drive backup folder (<code>CyclePro_Backups_...</code>).
+            </p>
+            <input
+              type="email"
+              required
+              value={linkEmail}
+              onChange={(e) => setLinkEmail(e.target.value)}
+              placeholder="e.g. patilcycles@gmail.com"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setLinkModalOpen(false)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white cursor-pointer"
+              >
+                Connect Google Drive
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

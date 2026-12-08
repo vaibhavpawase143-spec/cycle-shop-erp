@@ -3,21 +3,40 @@ const { authenticateJwt } = require('../middleware/authRls');
 const {
   getSecurityStatus,
   createBackupNow,
+  autoCloseBackup,
   listBackupLogs,
   verifyBackupDr,
   restoreBackup,
   listAuditLogs,
+  getGdriveStatus,
+  getGdriveAuthUrl,
+  handleGdriveCallback,
+  linkGdriveLocal,
+  disconnectGdrive,
+  updateGdriveSettings,
+  retryPendingUploads,
 } = require('../controllers/security.controller');
 
 const router = express.Router();
+
+// OAuth2 redirect callback from Google (authenticated via HMAC-signed state)
+router.get('/gdrive/callback', handleGdriveCallback);
 
 router.use(authenticateJwt);
 
 router.get('/status', getSecurityStatus);
 router.post('/backup/now', createBackupNow);
+router.post('/backup/auto-close', autoCloseBackup);
 router.get('/backup/logs', listBackupLogs);
 router.post('/backup/verify/:id', verifyBackupDr);
 router.post('/backup/restore', restoreBackup);
 router.get('/audit-logs', listAuditLogs);
+
+router.get('/gdrive/status', getGdriveStatus);
+router.get('/gdrive/auth-url', getGdriveAuthUrl);
+router.post('/gdrive/link-local', linkGdriveLocal);
+router.post('/gdrive/disconnect', disconnectGdrive);
+router.patch('/gdrive/settings', updateGdriveSettings);
+router.post('/gdrive/retry-pending', retryPendingUploads);
 
 module.exports = router;

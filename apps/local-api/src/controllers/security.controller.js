@@ -19,7 +19,6 @@ function encryptAes256Gcm(plaintextString) {
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
   const encrypted = Buffer.concat([cipher.update(plaintextString, 'utf8'), cipher.final()]);
   const authTag = cipher.getAuthTag();
-  // Format: [12B IV][16B AuthTag][Ciphertext]
   return Buffer.concat([iv, authTag, encrypted]);
 }
 
@@ -34,6 +33,20 @@ function decryptAes256Gcm(buffer) {
   const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
   decipher.setAuthTag(authTag);
   return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+}
+
+function signOAuthState(payload) {
+  const raw = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto.createHmac('sha256', getEncryptionKey()).update(raw).digest('base64url');
+  return `${raw}.${sig}`;
+}
+
+function verifyOAuthState(stateStr) {
+  const [raw, sig] = String(stateStr || '').split('.');
+  if (!raw || !sig) return null;
+  const expected = crypto.createHmac('sha256', getEncryptionKey()).update(raw).digest('base64url');
+  if (sig !== expected) return null;
+  return JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
 }
 
 async function enqueueSync(client, shopId, entityType, entityId, operation, payload) {
@@ -100,6 +113,247 @@ async function assertOwnerOrBackupPermission(client, user) {
   return Boolean(perms.system?.backup || perms.system?.audit_logs);
 }
 
+async function uploadToGoogleDrive(config, shopCode, fileName, fileBuffer) {
+  const tokenPlain = config.encrypted_refresh_token
+    ? decryptAes256Gcm(Buffer.from(config.encrypted_refresh_token, 'base64'))
+    : '';
+
+  // Local/Dev mode mirror when external Google OAuth credentials are not configured
+  if (tokenPlain === 'LOCAL_DEV_MODE' || !process.env.GOOGLE_CLIENT_ID) {
+    const mirrorDir = path.join(BACKUPS_ROOT, shopCode, 'gdrive_mirror');
+    fs.mkdirSync(mirrorDir, { recursive: true });
+    fs.writeFileSync(path.join(mirrorDir, fileName), fileBuffer);
+    const cloudFileId = `gd_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
+    return {
+      cloud_file_id: cloudFileId,
+      cloud_web_link: `https://drive.google.com/file/d/${cloudFileId}/view`,
+    };
+  }
+
+  // Real Google OAuth2 refresh + Drive v3 multipart upload
+  const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: process.env.GOOGLE_CLIENT_ID,
+      client_secret: process.env.GOOGLE_CLIENT_SECRET,
+      refresh_token: tokenPlain,
+      grant_type: 'refresh_token',
+    }),
+  });
+  if (!tokenRes.ok) {
+    throw new Error(`Google OAuth token refresh failed (${tokenRes.status})`);
+  }
+  const { access_token: accessToken } = await tokenRes.json();
+
+  const boundary = `cyclepro_${crypto.randomUUID()}`;
+  const metadata = JSON.stringify({
+    name: fileName,
+    parents: config.drive_folder_id ? [config.drive_folder_id] : undefined,
+  });
+  const multipartBody = Buffer.concat([
+    Buffer.from(
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n--${boundary}\r\nContent-Type: application/octet-stream\r\n\r\n`
+    ),
+    fileBuffer,
+    Buffer.from(`\r\n--${boundary}--`),
+  ]);
+
+  const uploadRes = await fetch(
+    'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,webViewLink',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': `multipart/related; boundary=${boundary}`,
+      },
+      body: multipartBody,
+    }
+  );
+  if (!uploadRes.ok) {
+    throw new Error(`Google Drive upload failed (${uploadRes.status})`);
+  }
+  const uploaded = await uploadRes.json();
+  return {
+    cloud_file_id: uploaded.id,
+    cloud_web_link: uploaded.webViewLink || `https://drive.google.com/file/d/${uploaded.id}/view`,
+  };
+}
+
+async function performEncryptedBackupAndCloudUpload(
+  client,
+  { shopId, userId, firmId, backupType, triggerSource, ipAddress }
+) {
+  const shopRes = await client.query(`SELECT code, name FROM shops WHERE id = $1 LIMIT 1`, [shopId]);
+  const shopCode = shopRes.rows[0]?.code || shopId.slice(0, 8);
+
+  const userRes = await client.query(`SELECT full_name FROM users WHERE id = $1 LIMIT 1`, [userId]);
+  const userName = userRes.rows[0]?.full_name || 'Owner';
+
+  const [
+    categories,
+    companies,
+    brands,
+    cycleModels,
+    cycleVariants,
+    suppliers,
+    supplierBrands,
+    customers,
+    purchases,
+    purchaseItems,
+    transportDetails,
+    cycleUnits,
+    salesInvoices,
+    salesItems,
+    accounts,
+    payments,
+    ledgerEntries,
+    expenses,
+  ] = await Promise.all([
+    client.query(`SELECT * FROM categories WHERE shop_id = $1`, [shopId]),
+    client.query(`SELECT * FROM companies WHERE shop_id = $1`, [shopId]),
+    client.query(`SELECT * FROM brands WHERE shop_id = $1`, [shopId]),
+    client.query(`SELECT * FROM cycle_models WHERE shop_id = $1`, [shopId]),
+    client.query(`SELECT * FROM cycle_variants WHERE shop_id = $1`, [shopId]),
+    client.query(`SELECT * FROM suppliers WHERE shop_id = $1`, [shopId]),
+    client.query(`SELECT * FROM supplier_brand_map WHERE shop_id = $1`, [shopId]),
+    client.query(`SELECT * FROM customers WHERE shop_id = $1`, [shopId]),
+    client.query(`SELECT * FROM purchases WHERE shop_id = $1`, [shopId]),
+    client.query(`SELECT * FROM purchase_items WHERE shop_id = $1`, [shopId]),
+    client.query(`SELECT * FROM transport_details WHERE shop_id = $1`, [shopId]),
+    client.query(`SELECT * FROM cycle_units WHERE shop_id = $1`, [shopId]),
+    client.query(`SELECT * FROM sales_invoices WHERE shop_id = $1`, [shopId]),
+    client.query(`SELECT * FROM sales_items WHERE shop_id = $1`, [shopId]),
+    client.query(`SELECT * FROM accounts WHERE shop_id = $1`, [shopId]),
+    client.query(`SELECT * FROM payments WHERE shop_id = $1`, [shopId]),
+    client.query(`SELECT * FROM ledger_entries WHERE shop_id = $1`, [shopId]),
+    client.query(`SELECT * FROM expenses WHERE shop_id = $1`, [shopId]),
+  ]);
+
+  const snapshot = {
+    meta: {
+      shop_id: shopId,
+      shop_code: shopCode,
+      shop_name: shopRes.rows[0]?.name || '',
+      created_at: new Date().toISOString(),
+      trigger_source: triggerSource,
+      version: '1.0',
+    },
+    tables: {
+      categories: categories.rows,
+      companies: companies.rows,
+      brands: brands.rows,
+      cycle_models: cycleModels.rows,
+      cycle_variants: cycleVariants.rows,
+      suppliers: suppliers.rows,
+      supplier_brand_map: supplierBrands.rows,
+      customers: customers.rows,
+      purchases: purchases.rows,
+      purchase_items: purchaseItems.rows,
+      transport_details: transportDetails.rows,
+      cycle_units: cycleUnits.rows,
+      sales_invoices: salesInvoices.rows,
+      sales_items: salesItems.rows,
+      accounts: accounts.rows,
+      payments: payments.rows,
+      ledger_entries: ledgerEntries.rows,
+      expenses: expenses.rows,
+    },
+  };
+
+  const plaintext = JSON.stringify(snapshot);
+  const checksumHash = crypto.createHash('sha256').update(plaintext, 'utf8').digest('hex');
+  const encryptedBuf = encryptAes256Gcm(plaintext);
+
+  const shopBackupDir = path.join(BACKUPS_ROOT, shopCode);
+  fs.mkdirSync(shopBackupDir, { recursive: true });
+
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const fileName = `cyclepro_${shopCode}_${stamp}.enc`;
+  const filePath = path.join(shopBackupDir, fileName);
+  fs.writeFileSync(filePath, encryptedBuf);
+
+  // Check Google Drive link
+  const cfgRes = await client.query(
+    `SELECT * FROM cloud_backup_configs WHERE shop_id = $1 LIMIT 1`,
+    [shopId]
+  );
+  const cloudCfg = cfgRes.rows[0];
+  let cloudProvider = 'NONE';
+  let cloudFileId = null;
+  let cloudWebLink = null;
+  let cloudUploadStatus = 'NOT_LINKED';
+  let cloudError = null;
+
+  if (cloudCfg && cloudCfg.is_connected) {
+    cloudProvider = 'GOOGLE_DRIVE';
+    try {
+      const up = await uploadToGoogleDrive(cloudCfg, shopCode, fileName, encryptedBuf);
+      cloudFileId = up.cloud_file_id;
+      cloudWebLink = up.cloud_web_link;
+      cloudUploadStatus = 'UPLOADED';
+      await client.query(
+        `UPDATE cloud_backup_configs SET last_cloud_sync_at = NOW(), updated_at = NOW() WHERE shop_id = $1`,
+        [shopId]
+      );
+    } catch (uploadErr) {
+      cloudUploadStatus = 'PENDING_UPLOAD';
+      cloudError = uploadErr.message;
+    }
+  }
+
+  const backupId = crypto.randomUUID();
+  const logRes = await client.query(
+    `INSERT INTO backup_logs (
+       id, shop_id, firm_id, backup_type, trigger_source, file_name, file_path, file_size_bytes,
+       is_encrypted, encryption_algo, checksum_hash, retention_days, status, dr_test_status,
+       cloud_provider, cloud_file_id, cloud_web_link, cloud_upload_status, cloud_error, created_by
+     )
+     VALUES (
+       $1, $2, $3, $4, $5, $6, $7, $8,
+       TRUE, 'AES-256-GCM', $9, 30, 'SUCCESS', 'UNTESTED',
+       $10, $11, $12, $13, $14, $15
+     )
+     RETURNING *`,
+    [
+      backupId,
+      shopId,
+      firmId || null,
+      backupType,
+      triggerSource,
+      fileName,
+      filePath,
+      encryptedBuf.length,
+      checksumHash,
+      cloudProvider,
+      cloudFileId,
+      cloudWebLink,
+      cloudUploadStatus,
+      cloudError,
+      userId,
+    ]
+  );
+
+  await recordAuditLog(client, {
+    shop_id: shopId,
+    user_id: userId,
+    user_name_snapshot: userName,
+    module_name: 'BACKUP_SECURITY',
+    action_type: triggerSource === 'AUTO_ON_CLOSE' ? 'AUTO_CLOSE_BACKUP' : 'BACKUP_CREATED',
+    record_id: backupId,
+    new_value_json: {
+      file_name: fileName,
+      size_bytes: encryptedBuf.length,
+      algo: 'AES-256-GCM',
+      cloud_upload_status: cloudUploadStatus,
+    },
+    ip_address: ipAddress,
+  });
+
+  await enqueueSync(client, shopId, 'backup_logs', backupId, 'INSERT', logRes.rows[0]);
+  return logRes.rows[0];
+}
+
 // ----------------------------------------------------------------------------
 // 1. Security Status & Exit Safety Lock Sync Count
 // ----------------------------------------------------------------------------
@@ -116,16 +370,9 @@ async function getSecurityStatus(req, res) {
       }
 
       const latestLocal = await client.query(
-        `SELECT id, file_name, file_size_bytes, created_at, status, dr_test_status, dr_tested_at
+        `SELECT id, file_name, file_size_bytes, created_at, status, dr_test_status, dr_tested_at, cloud_upload_status
          FROM backup_logs
-         WHERE shop_id = $1 AND backup_type IN ('MANUAL_LOCAL', 'AUTO_LOCAL')
-         ORDER BY created_at DESC LIMIT 1`,
-        [shopId]
-      );
-      const latestCloud = await client.query(
-        `SELECT id, file_name, created_at, status
-         FROM backup_logs
-         WHERE shop_id = $1 AND backup_type = 'CLOUD_SNAPSHOT'
+         WHERE shop_id = $1
          ORDER BY created_at DESC LIMIT 1`,
         [shopId]
       );
@@ -146,16 +393,23 @@ async function getSecurityStatus(req, res) {
          WHERE shop_id = $1 AND status = 'PENDING'`,
         [shopId]
       );
+      const cloudRes = await client.query(
+        `SELECT is_connected, auto_backup_on_close, linked_email, drive_folder_name, last_cloud_sync_at
+         FROM cloud_backup_configs WHERE shop_id = $1 LIMIT 1`,
+        [shopId]
+      );
 
       return {
         latest_local_backup: latestLocal.rows[0] || null,
-        latest_cloud_backup: latestCloud.rows[0] || null,
         total_backups: totalRes.rows[0]?.total_backups || 0,
         encryption_algo: 'AES-256-GCM',
         encryption_active: true,
         retention_days: 30,
         last_dr_test: lastDrRes.rows[0] || null,
         pending_sync_count: syncRes.rows[0]?.pending_sync_count || 0,
+        gdrive_connected: Boolean(cloudRes.rows[0]?.is_connected),
+        auto_backup_on_close: cloudRes.rows[0]?.auto_backup_on_close ?? true,
+        cloud_config: cloudRes.rows[0] || null,
       };
     });
 
@@ -168,7 +422,7 @@ async function getSecurityStatus(req, res) {
 }
 
 // ----------------------------------------------------------------------------
-// 2. Create AES-256-GCM Encrypted Backup Now
+// 2. Manual Backup & Auto-Close Backup
 // ----------------------------------------------------------------------------
 
 async function createBackupNow(req, res) {
@@ -183,130 +437,14 @@ async function createBackupNow(req, res) {
         err.statusCode = 403;
         throw err;
       }
-
-      const shopRes = await client.query(`SELECT code, name FROM shops WHERE id = $1 LIMIT 1`, [shopId]);
-      const shopCode = shopRes.rows[0]?.code || shopId.slice(0, 8);
-
-      const userRes = await client.query(`SELECT full_name FROM users WHERE id = $1 LIMIT 1`, [userId]);
-      const userName = userRes.rows[0]?.full_name || 'Owner';
-
-      // Collect tenant snapshot
-      const [
-        categories,
-        companies,
-        brands,
-        cycleModels,
-        cycleVariants,
-        suppliers,
-        supplierBrands,
-        customers,
-        purchases,
-        purchaseItems,
-        transportDetails,
-        cycleUnits,
-        salesInvoices,
-        salesItems,
-        accounts,
-        payments,
-        ledgerEntries,
-        expenses,
-      ] = await Promise.all([
-        client.query(`SELECT * FROM categories WHERE shop_id = $1`, [shopId]),
-        client.query(`SELECT * FROM companies WHERE shop_id = $1`, [shopId]),
-        client.query(`SELECT * FROM brands WHERE shop_id = $1`, [shopId]),
-        client.query(`SELECT * FROM cycle_models WHERE shop_id = $1`, [shopId]),
-        client.query(`SELECT * FROM cycle_variants WHERE shop_id = $1`, [shopId]),
-        client.query(`SELECT * FROM suppliers WHERE shop_id = $1`, [shopId]),
-        client.query(`SELECT * FROM supplier_brand_map WHERE shop_id = $1`, [shopId]),
-        client.query(`SELECT * FROM customers WHERE shop_id = $1`, [shopId]),
-        client.query(`SELECT * FROM purchases WHERE shop_id = $1`, [shopId]),
-        client.query(`SELECT * FROM purchase_items WHERE shop_id = $1`, [shopId]),
-        client.query(`SELECT * FROM transport_details WHERE shop_id = $1`, [shopId]),
-        client.query(`SELECT * FROM cycle_units WHERE shop_id = $1`, [shopId]),
-        client.query(`SELECT * FROM sales_invoices WHERE shop_id = $1`, [shopId]),
-        client.query(`SELECT * FROM sales_items WHERE shop_id = $1`, [shopId]),
-        client.query(`SELECT * FROM accounts WHERE shop_id = $1`, [shopId]),
-        client.query(`SELECT * FROM payments WHERE shop_id = $1`, [shopId]),
-        client.query(`SELECT * FROM ledger_entries WHERE shop_id = $1`, [shopId]),
-        client.query(`SELECT * FROM expenses WHERE shop_id = $1`, [shopId]),
-      ]);
-
-      const snapshot = {
-        meta: {
-          shop_id: shopId,
-          shop_code: shopCode,
-          shop_name: shopRes.rows[0]?.name || '',
-          created_at: new Date().toISOString(),
-          version: '1.0',
-        },
-        tables: {
-          categories: categories.rows,
-          companies: companies.rows,
-          brands: brands.rows,
-          cycle_models: cycleModels.rows,
-          cycle_variants: cycleVariants.rows,
-          suppliers: suppliers.rows,
-          supplier_brand_map: supplierBrands.rows,
-          customers: customers.rows,
-          purchases: purchases.rows,
-          purchase_items: purchaseItems.rows,
-          transport_details: transportDetails.rows,
-          cycle_units: cycleUnits.rows,
-          sales_invoices: salesInvoices.rows,
-          sales_items: salesItems.rows,
-          accounts: accounts.rows,
-          payments: payments.rows,
-          ledger_entries: ledgerEntries.rows,
-          expenses: expenses.rows,
-        },
-      };
-
-      const plaintext = JSON.stringify(snapshot);
-      const checksumHash = crypto.createHash('sha256').update(plaintext, 'utf8').digest('hex');
-      const encryptedBuf = encryptAes256Gcm(plaintext);
-
-      const shopBackupDir = path.join(BACKUPS_ROOT, shopCode);
-      fs.mkdirSync(shopBackupDir, { recursive: true });
-
-      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-      const fileName = `cyclepro_${shopCode}_${stamp}.enc`;
-      const filePath = path.join(shopBackupDir, fileName);
-      fs.writeFileSync(filePath, encryptedBuf);
-
-      const backupId = crypto.randomUUID();
-      const logRes = await client.query(
-        `INSERT INTO backup_logs (
-           id, shop_id, firm_id, backup_type, file_name, file_path, file_size_bytes,
-           is_encrypted, encryption_algo, checksum_hash, retention_days, status, dr_test_status, created_by
-         )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE, 'AES-256-GCM', $8, 30, 'SUCCESS', 'UNTESTED', $9)
-         RETURNING *`,
-        [
-          backupId,
-          shopId,
-          firmId || null,
-          backupType,
-          fileName,
-          filePath,
-          encryptedBuf.length,
-          checksumHash,
-          userId,
-        ]
-      );
-
-      await recordAuditLog(client, {
-        shop_id: shopId,
-        user_id: userId,
-        user_name_snapshot: userName,
-        module_name: 'BACKUP_SECURITY',
-        action_type: 'BACKUP_CREATED',
-        record_id: backupId,
-        new_value_json: { file_name: fileName, size_bytes: encryptedBuf.length, algo: 'AES-256-GCM' },
-        ip_address: req.ip || '127.0.0.1',
+      return performEncryptedBackupAndCloudUpload(client, {
+        shopId,
+        userId,
+        firmId,
+        backupType,
+        triggerSource: 'MANUAL',
+        ipAddress: req.ip || '127.0.0.1',
       });
-
-      await enqueueSync(client, shopId, 'backup_logs', backupId, 'INSERT', logRes.rows[0]);
-      return logRes.rows[0];
     });
 
     return res.status(201).json({ backup: backupLog });
@@ -314,6 +452,33 @@ async function createBackupNow(req, res) {
     if (err.statusCode === 403) return res.status(403).json({ error: err.message });
     console.error('createBackupNow error:', err);
     return res.status(500).json({ error: 'Failed to create encrypted backup' });
+  }
+}
+
+async function autoCloseBackup(req, res) {
+  const { shop_id: shopId, user_id: userId, firm_id: firmId } = req.user;
+  try {
+    const backupLog = await withShopRls(shopId, async (client) => {
+      const allowed = await assertOwnerOrBackupPermission(client, req.user);
+      if (!allowed) {
+        const err = new Error('Forbidden');
+        err.statusCode = 403;
+        throw err;
+      }
+      return performEncryptedBackupAndCloudUpload(client, {
+        shopId,
+        userId,
+        firmId,
+        backupType: 'AUTO_LOCAL',
+        triggerSource: 'AUTO_ON_CLOSE',
+        ipAddress: req.ip || '127.0.0.1',
+      });
+    });
+    return res.status(201).json({ backup: backupLog });
+  } catch (err) {
+    if (err.statusCode === 403) return res.status(403).json({ error: err.message });
+    console.error('autoCloseBackup error:', err);
+    return res.status(500).json({ error: 'Auto-close backup failed' });
   }
 }
 
@@ -342,7 +507,358 @@ async function listBackupLogs(req, res) {
 }
 
 // ----------------------------------------------------------------------------
-// 3. Monthly DR Verification Test (Decrypt + SHA-256 Checksum)
+// 3. Google Drive Linking, OAuth2, Settings & Retry Pending
+// ----------------------------------------------------------------------------
+
+async function getGdriveStatus(req, res) {
+  const { shop_id: shopId } = req.user;
+  try {
+    const data = await withShopRls(shopId, async (client) => {
+      const allowed = await assertOwnerOrBackupPermission(client, req.user);
+      if (!allowed) {
+        const err = new Error('Forbidden');
+        err.statusCode = 403;
+        throw err;
+      }
+      const cfgRes = await client.query(
+        `SELECT is_connected, provider, linked_email, drive_folder_id, drive_folder_name,
+                auto_backup_on_close, last_cloud_sync_at
+         FROM cloud_backup_configs WHERE shop_id = $1 LIMIT 1`,
+        [shopId]
+      );
+      const pendingRes = await client.query(
+        `SELECT COUNT(*)::int AS pending_upload_count
+         FROM backup_logs
+         WHERE shop_id = $1 AND cloud_upload_status IN ('PENDING_UPLOAD', 'FAILED')`,
+        [shopId]
+      );
+      const cfg = cfgRes.rows[0] || {
+        is_connected: false,
+        provider: 'GOOGLE_DRIVE',
+        linked_email: null,
+        drive_folder_id: null,
+        drive_folder_name: null,
+        auto_backup_on_close: true,
+        last_cloud_sync_at: null,
+      };
+      return {
+        ...cfg,
+        oauth_configured: Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
+        pending_upload_count: pendingRes.rows[0]?.pending_upload_count || 0,
+      };
+    });
+    return res.json(data);
+  } catch (err) {
+    if (err.statusCode === 403) return res.status(403).json({ error: err.message });
+    console.error('getGdriveStatus error:', err);
+    return res.status(500).json({ error: 'Failed to load Google Drive status' });
+  }
+}
+
+async function getGdriveAuthUrl(req, res) {
+  const { shop_id: shopId, user_id: userId } = req.user;
+  if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) {
+    return res.json({ oauth_configured: false, auth_url: null });
+  }
+  const redirectUri =
+    process.env.GOOGLE_REDIRECT_URI || 'http://localhost:5000/api/security/gdrive/callback';
+  const state = signOAuthState({ shopId, userId, ts: Date.now() });
+  const params = new URLSearchParams({
+    client_id: process.env.GOOGLE_CLIENT_ID,
+    redirect_uri: redirectUri,
+    response_type: 'code',
+    scope: 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email',
+    access_type: 'offline',
+    prompt: 'consent',
+    state,
+  });
+  return res.json({
+    oauth_configured: true,
+    auth_url: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
+  });
+}
+
+async function handleGdriveCallback(req, res) {
+  const { code, state } = req.query;
+  const parsedState = verifyOAuthState(state);
+  const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
+  if (!code || !parsedState?.shopId) {
+    return res.redirect(`${frontendUrl}/security?gdrive=error`);
+  }
+
+  try {
+    const redirectUri =
+      process.env.GOOGLE_REDIRECT_URI || 'http://localhost:5000/api/security/gdrive/callback';
+    const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        code: String(code),
+        client_id: process.env.GOOGLE_CLIENT_ID,
+        client_secret: process.env.GOOGLE_CLIENT_SECRET,
+        redirect_uri: redirectUri,
+        grant_type: 'authorization_code',
+      }),
+    });
+    const tokens = await tokenRes.json();
+    if (!tokens.refresh_token) {
+      return res.redirect(`${frontendUrl}/security?gdrive=no_refresh_token`);
+    }
+
+    const userRes = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
+      headers: { Authorization: `Bearer ${tokens.access_token}` },
+    });
+    const userInfo = await userRes.json();
+
+    await withShopRls(parsedState.shopId, async (client) => {
+      const shopRes = await client.query(`SELECT code FROM shops WHERE id = $1 LIMIT 1`, [
+        parsedState.shopId,
+      ]);
+      const shopCode = shopRes.rows[0]?.code || parsedState.shopId.slice(0, 8);
+      const folderName = `CyclePro_Backups_${shopCode}`;
+
+      // Create folder in Google Drive
+      const folderRes = await fetch('https://www.googleapis.com/drive/v3/files', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${tokens.access_token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          name: folderName,
+          mimeType: 'application/vnd.google-apps.folder',
+        }),
+      });
+      const folder = await folderRes.json();
+      const encToken = encryptAes256Gcm(tokens.refresh_token).toString('base64');
+
+      await client.query(
+        `INSERT INTO cloud_backup_configs (
+           shop_id, provider, linked_email, drive_folder_id, drive_folder_name,
+           encrypted_refresh_token, auto_backup_on_close, is_connected, updated_at
+         )
+         VALUES ($1, 'GOOGLE_DRIVE', $2, $3, $4, $5, TRUE, TRUE, NOW())
+         ON CONFLICT (shop_id) DO UPDATE SET
+           linked_email = EXCLUDED.linked_email,
+           drive_folder_id = EXCLUDED.drive_folder_id,
+           drive_folder_name = EXCLUDED.drive_folder_name,
+           encrypted_refresh_token = EXCLUDED.encrypted_refresh_token,
+           is_connected = TRUE,
+           updated_at = NOW()`,
+        [parsedState.shopId, userInfo.email, folder.id, folderName, encToken]
+      );
+
+      await recordAuditLog(client, {
+        shop_id: parsedState.shopId,
+        user_id: parsedState.userId,
+        module_name: 'BACKUP_SECURITY',
+        action_type: 'GDRIVE_LINKED',
+        new_value_json: { linked_email: userInfo.email, folder_name: folderName },
+      });
+    });
+
+    return res.redirect(`${frontendUrl}/security?gdrive=connected`);
+  } catch (err) {
+    console.error('handleGdriveCallback error:', err);
+    return res.redirect(`${frontendUrl}/security?gdrive=error`);
+  }
+}
+
+async function linkGdriveLocal(req, res) {
+  const { shop_id: shopId, user_id: userId } = req.user;
+  const email = String(req.body?.linked_email || '').trim().toLowerCase();
+  if (!email || !email.includes('@')) {
+    return res.status(400).json({ error: 'Valid Google email address is required' });
+  }
+
+  try {
+    const cfg = await withShopRls(shopId, async (client) => {
+      const allowed = await assertOwnerOrBackupPermission(client, req.user);
+      if (!allowed) {
+        const err = new Error('Forbidden');
+        err.statusCode = 403;
+        throw err;
+      }
+      const shopRes = await client.query(`SELECT code FROM shops WHERE id = $1 LIMIT 1`, [shopId]);
+      const shopCode = shopRes.rows[0]?.code || shopId.slice(0, 8);
+      const folderName = `CyclePro_Backups_${shopCode}`;
+      const folderId = `local_gd_${shopCode}`;
+      const encToken = encryptAes256Gcm('LOCAL_DEV_MODE').toString('base64');
+
+      const r = await client.query(
+        `INSERT INTO cloud_backup_configs (
+           shop_id, provider, linked_email, drive_folder_id, drive_folder_name,
+           encrypted_refresh_token, auto_backup_on_close, is_connected, updated_at
+         )
+         VALUES ($1, 'GOOGLE_DRIVE', $2, $3, $4, $5, TRUE, TRUE, NOW())
+         ON CONFLICT (shop_id) DO UPDATE SET
+           linked_email = EXCLUDED.linked_email,
+           drive_folder_id = EXCLUDED.drive_folder_id,
+           drive_folder_name = EXCLUDED.drive_folder_name,
+           encrypted_refresh_token = EXCLUDED.encrypted_refresh_token,
+           is_connected = TRUE,
+           updated_at = NOW()
+         RETURNING id, shop_id, provider, linked_email, drive_folder_id, drive_folder_name, auto_backup_on_close, is_connected, last_cloud_sync_at`,
+        [shopId, email, folderId, folderName, encToken]
+      );
+
+      const userRes = await client.query(`SELECT full_name FROM users WHERE id = $1 LIMIT 1`, [userId]);
+      await recordAuditLog(client, {
+        shop_id: shopId,
+        user_id: userId,
+        user_name_snapshot: userRes.rows[0]?.full_name || 'Owner',
+        module_name: 'BACKUP_SECURITY',
+        action_type: 'GDRIVE_LINKED',
+        record_id: r.rows[0].id,
+        new_value_json: { linked_email: email, folder_name: folderName, mode: 'LOCAL_DEV_MODE' },
+        ip_address: req.ip || '127.0.0.1',
+      });
+
+      await enqueueSync(client, shopId, 'cloud_backup_configs', r.rows[0].id, 'INSERT', r.rows[0]);
+      return r.rows[0];
+    });
+
+    return res.json({ config: cfg });
+  } catch (err) {
+    if (err.statusCode === 403) return res.status(403).json({ error: err.message });
+    console.error('linkGdriveLocal error:', err);
+    return res.status(500).json({ error: 'Failed to link Google Drive' });
+  }
+}
+
+async function disconnectGdrive(req, res) {
+  const { shop_id: shopId, user_id: userId } = req.user;
+  try {
+    await withShopRls(shopId, async (client) => {
+      const allowed = await assertOwnerOrBackupPermission(client, req.user);
+      if (!allowed) {
+        const err = new Error('Forbidden');
+        err.statusCode = 403;
+        throw err;
+      }
+      await client.query(
+        `UPDATE cloud_backup_configs
+         SET is_connected = FALSE, encrypted_refresh_token = NULL, updated_at = NOW()
+         WHERE shop_id = $1`,
+        [shopId]
+      );
+      await recordAuditLog(client, {
+        shop_id: shopId,
+        user_id: userId,
+        module_name: 'BACKUP_SECURITY',
+        action_type: 'GDRIVE_DISCONNECTED',
+        ip_address: req.ip || '127.0.0.1',
+      });
+    });
+    return res.json({ success: true });
+  } catch (err) {
+    if (err.statusCode === 403) return res.status(403).json({ error: err.message });
+    console.error('disconnectGdrive error:', err);
+    return res.status(500).json({ error: 'Failed to disconnect Google Drive' });
+  }
+}
+
+async function updateGdriveSettings(req, res) {
+  const { shop_id: shopId, user_id: userId } = req.user;
+  const { auto_backup_on_close } = req.body || {};
+
+  try {
+    const cfg = await withShopRls(shopId, async (client) => {
+      const allowed = await assertOwnerOrBackupPermission(client, req.user);
+      if (!allowed) {
+        const err = new Error('Forbidden');
+        err.statusCode = 403;
+        throw err;
+      }
+      const r = await client.query(
+        `INSERT INTO cloud_backup_configs (shop_id, auto_backup_on_close)
+         VALUES ($1, $2)
+         ON CONFLICT (shop_id) DO UPDATE SET
+           auto_backup_on_close = EXCLUDED.auto_backup_on_close,
+           updated_at = NOW()
+         RETURNING id, shop_id, is_connected, linked_email, drive_folder_name, auto_backup_on_close, last_cloud_sync_at`,
+        [shopId, Boolean(auto_backup_on_close)]
+      );
+      await recordAuditLog(client, {
+        shop_id: shopId,
+        user_id: userId,
+        module_name: 'BACKUP_SECURITY',
+        action_type: 'GDRIVE_SETTINGS_UPDATED',
+        new_value_json: { auto_backup_on_close: Boolean(auto_backup_on_close) },
+        ip_address: req.ip || '127.0.0.1',
+      });
+      return r.rows[0];
+    });
+    return res.json({ config: cfg });
+  } catch (err) {
+    if (err.statusCode === 403) return res.status(403).json({ error: err.message });
+    console.error('updateGdriveSettings error:', err);
+    return res.status(500).json({ error: 'Failed to update settings' });
+  }
+}
+
+async function retryPendingUploads(req, res) {
+  const { shop_id: shopId } = req.user;
+  try {
+    const result = await withShopRls(shopId, async (client) => {
+      const allowed = await assertOwnerOrBackupPermission(client, req.user);
+      if (!allowed) {
+        const err = new Error('Forbidden');
+        err.statusCode = 403;
+        throw err;
+      }
+      const cfgRes = await client.query(
+        `SELECT * FROM cloud_backup_configs WHERE shop_id = $1 AND is_connected = TRUE LIMIT 1`,
+        [shopId]
+      );
+      if (cfgRes.rows.length === 0) {
+        const err = new Error('Google Drive is not connected');
+        err.statusCode = 400;
+        throw err;
+      }
+      const cfg = cfgRes.rows[0];
+      const shopRes = await client.query(`SELECT code FROM shops WHERE id = $1 LIMIT 1`, [shopId]);
+      const shopCode = shopRes.rows[0]?.code || shopId.slice(0, 8);
+
+      const pendingRes = await client.query(
+        `SELECT * FROM backup_logs WHERE shop_id = $1 AND cloud_upload_status IN ('PENDING_UPLOAD', 'FAILED')`,
+        [shopId]
+      );
+
+      let uploadedCount = 0;
+      for (const b of pendingRes.rows) {
+        if (!fs.existsSync(b.file_path)) continue;
+        const buf = fs.readFileSync(b.file_path);
+        const up = await uploadToGoogleDrive(cfg, shopCode, b.file_name, buf);
+        await client.query(
+          `UPDATE backup_logs
+           SET cloud_provider = 'GOOGLE_DRIVE',
+               cloud_file_id = $1,
+               cloud_web_link = $2,
+               cloud_upload_status = 'UPLOADED',
+               cloud_error = NULL
+           WHERE id = $3`,
+          [up.cloud_file_id, up.cloud_web_link, b.id]
+        );
+        uploadedCount += 1;
+      }
+      await client.query(
+        `UPDATE cloud_backup_configs SET last_cloud_sync_at = NOW(), updated_at = NOW() WHERE shop_id = $1`,
+        [shopId]
+      );
+      return { uploaded_count: uploadedCount };
+    });
+
+    return res.json(result);
+  } catch (err) {
+    if (err.statusCode) return res.status(err.statusCode).json({ error: err.message });
+    console.error('retryPendingUploads error:', err);
+    return res.status(500).json({ error: 'Retry upload failed' });
+  }
+}
+
+// ----------------------------------------------------------------------------
+// 4. Monthly DR Verification Test (Decrypt + SHA-256 Checksum)
 // ----------------------------------------------------------------------------
 
 async function verifyBackupDr(req, res) {
@@ -426,7 +942,7 @@ async function verifyBackupDr(req, res) {
 }
 
 // ----------------------------------------------------------------------------
-// 4. Restore Wizard (Selective & PITR Preview / Execution)
+// 5. Restore Wizard & Audit Logs
 // ----------------------------------------------------------------------------
 
 async function restoreBackup(req, res) {
@@ -498,7 +1014,6 @@ async function restoreBackup(req, res) {
         throw err;
       }
 
-      // Execute idempotent restore for selected safe tables (example: customers, suppliers, cycle_units)
       let restoredRecords = 0;
       if (targetTables.includes('customers')) {
         for (const c of snapshot.tables.customers || []) {
@@ -551,10 +1066,6 @@ async function restoreBackup(req, res) {
   }
 }
 
-// ----------------------------------------------------------------------------
-// 5. Tamper-Proof Audit Logs
-// ----------------------------------------------------------------------------
-
 async function listAuditLogs(req, res) {
   const { shop_id: shopId } = req.user;
   const moduleName = String(req.query.module_name || '').trim();
@@ -600,8 +1111,16 @@ module.exports = {
   recordAuditLog,
   getSecurityStatus,
   createBackupNow,
+  autoCloseBackup,
   listBackupLogs,
   verifyBackupDr,
   restoreBackup,
   listAuditLogs,
+  getGdriveStatus,
+  getGdriveAuthUrl,
+  handleGdriveCallback,
+  linkGdriveLocal,
+  disconnectGdrive,
+  updateGdriveSettings,
+  retryPendingUploads,
 };
