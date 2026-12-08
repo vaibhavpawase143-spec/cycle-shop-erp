@@ -13,6 +13,8 @@ import ReportsPage from './pages/ReportsPage';
 import SecurityBackupPage from './pages/SecurityBackupPage';
 import SyncCenterPage from './pages/SyncCenterPage';
 import LicensePage from './pages/LicensePage';
+import SuperAdminLoginPage from './pages/SuperAdminLoginPage';
+import SuperAdminPage from './pages/SuperAdminPage';
 
 function ProtectedRoute({ children }) {
   const token = localStorage.getItem('token');
@@ -22,11 +24,28 @@ function ProtectedRoute({ children }) {
   return children;
 }
 
+function SuperAdminRoute({ children }) {
+  const token = localStorage.getItem('super_admin_token');
+  if (!token) {
+    return <Navigate to="/super-admin/login" replace />;
+  }
+  return children;
+}
+
 export default function App() {
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />
       <Route path="/register" element={<RegisterWizardPage />} />
+      <Route path="/super-admin/login" element={<SuperAdminLoginPage />} />
+      <Route
+        path="/super-admin"
+        element={
+          <SuperAdminRoute>
+            <SuperAdminPage />
+          </SuperAdminRoute>
+        }
+      />
       <Route
         path="/dashboard"
         element={

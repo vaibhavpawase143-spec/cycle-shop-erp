@@ -1,0 +1,30 @@
+const express = require('express');
+const {
+  authenticateSuperAdmin,
+  loginSuperAdmin,
+  getOverview,
+  listShops,
+  updateShopStatus,
+  listApprovals,
+  decideApproval,
+  listLicenseKeys,
+  generateLicenseKey,
+  revokeLicenseKey,
+} = require('../controllers/superAdmin.controller');
+
+const router = express.Router();
+
+router.post('/login', loginSuperAdmin);
+
+router.use(authenticateSuperAdmin);
+
+router.get('/overview', getOverview);
+router.get('/shops', listShops);
+router.patch('/shops/:id/status', updateShopStatus);
+router.get('/approvals', listApprovals);
+router.post('/approvals/:type/:id/decide', decideApproval);
+router.get('/license-keys', listLicenseKeys);
+router.post('/license-keys', generateLicenseKey);
+router.patch('/license-keys/:id/revoke', revokeLicenseKey);
+
+module.exports = router;

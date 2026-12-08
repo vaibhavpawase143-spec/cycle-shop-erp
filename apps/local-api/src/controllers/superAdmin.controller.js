@@ -1,0 +1,479 @@
+const crypto = require('crypto');
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+const pool = require('../db/pool');
+
+const PLAN_DEFAULTS = {
+  MONTHLY: { prefix: 'MONT', duration_days: 30, max_users: 10, max_devices: 5 },
+  QUARTERLY: { prefix: 'QUAR', duration_days: 90, max_users: 10, max_devices: 5 },
+  YEARLY: { prefix: 'YEAR', duration_days: 365, max_users: 10, max_devices: 5 },
+  MULTI_YEAR: { prefix: 'MULT', duration_days: 1095, max_users: 15, max_devices: 8 },
+};
+
+function authenticateSuperAdmin(req, res, next) {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({ error: 'Missing Authorization header' });
+  }
+  const token = authHeader.slice(7).trim();
+  const secret = process.env.JWT_SECRET;
+  if (!secret) {
+    return res.status(500).json({ error: 'JWT_SECRET is not configured' });
+  }
+  try {
+    const decoded = jwt.verify(token, secret);
+    if (decoded.role !== 'SUPER_ADMIN' || !decoded.super_admin_id || decoded.shop_id) {
+      return res.status(403).json({ error: 'Forbidden: Super Admin token required (no tenant scope)' });
+    }
+    req.superAdmin = decoded;
+    return next();
+  } catch {
+    return res.status(401).json({ error: 'Invalid or expired Super Admin token' });
+  }
+}
+
+async function logSuperAdminAudit(client, { superAdminId, actionType, targetShopId = null, details = {} }) {
+  await client.query(
+    `INSERT INTO super_admin_audit_logs (id, super_admin_id, action_type, target_shop_id, details_json)
+     VALUES ($1, $2, $3, $4, $5::jsonb)`,
+    [crypto.randomUUID(), superAdminId, actionType, targetShopId, JSON.stringify(details)]
+  );
+}
+
+async function loginSuperAdmin(req, res) {
+  const identifier = String(req.body?.identifier || req.body?.mobile || req.body?.email || '').trim();
+  const password = String(req.body?.password || '');
+
+  if (!identifier || !password) {
+    return res.status(400).json({ error: 'Email/mobile and password are required' });
+  }
+
+  try {
+    const r = await pool.query(
+      `SELECT * FROM super_admins
+       WHERE (mobile = $1 OR LOWER(email) = LOWER($1)) AND is_active = TRUE
+       LIMIT 1`,
+      [identifier]
+    );
+    if (r.rows.length === 0) {
+      return res.status(401).json({ error: 'Invalid Super Admin credentials' });
+    }
+    const admin = r.rows[0];
+    const ok = await bcrypt.compare(password, admin.password_hash);
+    if (!ok) {
+      return res.status(401).json({ error: 'Invalid Super Admin credentials' });
+    }
+
+    const token = jwt.sign(
+      {
+        super_admin_id: admin.id,
+        full_name: admin.full_name,
+        email: admin.email,
+        role: 'SUPER_ADMIN',
+      },
+      process.env.JWT_SECRET,
+      { expiresIn: '8h' }
+    );
+
+    return res.json({
+      token,
+      super_admin: {
+        id: admin.id,
+        full_name: admin.full_name,
+        email: admin.email,
+        mobile: admin.mobile,
+      },
+    });
+  } catch (err) {
+    console.error('loginSuperAdmin error:', err);
+    return res.status(500).json({ error: 'Super Admin login failed' });
+  }
+}
+
+async function getOverview(req, res) {
+  try {
+    const [kpiRes, stateRes, pendingRes, auditRes] = await Promise.all([
+      pool.query(
+        `SELECT
+           COUNT(*)::int AS total_shops,
+           COUNT(*) FILTER (WHERE l.plan_type = 'TRIAL_7D' AND l.status IN ('TRIAL', 'ACTIVE'))::int AS active_trials,
+           COUNT(*) FILTER (WHERE l.plan_type != 'TRIAL_7D' AND l.status = 'ACTIVE')::int AS active_paid_licenses
+         FROM shops s
+         LEFT JOIN licenses l ON l.shop_id = s.id`
+      ),
+      pool.query(
+        `SELECT COALESCE(state, 'Unknown') AS state, COUNT(*)::int AS shop_count
+         FROM shops
+         GROUP BY state
+         ORDER BY shop_count DESC`
+      ),
+      pool.query(
+        `SELECT
+           (SELECT COUNT(*)::int FROM ownership_transfers WHERE status = 'PENDING') +
+           (SELECT COUNT(*)::int FROM shop_closure_requests WHERE status = 'PENDING') AS pending_approvals`
+      ),
+      pool.query(
+        `SELECT sal.*, sa.full_name AS admin_name, s.code AS shop_code
+         FROM super_admin_audit_logs sal
+         JOIN super_admins sa ON sa.id = sal.super_admin_id
+         LEFT JOIN shops s ON s.id = sal.target_shop_id
+         ORDER BY sal.created_at DESC
+         LIMIT 50`
+      ),
+    ]);
+
+    return res.json({
+      kpis: {
+        total_shops: kpiRes.rows[0]?.total_shops || 0,
+        active_trials: kpiRes.rows[0]?.active_trials || 0,
+        active_paid_licenses: kpiRes.rows[0]?.active_paid_licenses || 0,
+        pending_approvals: pendingRes.rows[0]?.pending_approvals || 0,
+      },
+      state_summary: stateRes.rows,
+      audit_logs: auditRes.rows,
+    });
+  } catch (err) {
+    console.error('getOverview error:', err);
+    return res.status(500).json({ error: 'Failed to load platform overview' });
+  }
+}
+
+async function listShops(req, res) {
+  const search = String(req.query.search || '').trim();
+  const status = String(req.query.status || '').trim().toUpperCase() || null;
+
+  try {
+    const r = await pool.query(
+      `SELECT s.id, s.code AS shop_code, s.name AS shop_name, s.city, s.state,
+              s.gst_status, s.status, s.created_at,
+              o.full_name AS owner_name, o.phone AS owner_mobile,
+              l.plan_type, COALESCE(l.expiry_date, l.trial_ends_at) AS expiry_date,
+              l.status AS license_status
+       FROM shops s
+       JOIN owners o ON o.id = s.owner_id
+       LEFT JOIN licenses l ON l.shop_id = s.id
+       WHERE ($1::varchar IS NULL OR s.status = $1::varchar)
+         AND (
+           $2 = ''
+           OR s.name ILIKE '%' || $2 || '%'
+           OR s.code ILIKE '%' || $2 || '%'
+           OR o.full_name ILIKE '%' || $2 || '%'
+           OR o.phone ILIKE '%' || $2 || '%'
+           OR COALESCE(s.state, '') ILIKE '%' || $2 || '%'
+         )
+       ORDER BY s.created_at DESC`,
+      [status, search]
+    );
+    return res.json({ shops: r.rows });
+  } catch (err) {
+    console.error('listShops error:', err);
+    return res.status(500).json({ error: 'Failed to load shops' });
+  }
+}
+
+async function updateShopStatus(req, res) {
+  const { id } = req.params;
+  const status = String(req.body?.status || '').trim().toUpperCase();
+  const { super_admin_id: adminId } = req.superAdmin;
+
+  if (!['ACTIVE', 'SUSPENDED', 'CLOSED'].includes(status)) {
+    return res.status(400).json({ error: 'status must be ACTIVE, SUSPENDED, or CLOSED' });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const r = await client.query(
+      `UPDATE shops
+       SET status = $1, is_active = ($1 = 'ACTIVE'), updated_at = NOW()
+       WHERE id = $2
+       RETURNING id, code AS shop_code, name AS shop_name, status`,
+      [status, id]
+    );
+    if (r.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Shop not found' });
+    }
+    await logSuperAdminAudit(client, {
+      superAdminId: adminId,
+      actionType: `SHOP_STATUS_${status}`,
+      targetShopId: id,
+      details: { shop_code: r.rows[0].shop_code, status },
+    });
+    await client.query('COMMIT');
+    return res.json({ shop: r.rows[0] });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    console.error('updateShopStatus error:', err);
+    return res.status(500).json({ error: 'Failed to update shop status' });
+  } finally {
+    client.release();
+  }
+}
+
+async function listApprovals(req, res) {
+  try {
+    const [transfers, closures] = await Promise.all([
+      pool.query(
+        `SELECT ot.*, s.name AS shop_name, s.code AS shop_code, o.full_name AS from_owner_name
+         FROM ownership_transfers ot
+         JOIN shops s ON s.id = ot.shop_id
+         JOIN owners o ON o.id = ot.from_owner_id
+         ORDER BY ot.requested_at DESC`
+      ),
+      pool.query(
+        `SELECT scr.*, s.name AS shop_name, s.code AS shop_code, s.status AS shop_status
+         FROM shop_closure_requests scr
+         JOIN shops s ON s.id = scr.shop_id
+         ORDER BY scr.created_at DESC`
+      ),
+    ]);
+
+    return res.json({
+      ownership_transfers: transfers.rows,
+      shop_closures: closures.rows,
+    });
+  } catch (err) {
+    console.error('listApprovals error:', err);
+    return res.status(500).json({ error: 'Failed to load approvals queue' });
+  }
+}
+
+async function decideApproval(req, res) {
+  const { type, id } = req.params;
+  const decision = String(req.body?.decision || '').trim().toUpperCase();
+  const { super_admin_id: adminId } = req.superAdmin;
+
+  if (!['APPROVED', 'REJECTED'].includes(decision)) {
+    return res.status(400).json({ error: 'decision must be APPROVED or REJECTED' });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    if (type === 'SHOP_CLOSURE') {
+      const reqRes = await client.query(
+        `SELECT * FROM shop_closure_requests WHERE id = $1 FOR UPDATE`,
+        [id]
+      );
+      if (reqRes.rows.length === 0) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'Closure request not found' });
+      }
+      const closure = reqRes.rows[0];
+      await client.query(
+        `UPDATE shop_closure_requests
+         SET status = $1, reviewed_by = $2, reviewed_at = NOW()
+         WHERE id = $3`,
+        [decision, adminId, id]
+      );
+
+      if (decision === 'APPROVED') {
+        await client.query(
+          `UPDATE shops SET status = 'CLOSED', is_active = FALSE, updated_at = NOW() WHERE id = $1`,
+          [closure.shop_id]
+        );
+      }
+
+      await logSuperAdminAudit(client, {
+        superAdminId: adminId,
+        actionType: `SHOP_CLOSURE_${decision}`,
+        targetShopId: closure.shop_id,
+        details: { request_id: id, reason: closure.reason },
+      });
+
+      await client.query('COMMIT');
+      return res.json({ success: true, status: decision });
+    }
+
+    if (type === 'OWNERSHIP_TRANSFER') {
+      const trRes = await client.query(
+        `SELECT * FROM ownership_transfers WHERE id = $1 FOR UPDATE`,
+        [id]
+      );
+      if (trRes.rows.length === 0) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'Ownership transfer request not found' });
+      }
+      const tr = trRes.rows[0];
+
+      await client.query(
+        `UPDATE ownership_transfers
+         SET status = $1, reviewed_by = $2, reviewed_at = NOW()
+         WHERE id = $3`,
+        [decision, adminId, id]
+      );
+
+      if (decision === 'APPROVED') {
+        let newOwnerId = null;
+        const existingOwner = await client.query(
+          `SELECT id FROM owners WHERE phone = $1 LIMIT 1`,
+          [tr.to_mobile]
+        );
+        if (existingOwner.rows.length > 0) {
+          newOwnerId = existingOwner.rows[0].id;
+        } else {
+          newOwnerId = crypto.randomUUID();
+          const tempHash = await bcrypt.hash('CyclePro@123', 10);
+          await client.query(
+            `INSERT INTO owners (id, full_name, phone, password_hash)
+             VALUES ($1, $2, $3, $4)`,
+            [newOwnerId, tr.to_name, tr.to_mobile, tempHash]
+          );
+        }
+        await client.query(
+          `UPDATE shops SET owner_id = $1, updated_at = NOW() WHERE id = $2`,
+          [newOwnerId, tr.shop_id]
+        );
+      }
+
+      await logSuperAdminAudit(client, {
+        superAdminId: adminId,
+        actionType: `OWNERSHIP_TRANSFER_${decision}`,
+        targetShopId: tr.shop_id,
+        details: { transfer_id: id, to_name: tr.to_name, to_mobile: tr.to_mobile },
+      });
+
+      await client.query('COMMIT');
+      return res.json({ success: true, status: decision });
+    }
+
+    await client.query('ROLLBACK');
+    return res.status(400).json({ error: 'Invalid approval type' });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    console.error('decideApproval error:', err);
+    return res.status(500).json({ error: 'Failed to process approval decision' });
+  } finally {
+    client.release();
+  }
+}
+
+async function listLicenseKeys(req, res) {
+  try {
+    const r = await pool.query(
+      `SELECT lkp.*,
+              s.code AS redeemed_shop_code,
+              s.name AS redeemed_shop_name,
+              ts.code AS target_shop_code,
+              ts.name AS target_shop_name
+       FROM license_key_pool lkp
+       LEFT JOIN shops s ON s.id = lkp.redeemed_shop_id
+       LEFT JOIN shops ts ON ts.id = lkp.target_shop_id
+       ORDER BY lkp.created_at DESC`
+    );
+    return res.json({ keys: r.rows });
+  } catch (err) {
+    console.error('listLicenseKeys error:', err);
+    return res.status(500).json({ error: 'Failed to load license keys' });
+  }
+}
+
+async function generateLicenseKey(req, res) {
+  const planType = String(req.body?.plan_type || 'YEARLY').trim().toUpperCase();
+  const targetShopId = req.body?.target_shop_id ? String(req.body.target_shop_id).trim() : null;
+  const notes = req.body?.notes ? String(req.body.notes).trim() : null;
+  const { super_admin_id: adminId } = req.superAdmin;
+  const cfg = PLAN_DEFAULTS[planType];
+
+  if (!cfg) {
+    return res.status(400).json({ error: 'Invalid plan_type' });
+  }
+
+  const rand1 = crypto.randomBytes(2).toString('hex').toUpperCase();
+  const rand2 = crypto.randomBytes(2).toString('hex').toUpperCase();
+  const licenseKey = `CPRO-${cfg.prefix}-${rand1}-${rand2}`;
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    if (targetShopId) {
+      const shopCheck = await client.query(`SELECT id, code, name FROM shops WHERE id = $1 LIMIT 1`, [
+        targetShopId,
+      ]);
+      if (shopCheck.rows.length === 0) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'Target shop not found' });
+      }
+    }
+
+    const r = await client.query(
+      `INSERT INTO license_key_pool (license_key, plan_type, duration_days, max_users, max_devices, target_shop_id, notes)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING *`,
+      [licenseKey, planType, cfg.duration_days, cfg.max_users, cfg.max_devices, targetShopId, notes]
+    );
+    await logSuperAdminAudit(client, {
+      superAdminId: adminId,
+      actionType: 'LICENSE_KEY_GENERATED',
+      targetShopId: targetShopId || null,
+      details: { license_key: licenseKey, plan_type: planType, target_shop_id: targetShopId, notes },
+    });
+    await client.query('COMMIT');
+    return res.status(201).json({ key: r.rows[0] });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    console.error('generateLicenseKey error:', err);
+    return res.status(500).json({ error: 'Failed to generate license key' });
+  } finally {
+    client.release();
+  }
+}
+
+async function revokeLicenseKey(req, res) {
+  const { id } = req.params;
+  const { super_admin_id: adminId } = req.superAdmin;
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const keyRes = await client.query(`SELECT * FROM license_key_pool WHERE id = $1 FOR UPDATE`, [id]);
+    if (keyRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'License key not found' });
+    }
+    const keyRow = keyRes.rows[0];
+    if (keyRow.is_redeemed) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'Cannot revoke an already redeemed license key' });
+    }
+    if (keyRow.is_revoked) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'License key is already revoked' });
+    }
+
+    const upd = await client.query(
+      `UPDATE license_key_pool SET is_revoked = TRUE WHERE id = $1 RETURNING *`,
+      [id]
+    );
+    await logSuperAdminAudit(client, {
+      superAdminId: adminId,
+      actionType: 'LICENSE_KEY_REVOKED',
+      targetShopId: keyRow.target_shop_id || null,
+      details: { license_key: keyRow.license_key, key_id: id },
+    });
+    await client.query('COMMIT');
+    return res.json({ key: upd.rows[0] });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    console.error('revokeLicenseKey error:', err);
+    return res.status(500).json({ error: 'Failed to revoke license key' });
+  } finally {
+    client.release();
+  }
+}
+
+module.exports = {
+  authenticateSuperAdmin,
+  loginSuperAdmin,
+  getOverview,
+  listShops,
+  updateShopStatus,
+  listApprovals,
+  decideApproval,
+  listLicenseKeys,
+  generateLicenseKey,
+  revokeLicenseKey,
+};

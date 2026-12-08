@@ -93,6 +93,14 @@ export default function LoginPage() {
           Register &amp; Start 7-Day Free Trial
         </Link>
       </p>
+      <div className="mt-4 pt-4 border-t border-slate-200 text-center">
+        <Link
+          to="/super-admin/login"
+          className="text-xs font-semibold text-slate-500 hover:text-indigo-700 transition-colors"
+        >
+          Platform Super Admin Login &rarr;
+        </Link>
+      </div>
     </AuthLayout>
   );
 }

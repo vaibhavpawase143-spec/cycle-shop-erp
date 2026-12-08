@@ -36,6 +36,17 @@ async function getCurrentLicense(req, res) {
         `SELECT COUNT(*)::int AS cnt FROM user_devices WHERE shop_id = $1 AND is_active = TRUE`,
         [shopId]
       );
+      const shopRes = await client.query(
+        `SELECT code, name FROM shops WHERE id = $1 LIMIT 1`,
+        [shopId]
+      );
+      const shopRow = shopRes.rows[0] || {};
+      const supportInfo = {
+        support_phone: process.env.SUPPORT_PHONE || '+91 90000 00000',
+        support_whatsapp: process.env.SUPPORT_WHATSAPP || '+91 90000 00000',
+        support_email: process.env.SUPPORT_EMAIL || 'admin@cyclepro.in',
+      };
+
       const histRes = await client.query(
         `SELECT lh.*, u.full_name AS activated_by_name
          FROM license_history lh
@@ -45,15 +56,12 @@ async function getCurrentLicense(req, res) {
          LIMIT 25`,
         [shopId]
       );
-      const poolRes = await client.query(
-        `SELECT license_key, plan_type, duration_days, max_users, max_devices, is_redeemed
-         FROM license_key_pool
-         WHERE is_redeemed = FALSE
-         ORDER BY duration_days ASC`
-      );
 
       if (!lic) {
         return {
+          shop_code: shopRow.code || null,
+          shop_name: shopRow.name || null,
+          ...supportInfo,
           license: null,
           days_remaining: 0,
           is_expired: true,
@@ -62,7 +70,6 @@ async function getCurrentLicense(req, res) {
           active_users_count: usersCountRes.rows[0]?.cnt || 0,
           active_devices_count: devicesCountRes.rows[0]?.cnt || 0,
           history: histRes.rows,
-          available_test_keys: poolRes.rows,
         };
       }
 
@@ -88,6 +95,9 @@ async function getCurrentLicense(req, res) {
       }
 
       return {
+        shop_code: shopRow.code || null,
+        shop_name: shopRow.name || null,
+        ...supportInfo,
         license: {
           ...lic,
           effective_expiry: effectiveExpiry,
@@ -100,7 +110,6 @@ async function getCurrentLicense(req, res) {
         active_users_count: usersCountRes.rows[0]?.cnt || 0,
         active_devices_count: devicesCountRes.rows[0]?.cnt || 0,
         history: histRes.rows,
-        available_test_keys: poolRes.rows,
       };
     });
 
@@ -131,9 +140,19 @@ async function activateLicense(req, res) {
         throw err;
       }
       const keyRow = poolRes.rows[0];
+      if (keyRow.is_revoked) {
+        const err = new Error('This license key has been revoked by Super Admin');
+        err.statusCode = 403;
+        throw err;
+      }
       if (keyRow.is_redeemed) {
         const err = new Error('This license key has already been redeemed');
         err.statusCode = 409;
+        throw err;
+      }
+      if (keyRow.target_shop_id && keyRow.target_shop_id !== shopId) {
+        const err = new Error('This license key was issued for a different shop');
+        err.statusCode = 403;
         throw err;
       }
 

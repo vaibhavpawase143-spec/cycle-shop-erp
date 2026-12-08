@@ -1,0 +1,733 @@
+import { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import axios from 'axios';
+import {
+  AlertCircle,
+  Ban,
+  Building2,
+  CheckCircle2,
+  ClipboardCheck,
+  Copy,
+  FileText,
+  KeyRound,
+  LogOut,
+  MessageCircle,
+  Plus,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  ShieldOff,
+} from 'lucide-react';
+
+const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
+
+function createSuperAdminClient() {
+  const client = axios.create({ baseURL: API_BASE });
+  client.interceptors.request.use((config) => {
+    const token = localStorage.getItem('super_admin_token');
+    if (token) {
+      config.headers.Authorization = `Bearer ${token}`;
+    }
+    return config;
+  });
+  return client;
+}
+
+const TABS = [
+  { id: 'shops', label: 'Platform Overview & Shops', icon: Building2 },
+  { id: 'approvals', label: 'Approvals Queue', icon: ClipboardCheck },
+  { id: 'licenses', label: 'Licenses & Key Generator', icon: KeyRound },
+  { id: 'audit', label: 'Super Admin Audit Log', icon: FileText },
+];
+
+export default function SuperAdminPage() {
+  const navigate = useNavigate();
+  const saClient = useMemo(() => createSuperAdminClient(), []);
+  const [activeTab, setActiveTab] = useState('shops');
+  const [loading, setLoading] = useState(true);
+  const [overview, setOverview] = useState(null);
+  const [shops, setShops] = useState([]);
+  const [shopSearch, setShopSearch] = useState('');
+  const [shopStatusFilter, setShopStatusFilter] = useState('');
+  const [approvals, setApprovals] = useState({ ownership_transfers: [], shop_closures: [] });
+  const [licenseKeys, setLicenseKeys] = useState([]);
+  const [newPlanType, setNewPlanType] = useState('YEARLY');
+  const [targetShopId, setTargetShopId] = useState('');
+  const [keyNotes, setKeyNotes] = useState('');
+  const [busyId, setBusyId] = useState('');
+  const [feedback, setFeedback] = useState({ type: '', text: '' });
+
+  const adminUser = useMemo(() => {
+    try {
+      return JSON.parse(localStorage.getItem('super_admin_user') || 'null');
+    } catch {
+      return null;
+    }
+  }, []);
+
+  function notify(type, text) {
+    setFeedback({ type, text });
+  }
+
+  function handleLogout() {
+    localStorage.removeItem('super_admin_token');
+    localStorage.removeItem('super_admin_user');
+    navigate('/super-admin/login', { replace: true });
+  }
+
+  async function loadAll(searchVal = shopSearch, statusVal = shopStatusFilter) {
+    setLoading(true);
+    try {
+      const [ovRes, shRes, apRes, lkRes] = await Promise.all([
+        saClient.get('/super-admin/overview'),
+        saClient.get('/super-admin/shops', {
+          params: {
+            ...(searchVal ? { search: searchVal } : {}),
+            ...(statusVal ? { status: statusVal } : {}),
+          },
+        }),
+        saClient.get('/super-admin/approvals'),
+        saClient.get('/super-admin/license-keys'),
+      ]);
+      setOverview(ovRes.data);
+      setShops(shRes.data.shops || []);
+      setApprovals(apRes.data);
+      setLicenseKeys(lkRes.data.keys || []);
+    } catch (err) {
+      if (err.response?.status === 401 || err.response?.status === 403) {
+        handleLogout();
+        return;
+      }
+      notify('error', err.response?.data?.message || 'Failed to load Super Admin data.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    loadAll('', '');
+  }, []);
+
+  async function handleShopStatus(shopId, status) {
+    setBusyId(shopId);
+    try {
+      await saClient.patch(`/super-admin/shops/${shopId}/status`, { status });
+      notify('success', `Shop status updated to ${status}.`);
+      await loadAll();
+    } catch (err) {
+      notify('error', err.response?.data?.message || 'Failed to update shop status.');
+    } finally {
+      setBusyId('');
+    }
+  }
+
+  async function handleDecision(type, id, decision) {
+    setBusyId(id);
+    try {
+      await saClient.post(`/super-admin/approvals/${type}/${id}/decide`, { decision });
+      notify('success', `${type.replace('_', ' ')} request ${decision}.`);
+      await loadAll();
+    } catch (err) {
+      notify('error', err.response?.data?.message || 'Failed to process approval.');
+    } finally {
+      setBusyId('');
+    }
+  }
+
+  async function handleGenerateKey(e) {
+    e.preventDefault();
+    setBusyId('generate-key');
+    try {
+      const res = await saClient.post('/super-admin/license-keys', {
+        plan_type: newPlanType,
+        ...(targetShopId ? { target_shop_id: targetShopId } : {}),
+        ...(keyNotes.trim() ? { notes: keyNotes.trim() } : {}),
+      });
+      setKeyNotes('');
+      notify('success', `Generated new key: ${res.data.key.license_key} (${res.data.key.plan_type})`);
+      await loadAll();
+    } catch (err) {
+      notify('error', err.response?.data?.message || err.response?.data?.error || 'Failed to generate license key.');
+    } finally {
+      setBusyId('');
+    }
+  }
+
+  async function handleRevokeKey(keyId, keyCode) {
+    setBusyId(keyId);
+    try {
+      await saClient.patch(`/super-admin/license-keys/${keyId}/revoke`);
+      notify('success', `License key ${keyCode} revoked.`);
+      await loadAll();
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Failed to revoke license key.');
+    } finally {
+      setBusyId('');
+    }
+  }
+
+  function handleCopyText(text, label) {
+    navigator.clipboard?.writeText(text);
+    notify('success', `${label} copied to clipboard.`);
+  }
+
+  const kpis = overview?.kpis || {
+    total_shops: 0,
+    active_trials: 0,
+    active_paid_licenses: 0,
+    pending_approvals: 0,
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-100 text-slate-900">
+      <header className="bg-slate-900 text-white border-b border-indigo-500/40">
+        <div className="max-w-7xl mx-auto px-6 py-3.5 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="h-9 w-9 rounded-lg bg-indigo-600 flex items-center justify-center">
+              <ShieldCheck className="w-5 h-5 text-white" />
+            </div>
+            <div>
+              <p className="text-[11px] font-bold tracking-wider uppercase text-indigo-300">
+                SUPER ADMIN CONSOLE — ZERO TENANT DATA ACCESS
+              </p>
+              <h1 className="text-base font-bold">CyclePro Platform Governance</h1>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <span className="text-xs text-slate-300">
+              {adminUser?.full_name || 'Platform Super Admin'} ({adminUser?.email || 'admin@cyclepro.in'})
+            </span>
+            <button
+              type="button"
+              onClick={() => loadAll()}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Refresh
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="inline-flex items-center gap-1 rounded-lg bg-red-600/90 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-600 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Logout
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-7xl mx-auto px-6 py-6 space-y-6">
+        <div className="rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3 flex items-start gap-3">
+          <ShieldOff className="w-5 h-5 text-indigo-700 shrink-0 mt-0.5" />
+          <div className="text-xs text-indigo-950">
+            <span className="font-bold">Strict Zero-Privacy Shield Active:</span> This console reads only platform metadata
+            (`shops`, `owners`, `licenses`, `license_key_pool`, `shop_closure_requests`, `ownership_transfers`). Tenant
+            billing (`sales_invoices`), inventory (`cycle_units`), customers, suppliers, and accounting ledgers are strictly inaccessible.
+          </div>
+        </div>
+
+        {feedback.text && (
+          <div
+            className={`flex items-center gap-2 rounded-xl border p-3 text-sm ${
+              feedback.type === 'error'
+                ? 'border-red-200 bg-red-50 text-red-700'
+                : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+            }`}
+          >
+            {feedback.type === 'error' ? (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            )}
+            <span>{feedback.text}</span>
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="rounded-xl border border-slate-200 bg-white p-4">
+            <p className="text-xs font-semibold text-slate-500">Total Registered Shops</p>
+            <p className="mt-1 text-2xl font-bold text-slate-900">{kpis.total_shops}</p>
+          </div>
+          <div className="rounded-xl border border-slate-200 bg-white p-4">
+            <p className="text-xs font-semibold text-slate-500">Active 7-Day Trials</p>
+            <p className="mt-1 text-2xl font-bold text-amber-600">{kpis.active_trials}</p>
+          </div>
+          <div className="rounded-xl border border-slate-200 bg-white p-4">
+            <p className="text-xs font-semibold text-slate-500">Active Paid Licenses</p>
+            <p className="mt-1 text-2xl font-bold text-emerald-700">{kpis.active_paid_licenses}</p>
+          </div>
+          <div className="rounded-xl border border-slate-200 bg-white p-4">
+            <p className="text-xs font-semibold text-slate-500">Pending Approvals</p>
+            <p className="mt-1 text-2xl font-bold text-indigo-700">{kpis.pending_approvals}</p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-2 border-b border-slate-200">
+          {TABS.map((t) => {
+            const Icon = t.icon;
+            const active = activeTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setActiveTab(t.id)}
+                className={`inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold border-b-2 transition-colors cursor-pointer ${
+                  active
+                    ? 'border-indigo-600 text-indigo-700'
+                    : 'border-transparent text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {loading && !overview ? (
+          <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+            Loading platform governance data...
+          </div>
+        ) : activeTab === 'shops' ? (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white p-4">
+              <div className="relative flex-1 min-w-[220px]">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={shopSearch}
+                  onChange={(e) => setShopSearch(e.target.value)}
+                  placeholder="Search by shop name, code, or owner mobile..."
+                  className="w-full rounded-lg border border-slate-300 pl-9 pr-3 py-2 text-sm focus:border-indigo-600 focus:outline-none"
+                />
+              </div>
+              <select
+                value={shopStatusFilter}
+                onChange={(e) => setShopStatusFilter(e.target.value)}
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+              >
+                <option value="">All Statuses</option>
+                <option value="ACTIVE">ACTIVE</option>
+                <option value="SUSPENDED">SUSPENDED</option>
+                <option value="CLOSED">CLOSED</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => loadAll(shopSearch, shopStatusFilter)}
+                className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 cursor-pointer"
+              >
+                Apply Filter
+              </button>
+            </div>
+
+            <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200">
+                  <tr>
+                    <th className="px-4 py-3">Shop</th>
+                    <th className="px-4 py-3">Location &amp; GST</th>
+                    <th className="px-4 py-3">Owner</th>
+                    <th className="px-4 py-3">License Plan</th>
+                    <th className="px-4 py-3">Shop Status</th>
+                    <th className="px-4 py-3 text-right">Governance Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {shops.map((s) => (
+                    <tr key={s.id}>
+                      <td className="px-4 py-3">
+                        <p className="font-bold text-slate-900">{s.shop_name}</p>
+                        <p className="font-mono text-[11px] text-slate-500">{s.shop_code}</p>
+                      </td>
+                      <td className="px-4 py-3">
+                        <p>{s.city}, {s.state}</p>
+                        <p className="text-[11px] text-slate-500">{s.gst_status}</p>
+                      </td>
+                      <td className="px-4 py-3">
+                        <p className="font-medium">{s.owner_name || '—'}</p>
+                        <p className="text-[11px] text-slate-500">{s.owner_mobile || '—'}</p>
+                      </td>
+                      <td className="px-4 py-3">
+                        <span className="inline-block rounded-full bg-slate-100 px-2.5 py-0.5 font-semibold text-slate-700">
+                          {s.plan_type || 'NONE'}
+                        </span>
+                        {s.expiry_date && (
+                          <p className="mt-1 text-[11px] text-slate-500">
+                            Exp: {new Date(s.expiry_date).toLocaleDateString()}
+                          </p>
+                        )}
+                      </td>
+                      <td className="px-4 py-3">
+                        <span
+                          className={`inline-block rounded-full px-2.5 py-0.5 font-semibold ${
+                            s.status === 'ACTIVE'
+                              ? 'bg-emerald-100 text-emerald-700'
+                              : s.status === 'SUSPENDED'
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-red-100 text-red-700'
+                          }`}
+                        >
+                          {s.status}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-right space-x-2">
+                        {s.status !== 'ACTIVE' && (
+                          <button
+                            type="button"
+                            disabled={busyId === s.id}
+                            onClick={() => handleShopStatus(s.id, 'ACTIVE')}
+                            className="rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+                          >
+                            Re-activate
+                          </button>
+                        )}
+                        {s.status === 'ACTIVE' && (
+                          <button
+                            type="button"
+                            disabled={busyId === s.id}
+                            onClick={() => handleShopStatus(s.id, 'SUSPENDED')}
+                            className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 font-semibold text-amber-800 hover:bg-amber-100 cursor-pointer"
+                          >
+                            Suspend
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : activeTab === 'approvals' ? (
+          <div className="space-y-6">
+            <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+              <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 font-bold text-sm">
+                Shop Closure Requests
+              </div>
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50/60 text-slate-600 border-b border-slate-100">
+                  <tr>
+                    <th className="px-4 py-2.5">Shop</th>
+                    <th className="px-4 py-2.5">Requested By</th>
+                    <th className="px-4 py-2.5">Reason</th>
+                    <th className="px-4 py-2.5">Status</th>
+                    <th className="px-4 py-2.5 text-right">Decision</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {approvals.shop_closures.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="px-4 py-6 text-center text-slate-500">
+                        No shop closure requests found.
+                      </td>
+                    </tr>
+                  ) : (
+                    approvals.shop_closures.map((req) => (
+                      <tr key={req.id}>
+                        <td className="px-4 py-3">
+                          <p className="font-bold">{req.shop_name}</p>
+                          <p className="font-mono text-[11px] text-slate-500">{req.shop_code}</p>
+                        </td>
+                        <td className="px-4 py-3">{req.requested_by_name || 'Owner'}</td>
+                        <td className="px-4 py-3 max-w-xs">{req.reason}</td>
+                        <td className="px-4 py-3">
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 font-semibold ${
+                              req.status === 'PENDING'
+                                ? 'bg-amber-100 text-amber-800'
+                                : req.status === 'APPROVED'
+                                  ? 'bg-emerald-100 text-emerald-700'
+                                  : 'bg-red-100 text-red-700'
+                            }`}
+                          >
+                            {req.status}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-right space-x-2">
+                          {req.status === 'PENDING' ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={busyId === req.id}
+                                onClick={() => handleDecision('SHOP_CLOSURE', req.id, 'APPROVED')}
+                                className="rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+                              >
+                                Approve
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyId === req.id}
+                                onClick={() => handleDecision('SHOP_CLOSURE', req.id, 'REJECTED')}
+                                className="rounded-lg bg-red-600 px-3 py-1.5 font-semibold text-white hover:bg-red-700 cursor-pointer"
+                              >
+                                Reject
+                              </button>
+                            </>
+                          ) : (
+                            <span className="text-slate-400">Reviewed</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+              <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 font-bold text-sm">
+                Ownership Transfer Requests
+              </div>
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50/60 text-slate-600 border-b border-slate-100">
+                  <tr>
+                    <th className="px-4 py-2.5">Shop</th>
+                    <th className="px-4 py-2.5">From Owner</th>
+                    <th className="px-4 py-2.5">To User</th>
+                    <th className="px-4 py-2.5">Status</th>
+                    <th className="px-4 py-2.5 text-right">Decision</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {approvals.ownership_transfers.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="px-4 py-6 text-center text-slate-500">
+                        No ownership transfer requests found.
+                      </td>
+                    </tr>
+                  ) : (
+                    approvals.ownership_transfers.map((tr) => (
+                      <tr key={tr.id}>
+                        <td className="px-4 py-3">
+                          <p className="font-bold">{tr.shop_name}</p>
+                          <p className="font-mono text-[11px] text-slate-500">{tr.shop_code}</p>
+                        </td>
+                        <td className="px-4 py-3">{tr.from_owner_name || '—'}</td>
+                        <td className="px-4 py-3">{tr.to_user_name || '—'}</td>
+                        <td className="px-4 py-3 font-semibold">{tr.status}</td>
+                        <td className="px-4 py-3 text-right space-x-2">
+                          {tr.status === 'PENDING' ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={busyId === tr.id}
+                                onClick={() => handleDecision('OWNERSHIP_TRANSFER', tr.id, 'APPROVED')}
+                                className="rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+                              >
+                                Approve
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyId === tr.id}
+                                onClick={() => handleDecision('OWNERSHIP_TRANSFER', tr.id, 'REJECTED')}
+                                className="rounded-lg bg-red-600 px-3 py-1.5 font-semibold text-white hover:bg-red-700 cursor-pointer"
+                              >
+                                Reject
+                              </button>
+                            </>
+                          ) : (
+                            <span className="text-slate-400">Reviewed</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : activeTab === 'licenses' ? (
+          <div className="space-y-6">
+            <form
+              onSubmit={handleGenerateKey}
+              className="rounded-xl border border-slate-200 bg-white p-5 flex flex-wrap items-end gap-4"
+            >
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Plan Type
+                </label>
+                <select
+                  value={newPlanType}
+                  onChange={(e) => setNewPlanType(e.target.value)}
+                  className="rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                >
+                  <option value="MONTHLY">MONTHLY (30 Days, 10 Users / 5 Devices)</option>
+                  <option value="QUARTERLY">QUARTERLY (90 Days, 10 Users / 5 Devices)</option>
+                  <option value="YEARLY">YEARLY (365 Days, 10 Users / 5 Devices)</option>
+                  <option value="MULTI_YEAR">MULTI_YEAR (1095 Days, 15 Users / 8 Devices)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Bind to Shop (Optional)
+                </label>
+                <select
+                  value={targetShopId}
+                  onChange={(e) => setTargetShopId(e.target.value)}
+                  className="rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                >
+                  <option value="">Any Shop (Unbound)</option>
+                  {shops.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.shop_name} ({s.shop_code})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex-1 min-w-[180px]">
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Notes (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={keyNotes}
+                  onChange={(e) => setKeyNotes(e.target.value)}
+                  placeholder="e.g., UPI payment ref #1234"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={busyId === 'generate-key'}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-indigo-700 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                {busyId === 'generate-key' ? 'Generating...' : 'Generate New License Key'}
+              </button>
+            </form>
+
+            <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200">
+                  <tr>
+                    <th className="px-4 py-3">License Key</th>
+                    <th className="px-4 py-3">Plan &amp; Limits</th>
+                    <th className="px-4 py-3">Issued For</th>
+                    <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {licenseKeys.map((k) => {
+                    const statusLabel = k.is_revoked
+                      ? 'REVOKED'
+                      : k.is_redeemed
+                        ? 'REDEEMED'
+                        : 'AVAILABLE';
+                    const waText = `CyclePro ERP License Key (${k.plan_type} - ${k.duration_days} days): ${k.license_key}${
+                      k.target_shop_code ? ` | Shop: ${k.target_shop_code}` : ''
+                    }`;
+                    return (
+                      <tr key={k.id}>
+                        <td className="px-4 py-3">
+                          <p className="font-mono font-bold text-indigo-700">{k.license_key}</p>
+                          {k.notes && <p className="text-[11px] text-slate-500 mt-0.5">{k.notes}</p>}
+                        </td>
+                        <td className="px-4 py-3">
+                          <p className="font-semibold">
+                            {k.plan_type} ({k.duration_days} days)
+                          </p>
+                          <p className="text-[11px] text-slate-500">
+                            {k.max_users} users / {k.max_devices} devices
+                          </p>
+                        </td>
+                        <td className="px-4 py-3">
+                          {k.target_shop_name ? (
+                            <span>
+                              {k.target_shop_name}{' '}
+                              <span className="font-mono text-[11px] text-slate-500">
+                                ({k.target_shop_code})
+                              </span>
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">Any Shop</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3">
+                          {statusLabel === 'REVOKED' ? (
+                            <span className="rounded-full bg-red-100 px-2.5 py-0.5 font-semibold text-red-700">
+                              REVOKED
+                            </span>
+                          ) : statusLabel === 'REDEEMED' ? (
+                            <span className="rounded-full bg-slate-100 px-2.5 py-0.5 font-semibold text-slate-700">
+                              REDEEMED ({k.redeemed_shop_name || 'Shop'})
+                            </span>
+                          ) : (
+                            <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 font-semibold text-emerald-700">
+                              AVAILABLE
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => handleCopyText(k.license_key, `Key ${k.license_key}`)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                          >
+                            <Copy className="w-3 h-3" />
+                            Copy Key
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyText(waText, 'WhatsApp share text')}
+                            className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-700 hover:bg-emerald-100 cursor-pointer"
+                          >
+                            <MessageCircle className="w-3 h-3" />
+                            WhatsApp
+                          </button>
+                          {statusLabel === 'AVAILABLE' && (
+                            <button
+                              type="button"
+                              disabled={busyId === k.id}
+                              onClick={() => handleRevokeKey(k.id, k.license_key)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 font-semibold text-red-700 hover:bg-red-100 cursor-pointer"
+                            >
+                              <Ban className="w-3 h-3" />
+                              Revoke
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : (
+          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200">
+                <tr>
+                  <th className="px-4 py-3">Timestamp</th>
+                  <th className="px-4 py-3">Admin</th>
+                  <th className="px-4 py-3">Action</th>
+                  <th className="px-4 py-3">Target Shop</th>
+                  <th className="px-4 py-3">Details</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {(overview?.audit_logs || []).map((log) => (
+                  <tr key={log.id}>
+                    <td className="px-4 py-3">{new Date(log.created_at).toLocaleString()}</td>
+                    <td className="px-4 py-3 font-medium">{log.admin_name || 'Super Admin'}</td>
+                    <td className="px-4 py-3 font-mono font-bold text-indigo-700">{log.action_type}</td>
+                    <td className="px-4 py-3">{log.target_shop_name || 'Platform-Wide'}</td>
+                    <td className="px-4 py-3 font-mono text-[11px] text-slate-600">
+                      {JSON.stringify(log.details_json)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}

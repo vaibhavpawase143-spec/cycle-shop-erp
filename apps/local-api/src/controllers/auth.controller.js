@@ -530,10 +530,45 @@ async function getMe(req, res) {
   }
 }
 
+async function requestShopClosure(req, res) {
+  const { shop_id: shopId, user_id: userId, role } = req.user;
+  const reason = String(req.body?.reason || '').trim();
+
+  if (role !== 'OWNER') {
+    return res.status(403).json({ error: 'Only the shop Owner can request shop closure' });
+  }
+  if (!reason) {
+    return res.status(400).json({ error: 'Reason for shop closure is required' });
+  }
+
+  const reqId = crypto.randomUUID();
+  try {
+    const closure = await withShopRls(shopId, async (client) => {
+      const r = await client.query(
+        `INSERT INTO shop_closure_requests (id, shop_id, requested_by, reason, status)
+         VALUES ($1, $2, $3, $4, 'PENDING')
+         RETURNING *`,
+        [reqId, shopId, userId, reason]
+      );
+      await client.query(
+        `INSERT INTO sync_queue (id, shop_id, entity_type, table_name, entity_id, record_id, operation, payload, payload_json, status)
+         VALUES ($1, $2, 'shop_closure_requests', 'shop_closure_requests', $3, $3, 'INSERT', $4::jsonb, $4::jsonb, 'PENDING')`,
+        [crypto.randomUUID(), shopId, reqId, JSON.stringify(r.rows[0])]
+      );
+      return r.rows[0];
+    });
+    return res.status(201).json({ closure_request: closure });
+  } catch (err) {
+    console.error('requestShopClosure error:', err);
+    return res.status(500).json({ error: 'Failed to submit shop closure request' });
+  }
+}
+
 module.exports = {
   sendOtp,
   verifyOtp,
   register,
   login,
   getMe,
+  requestShopClosure,
 };

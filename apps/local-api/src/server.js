@@ -16,6 +16,7 @@ const reportsRoutes = require('./routes/reports.routes');
 const securityRoutes = require('./routes/security.routes');
 const syncRoutes = require('./routes/sync.routes');
 const licensesRoutes = require('./routes/licenses.routes');
+const superAdminRoutes = require('./routes/superAdmin.routes');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 5000;
@@ -35,6 +36,7 @@ app.use('/api/reports', authenticateJwt, enforceActiveLicense, reportsRoutes);
 app.use('/api/security', securityRoutes);
 app.use('/api/sync', syncRoutes);
 app.use('/api/licenses', licensesRoutes);
+app.use('/api/super-admin', superAdminRoutes);
 
 app.get('/health', async (_req, res) => {
   try {

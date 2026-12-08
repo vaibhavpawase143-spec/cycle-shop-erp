@@ -3,11 +3,17 @@ import {
   AlertCircle,
   CheckCircle2,
   Clock,
+  Copy,
   KeyRound,
   Laptop,
+  Mail,
+  MessageCircle,
+  Phone,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Users,
+  X,
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
@@ -32,6 +38,9 @@ function LicenseContent() {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState({ type: '', text: '' });
+  const [closureModalOpen, setClosureModalOpen] = useState(false);
+  const [closureReason, setClosureReason] = useState('');
+  const [closureSubmitting, setClosureSubmitting] = useState(false);
 
   function notify(type, text) {
     setFeedback({ type, text });
@@ -53,21 +62,10 @@ function LicenseContent() {
     loadLicense();
   }, []);
 
-  async function handleSimulateExpiry() {
-    setSubmitting(true);
-    setFeedback({ type: '', text: '' });
-    try {
-      const res = await apiClient.post('/licenses/simulate-expiry');
-      await loadLicense();
-      notify(
-        'success',
-        `License status toggled to ${res.data.license.status}.`
-      );
-    } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to toggle simulated expiry');
-    } finally {
-      setSubmitting(false);
-    }
+  function handleCopyShopCode() {
+    if (!data?.shop_code) return;
+    navigator.clipboard?.writeText(data.shop_code);
+    notify('success', `Shop Code ${data.shop_code} copied to clipboard.`);
   }
 
   async function handleValidateOffline() {
@@ -127,14 +125,14 @@ function LicenseContent() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            disabled={submitting}
-            onClick={handleSimulateExpiry}
-            className="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-800 hover:bg-amber-100 cursor-pointer"
+            onClick={() => setClosureModalOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 cursor-pointer"
           >
-            {data?.is_read_only ? 'Restore Active Trial (QA)' : 'Simulate Expiry (QA)'}
+            <ShieldAlert className="w-4 h-4" />
+            Request Shop Closure
           </button>
           <button
             type="button"
@@ -281,39 +279,82 @@ function LicenseContent() {
       {/* TAB 2: Activate / Renew License Key */}
       {activeTab === 'activate' && (
         <div className="space-y-6">
-          <form
-            onSubmit={handleActivate}
-            className="bg-white rounded-xl border border-slate-200 p-6 space-y-4 max-w-xl"
-          >
-            <h3 className="text-base font-bold text-slate-900">Enter License Key</h3>
-            <input
-              type="text"
-              required
-              value={licenseKey}
-              onChange={(e) => setLicenseKey(e.target.value.toUpperCase())}
-              placeholder="CPRO-YEAR-2026-3001"
-              className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm font-mono uppercase tracking-wider"
-            />
-            <div className="flex flex-wrap gap-1.5">
-              {(data?.available_test_keys || []).map((k) => (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="bg-blue-50/70 rounded-xl border border-blue-200 p-6 space-y-4">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">How to Activate / Renew</h3>
+                <p className="mt-1 text-xs text-slate-600">
+                  Share your Shop Code with the CyclePro Super Admin to purchase a plan and receive your single-use License Key.
+                </p>
+              </div>
+
+              <div className="rounded-lg bg-white border border-blue-200 p-3.5 flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-[11px] font-semibold uppercase text-slate-500">Your Shop Code</p>
+                  <p className="font-mono text-base font-bold text-[#0F3D91]">
+                    {data?.shop_code || '—'}
+                  </p>
+                </div>
                 <button
-                  key={k.license_key}
                   type="button"
-                  onClick={() => setLicenseKey(k.license_key)}
-                  className="rounded-full bg-blue-50 border border-blue-200 px-2.5 py-1 text-[11px] font-mono font-semibold text-[#0F3D91] hover:bg-blue-100 cursor-pointer"
+                  onClick={handleCopyShopCode}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
                 >
-                  {k.license_key} ({k.plan_type})
+                  <Copy className="w-3.5 h-3.5" />
+                  Copy Shop Code
                 </button>
-              ))}
+              </div>
+
+              <div className="rounded-lg bg-white border border-slate-200 p-3.5 space-y-2 text-xs text-slate-700">
+                <p className="font-semibold text-slate-900">
+                  Call / WhatsApp Admin to purchase &amp; receive your License Key:
+                </p>
+                <div className="flex flex-wrap gap-4 pt-1">
+                  <span className="inline-flex items-center gap-1.5 font-medium">
+                    <Phone className="w-3.5 h-3.5 text-[#0F3D91]" />
+                    {data?.support_phone || '+91 90000 00000'}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 font-medium">
+                    <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
+                    WhatsApp: {data?.support_whatsapp || '+91 90000 00000'}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 font-medium">
+                    <Mail className="w-3.5 h-3.5 text-slate-500" />
+                    {data?.support_email || 'admin@cyclepro.in'}
+                  </span>
+                </div>
+              </div>
             </div>
-            <button
-              type="submit"
-              disabled={submitting}
-              className="rounded-lg bg-[#0F3D91] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#0c3176] disabled:opacity-60 cursor-pointer"
+
+            <form
+              onSubmit={handleActivate}
+              className="bg-white rounded-xl border border-slate-200 p-6 space-y-4 flex flex-col justify-between"
             >
-              {submitting ? 'Activating...' : 'Activate License Key'}
-            </button>
-          </form>
+              <div className="space-y-3">
+                <h3 className="text-base font-bold text-slate-900">Enter License Key</h3>
+                <p className="text-xs text-slate-500">
+                  Paste the <span className="font-mono">CPRO-XXXX-XXXX-XXXX</span> key provided by the CyclePro Super Admin.
+                </p>
+                <input
+                  type="text"
+                  required
+                  value={licenseKey}
+                  onChange={(e) => setLicenseKey(e.target.value.toUpperCase())}
+                  placeholder="CPRO-XXXX-XXXX-XXXX"
+                  className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm font-mono uppercase tracking-wider focus:border-[#0F3D91] focus:outline-none"
+                />
+              </div>
+              <div>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="rounded-lg bg-[#0F3D91] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#0c3176] disabled:opacity-60 cursor-pointer"
+                >
+                  {submitting ? 'Activating...' : 'Activate License Key'}
+                </button>
+              </div>
+            </form>
+          </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             {PLAN_CARDS.map((p) => (
@@ -367,6 +408,81 @@ function LicenseContent() {
               )}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {closureModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-bold text-slate-900">Request Shop Closure</h3>
+                <p className="mt-1 text-xs text-slate-500">
+                  Submit a formal closure request to the CyclePro Platform Super Admin for governance review.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setClosureModalOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form
+              className="mt-4 space-y-4"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!closureReason.trim()) {
+                  notify('error', 'Please enter a reason for shop closure.');
+                  return;
+                }
+                setClosureSubmitting(true);
+                try {
+                  await apiClient.post('/auth/request-closure', { reason: closureReason.trim() });
+                  setClosureModalOpen(false);
+                  setClosureReason('');
+                  notify('success', 'Shop closure request submitted for Super Admin approval.');
+                } catch (err) {
+                  notify('error', err.response?.data?.message || 'Failed to submit shop closure request.');
+                } finally {
+                  setClosureSubmitting(false);
+                }
+              }}
+            >
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Closure Reason <span className="text-red-600">*</span>
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  value={closureReason}
+                  onChange={(e) => setClosureReason(e.target.value)}
+                  placeholder="e.g., Consolidating showroom operations to a new entity"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#0F3D91] focus:outline-none"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setClosureModalOpen(false)}
+                  className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={closureSubmitting}
+                  className="rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50 cursor-pointer"
+                >
+                  {closureSubmitting ? 'Submitting...' : 'Submit Closure Request'}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
     </div>

@@ -6,6 +6,7 @@ const {
   register,
   login,
   getMe,
+  requestShopClosure,
 } = require('../controllers/auth.controller');
 
 const router = express.Router();
@@ -15,5 +16,6 @@ router.post('/verify-otp', verifyOtp);
 router.post('/register', register);
 router.post('/login', login);
 router.get('/me', authenticateJwt, getMe);
+router.post('/request-closure', authenticateJwt, requestShopClosure);
 
 module.exports = router;
