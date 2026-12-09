@@ -892,8 +892,9 @@ async function listPayments({
 
   return withShopRls(shopId, async (client) => {
     const hasCustCode = await columnExists(client, 'customers', 'customer_code');
+    const hasSupName = await columnExists(client, 'suppliers', 'supplier_name');
     const custNameExpr = hasCustCode ? 'COALESCE(c.full_name, c.name)' : 'c.name';
-    const supNameExpr = 'COALESCE(s.supplier_name, s.name)';
+    const supNameExpr = hasSupName ? 'COALESCE(s.supplier_name, s.name)' : 's.name';
 
     const conditions = ['p.shop_id = $1', 'COALESCE(p.is_active, TRUE) = TRUE'];
     const params = [shopId];
@@ -1015,12 +1016,17 @@ async function getPartyStatement({ shopId, partyType, partyId, from = null, to =
       partyInfo = res.rows[0];
       initialOpening = toNumber(partyInfo.opening_balance);
     } else {
-      const hasOpen = await columnExists(client, 'suppliers', 'opening_balance');
+      const [hasOpen, hasSupName, hasSupMobile, hasBalType] = await Promise.all([
+        columnExists(client, 'suppliers', 'opening_balance'),
+        columnExists(client, 'suppliers', 'supplier_name'),
+        columnExists(client, 'suppliers', 'mobile'),
+        columnExists(client, 'suppliers', 'balance_type'),
+      ]);
       const res = await client.query(
-        `SELECT id, COALESCE(supplier_name, name) AS name,
-                COALESCE(mobile, phone) AS mobile,
+        `SELECT id, ${hasSupName ? 'COALESCE(supplier_name, name)' : 'name'} AS name,
+                ${hasSupMobile ? 'COALESCE(mobile, phone)' : 'phone'} AS mobile,
                 ${hasOpen ? 'COALESCE(opening_balance, 0)' : '0'} AS opening_balance,
-                ${hasOpen ? 'balance_type' : "'PAYABLE'"} AS balance_type
+                ${hasBalType ? 'balance_type' : "'PAYABLE'"} AS balance_type
          FROM suppliers WHERE id = $1 AND shop_id = $2 LIMIT 1`,
         [partyId, shopId]
       );
@@ -1371,9 +1377,10 @@ async function getDayBook({ shopId, date = null }) {
     }
 
     if (tables.purchases) {
+      const hasSupName = await columnExists(client, 'suppliers', 'supplier_name');
       const pRes = await client.query(
         `SELECT p.id, COALESCE(p.internal_pur_no, p.invoice_number) AS ref_no,
-                p.total_amount AS amount, COALESCE(s.supplier_name, s.name) AS party_name, p.created_at
+                p.total_amount AS amount, ${hasSupName ? 'COALESCE(s.supplier_name, s.name)' : 's.name'} AS party_name, p.created_at
          FROM purchases p
          JOIN suppliers s ON s.id = p.supplier_id
          WHERE p.shop_id = $1 AND p.purchase_date = $2::date`,

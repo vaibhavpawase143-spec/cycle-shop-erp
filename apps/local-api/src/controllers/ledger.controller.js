@@ -128,13 +128,13 @@ async function listPayments(req, res) {
 
 async function getPartyStatement(req, res) {
   try {
-    const partyId = req.query.partyId;
+    const partyId = req.query.partyId || req.query.party_id;
     if (!partyId || !UUID_REGEX.test(partyId)) {
       return res.status(400).json({ error: 'Valid partyId is required' });
     }
     const data = await ledgerService.getPartyStatement({
       shopId: req.user.shop_id,
-      partyType: req.query.partyType || 'CUSTOMER',
+      partyType: req.query.partyType || req.query.party_type || 'CUSTOMER',
       partyId,
       from: req.query.from || null,
       to: req.query.to || null,

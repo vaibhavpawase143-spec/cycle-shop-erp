@@ -178,6 +178,35 @@ async function getShopGstProfile(client, shopId) {
 // 1. GST Summary & Composition / Regular Liability
 // ============================================================================
 
+async function getPurchaseSchemaExprs(client) {
+  const [hasTaxable, hasCgstAmt, hasStatus, hasSupInvNo, hasSupName] = await Promise.all([
+    columnExists(client, 'purchases', 'taxable_amount'),
+    columnExists(client, 'purchases', 'cgst_amount'),
+    columnExists(client, 'purchases', 'status'),
+    columnExists(client, 'purchases', 'supplier_invoice_no'),
+    columnExists(client, 'suppliers', 'supplier_name'),
+  ]);
+  return {
+    hasTaxable,
+    hasCgstAmt,
+    hasStatus,
+    hasSupInvNo,
+    hasSupName,
+    taxableCol: hasTaxable ? 'COALESCE(taxable_amount, subtotal, 0)' : 'COALESCE(subtotal, 0)',
+    pTaxableCol: hasTaxable ? 'COALESCE(p.taxable_amount, p.subtotal, 0)' : 'COALESCE(p.subtotal, 0)',
+    cgstCol: hasCgstAmt ? 'cgst_amount' : 'COALESCE(cgst_total, 0)',
+    sgstCol: hasCgstAmt ? 'sgst_amount' : 'COALESCE(sgst_total, 0)',
+    igstCol: hasCgstAmt ? 'igst_amount' : 'COALESCE(igst_total, 0)',
+    pCgstCol: hasCgstAmt ? 'p.cgst_amount' : 'COALESCE(p.cgst_total, 0)',
+    pSgstCol: hasCgstAmt ? 'p.sgst_amount' : 'COALESCE(p.sgst_total, 0)',
+    pIgstCol: hasCgstAmt ? 'p.igst_amount' : 'COALESCE(p.igst_total, 0)',
+    statusFilter: hasStatus ? "AND UPPER(COALESCE(status, 'CONFIRMED')) <> 'CANCELLED'" : '',
+    pStatusFilter: hasStatus ? "AND UPPER(COALESCE(p.status, 'CONFIRMED')) <> 'CANCELLED'" : '',
+    invNoCol: hasSupInvNo ? 'COALESCE(p.supplier_invoice_no, p.invoice_number)' : 'p.invoice_number',
+    supNameCol: hasSupName ? 'COALESCE(s.supplier_name, s.name)' : 's.name',
+  };
+}
+
 async function getGstSummary({ shopId, fy = null, period = null, from = null, to = null }) {
   const bounds = resolvePeriodBounds({ fy, period, from, to });
 
@@ -240,15 +269,16 @@ async function getGstSummary({ shopId, fy = null, period = null, from = null, to
     let purIgst = 0;
     let purTaxable = 0;
     if (tables.purchases) {
+      const ps = await getPurchaseSchemaExprs(client);
       const pRes = await client.query(
-        `SELECT COALESCE(SUM(COALESCE(taxable_amount, subtotal, 0)), 0) AS taxable,
-                COALESCE(SUM(cgst_amount), 0) AS cgst,
-                COALESCE(SUM(sgst_amount), 0) AS sgst,
-                COALESCE(SUM(igst_amount), 0) AS igst
+        `SELECT COALESCE(SUM(${ps.taxableCol}), 0) AS taxable,
+                COALESCE(SUM(${ps.cgstCol}), 0) AS cgst,
+                COALESCE(SUM(${ps.sgstCol}), 0) AS sgst,
+                COALESCE(SUM(${ps.igstCol}), 0) AS igst
          FROM purchases
          WHERE shop_id = $1
            AND COALESCE(invoice_date, purchase_date) BETWEEN $2::date AND $3::date
-           AND UPPER(COALESCE(status, 'CONFIRMED')) <> 'CANCELLED'`,
+           ${ps.statusFilter}`,
         [shopId, bounds.from, bounds.to]
       );
       purTaxable = toNumber(pRes.rows[0]?.taxable);
@@ -742,16 +772,17 @@ async function getGstr3b({ shopId, fy = null, period = null, month = null, from 
     let itcReversal4b = { igst: 0, cgst: 0, sgst: 0 };
 
     if (tables.purchases) {
+      const ps = await getPurchaseSchemaExprs(client);
       const pRes = await client.query(
         `SELECT reverse_charge,
-                COALESCE(SUM(COALESCE(taxable_amount, subtotal, 0)), 0) AS taxable,
-                COALESCE(SUM(cgst_amount), 0) AS cgst,
-                COALESCE(SUM(sgst_amount), 0) AS sgst,
-                COALESCE(SUM(igst_amount), 0) AS igst
+                COALESCE(SUM(${ps.taxableCol}), 0) AS taxable,
+                COALESCE(SUM(${ps.cgstCol}), 0) AS cgst,
+                COALESCE(SUM(${ps.sgstCol}), 0) AS sgst,
+                COALESCE(SUM(${ps.igstCol}), 0) AS igst
          FROM purchases
          WHERE shop_id = $1
            AND COALESCE(invoice_date, purchase_date) BETWEEN $2::date AND $3::date
-           AND UPPER(COALESCE(status, 'CONFIRMED')) <> 'CANCELLED'
+           ${ps.statusFilter}
          GROUP BY reverse_charge`,
         [shopId, bounds.from, bounds.to]
       );
@@ -878,17 +909,18 @@ async function importGstr2b({ shopId, userId, payload, ipAddress, deviceId }) {
 
   return withShopRls(shopId, async (client) => {
     // Load books purchases in that period
+    const ps = await getPurchaseSchemaExprs(client);
     const booksRes = await client.query(
-      `SELECT p.id, COALESCE(p.supplier_invoice_no, p.invoice_number) AS invoice_no,
+      `SELECT p.id, ${ps.invNoCol} AS invoice_no,
               COALESCE(p.invoice_date, p.purchase_date) AS invoice_date,
-              COALESCE(p.taxable_amount, p.subtotal, 0) AS taxable_amount,
-              p.cgst_amount, p.sgst_amount, p.igst_amount,
-              COALESCE(s.supplier_name, s.name) AS supplier_name, s.gstin AS supplier_gstin
+              ${ps.pTaxableCol} AS taxable_amount,
+              ${ps.pCgstCol} AS cgst_amount, ${ps.pSgstCol} AS sgst_amount, ${ps.pIgstCol} AS igst_amount,
+              ${ps.supNameCol} AS supplier_name, s.gstin AS supplier_gstin
        FROM purchases p
        JOIN suppliers s ON s.id = p.supplier_id
        WHERE p.shop_id = $1
          AND COALESCE(p.invoice_date, p.purchase_date) BETWEEN $2::date AND $3::date
-         AND UPPER(COALESCE(p.status, 'CONFIRMED')) <> 'CANCELLED'`,
+         ${ps.pStatusFilter}`,
       [shopId, bounds.from, bounds.to]
     );
 
@@ -1406,11 +1438,12 @@ async function getProfitAndLoss({ shopId, userId, fy = null, from = null, to = n
     }
 
     if (tables.purchases) {
+      const ps = await getPurchaseSchemaExprs(client);
       const r = await client.query(
-        `SELECT COALESCE(SUM(COALESCE(taxable_amount, subtotal, 0)), 0) AS net_pur
+        `SELECT COALESCE(SUM(${ps.taxableCol}), 0) AS net_pur
          FROM purchases
          WHERE shop_id = $1 AND COALESCE(invoice_date, purchase_date) BETWEEN $2::date AND $3::date
-           AND UPPER(COALESCE(status, 'CONFIRMED')) <> 'CANCELLED'`,
+           ${ps.statusFilter}`,
         [shopId, bounds.from, bounds.to]
       );
       grossPurchases = toNumber(r.rows[0]?.net_pur);
@@ -1509,14 +1542,22 @@ async function getTrialBalance({ shopId, fy = null, from = null, to = null }) {
     );
     const receivables = toNumber(recRes.rows[0]?.rec);
 
-    const supOpenRes = await client.query(
-      `SELECT COALESCE(SUM(CASE WHEN balance_type = 'PAYABLE' THEN opening_balance ELSE -opening_balance END), 0) AS open_pay
-       FROM suppliers WHERE shop_id = $1 AND is_active = TRUE`,
-      [shopId]
-    );
+    const [hasSupBalType, hasSupOpenBal, hasPurBalAmt, ps] = await Promise.all([
+      columnExists(client, 'suppliers', 'balance_type'),
+      columnExists(client, 'suppliers', 'opening_balance'),
+      columnExists(client, 'purchases', 'balance_amount'),
+      getPurchaseSchemaExprs(client),
+    ]);
+    const supOpenRes = hasSupOpenBal
+      ? await client.query(
+          `SELECT COALESCE(SUM(${hasSupBalType ? "CASE WHEN balance_type = 'PAYABLE' THEN opening_balance ELSE -opening_balance END" : 'opening_balance'}), 0) AS open_pay
+           FROM suppliers WHERE shop_id = $1 AND is_active = TRUE`,
+          [shopId]
+        )
+      : { rows: [{ open_pay: 0 }] };
     const purBalRes = await client.query(
-      `SELECT COALESCE(SUM(COALESCE(balance_amount, total_amount)), 0) AS pur_due
-       FROM purchases WHERE shop_id = $1 AND UPPER(COALESCE(status, 'CONFIRMED')) <> 'CANCELLED'`,
+      `SELECT COALESCE(SUM(${hasPurBalAmt ? 'COALESCE(balance_amount, total_amount)' : 'GREATEST(total_amount - COALESCE(paid_amount, 0), 0)'}), 0) AS pur_due
+       FROM purchases WHERE shop_id = $1 ${ps.statusFilter}`,
       [shopId]
     );
     const payables = toNumber(Math.max(0, toNumber(supOpenRes.rows[0]?.open_pay) + toNumber(purBalRes.rows[0]?.pur_due)));
