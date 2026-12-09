@@ -10,6 +10,7 @@ import {
   Scale,
   TrendingUp,
 } from 'lucide-react';
+import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
 import { GST_STRINGS } from '../i18n/gstStrings';
 import { formatINR } from '../utils/formatters';
@@ -58,7 +59,9 @@ function buildMonthOptions(fy) {
   });
 }
 
-export default function GstAccountingPage() {
+function GstAccountingContent({ activeShop, activeFirm }) {
+  const shopId = activeShop?.id || '';
+  const firmId = activeFirm?.id || '';
   const [lang, setLang] = useState('en');
   const strings = GST_STRINGS[lang];
 
@@ -90,6 +93,7 @@ export default function GstAccountingPage() {
   }, [fy, period]);
 
   const fetchAllData = useCallback(async () => {
+    if (!shopId) return;
     setLoading(true);
     setError('');
     try {
@@ -129,7 +133,7 @@ export default function GstAccountingPage() {
     } finally {
       setLoading(false);
     }
-  }, [queryParams, fy]);
+  }, [queryParams, fy, shopId, firmId]);
 
   useEffect(() => {
     fetchAllData();
@@ -475,5 +479,15 @@ export default function GstAccountingPage() {
         </>
       )}
     </div>
+  );
+}
+
+export default function GstAccountingPage() {
+  return (
+    <AppShell>
+      {({ activeShop, activeFirm }) => (
+        <GstAccountingContent activeShop={activeShop} activeFirm={activeFirm} />
+      )}
+    </AppShell>
   );
 }
