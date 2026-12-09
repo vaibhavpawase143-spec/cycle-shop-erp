@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { AlertCircle, Building2, Landmark, Tags, X } from 'lucide-react';
 import apiClient from '../../api/client';
 import { extractFromGstin, INDIAN_STATES_AND_UTS } from '../../utils/indianStates';
+import { useLanguage } from '../../i18n/LanguageContext';
+import { REMAINING_STRINGS } from '../../i18n/remainingStrings';
 
 const SUPPLIER_TYPES = ['Manufacturer', 'Distributor', 'Wholesaler', 'Importer', 'Other'];
 
@@ -43,6 +45,8 @@ export default function SupplierFormModal({
   companies = [],
   brands = [],
 }) {
+  const { language } = useLanguage();
+  const s = REMAINING_STRINGS[language].suppliers;
   const [tab, setTab] = useState('basic'); // 'basic' | 'bank' | 'brands'
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);

@@ -13,6 +13,8 @@ import {
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
+import { useLanguage } from '../i18n/LanguageContext';
+import { REPORTS_STRINGS } from '../i18n/reportsStrings';
 
 function getDateRangePreset(preset) {
   const now = new Date();
@@ -37,6 +39,8 @@ function getDateRangePreset(preset) {
 }
 
 function ReportsContent({ profile }) {
+  const { language } = useLanguage();
+  const t = REPORTS_STRINGS[language] || REPORTS_STRINGS.en;
   const [categories, setCategories] = useState({});
   const [customSources, setCustomSources] = useState({});
   const [activeCat, setActiveCat] = useState('PURCHASE');
@@ -87,7 +91,7 @@ function ReportsContent({ profile }) {
         runReport('PURCHASE', defaultRep);
       }
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to load reports catalog');
+      notify('error', err.response?.data?.error || t.failedCatalog);
     }
   }
 
@@ -140,7 +144,7 @@ function ReportsContent({ profile }) {
       });
       setReportResult({ title: rep.title, ...data });
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to run report');
+      notify('error', err.response?.data?.error || t.failedReport);
     } finally {
       setLoadingReport(false);
     }
@@ -157,7 +161,7 @@ function ReportsContent({ profile }) {
       });
       setBuilderOpen(false);
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to run custom report');
+      notify('error', err.response?.data?.error || t.failedCustom);
     } finally {
       setLoadingReport(false);
     }
@@ -165,7 +169,7 @@ function ReportsContent({ profile }) {
 
   async function handleSaveTemplate() {
     if (!customForm.template_name.trim()) {
-      notify('error', 'Enter a Template Name before saving');
+      notify('error', t.templateNameRequired);
       return;
     }
     try {
@@ -178,7 +182,7 @@ function ReportsContent({ profile }) {
       setTemplates(tplRes.data.templates || []);
       notify('success', `Template "${customForm.template_name}" saved.`);
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to save template');
+      notify('error', err.response?.data?.error || t.failedTemplate);
     }
   }
 
@@ -188,7 +192,7 @@ function ReportsContent({ profile }) {
       setTemplates((prev) => prev.filter((t) => t.id !== id));
       notify('success', 'Template deleted.');
     } catch (err) {
-      notify('error', 'Failed to delete template');
+      notify('error', t.failedDelete);
     }
   }
 
@@ -236,9 +240,9 @@ function ReportsContent({ profile }) {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-bold text-slate-900">Reports &amp; Analytics</h2>
+          <h2 className="text-2xl font-bold text-slate-900">{t.title}</h2>
           <p className="text-sm text-slate-500">
-            28 core bicycle &amp; E-Cycle reports, dynamic custom report builder, and role-safe exports.
+            {t.subtitle}
           </p>
         </div>
 
@@ -248,7 +252,7 @@ function ReportsContent({ profile }) {
           className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
         >
           <Plus className="w-4 h-4" />
-          Custom Report Builder
+          {t.builder}
         </button>
       </div>
 
@@ -256,11 +260,11 @@ function ReportsContent({ profile }) {
       <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           {[
-            { id: 'TODAY', label: 'Today' },
-            { id: 'WEEK', label: 'This Week' },
-            { id: 'MONTH', label: 'This Month' },
-            { id: 'FY', label: 'Current FY' },
-            { id: 'CUSTOM', label: 'Custom' },
+            { id: 'TODAY', label: t.today },
+            { id: 'WEEK', label: t.week },
+            { id: 'MONTH', label: t.month },
+            { id: 'FY', label: t.fy },
+            { id: 'CUSTOM', label: t.custom },
           ].map((p) => (
             <button
               key={p.id}
@@ -297,12 +301,12 @@ function ReportsContent({ profile }) {
 
         <div className="flex flex-wrap items-center gap-2">
           <select
-            aria-label="Filter by Firm"
+            aria-label={t.filterFirm}
             value={firmId}
             onChange={(e) => setFirmId(e.target.value)}
             className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
           >
-            <option value="">All Firms</option>
+            <option value="">{t.allFirms}</option>
             {(profile?.firms || []).map((f) => (
               <option key={f.id} value={f.id}>
                 {f.legal_name}
@@ -311,13 +315,13 @@ function ReportsContent({ profile }) {
           </select>
 
           <select
-            aria-label="Report Scope"
+            aria-label={t.reportScope}
             value={scope}
             onChange={(e) => setScope(e.target.value)}
             className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold"
           >
-            <option value="SINGLE_SHOP">This Shop (Offline)</option>
-            <option value="ALL_SHOPS">All Shops Consolidated</option>
+            <option value="SINGLE_SHOP">{t.thisShop}</option>
+            <option value="ALL_SHOPS">{t.allShops}</option>
           </select>
 
           {activeReport && (
@@ -326,7 +330,7 @@ function ReportsContent({ profile }) {
               onClick={() => runReport(activeCat, activeReport)}
               className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
             >
-              Refresh
+              {t.refresh}
             </button>
           )}
         </div>
@@ -352,7 +356,7 @@ function ReportsContent({ profile }) {
       {/* Saved Custom Templates Strip */}
       {templates.length > 0 && (
         <div className="bg-white rounded-xl border border-slate-200 p-3.5 flex flex-wrap items-center gap-2">
-          <span className="text-xs font-bold text-slate-500 uppercase mr-2">Saved Templates:</span>
+          <span className="text-xs font-bold text-slate-500 uppercase mr-2">{t.savedTemplates}</span>
           {templates.map((tpl) => (
             <span
               key={tpl.id}
@@ -416,7 +420,7 @@ function ReportsContent({ profile }) {
               <div className="flex items-center justify-between gap-2">
                 <p className="font-bold text-sm text-slate-900">{rep.title}</p>
                 {rep.ownerOnly && (
-                  <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" title="Owner / Cost Permission" />
+                  <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" title={t.ownerPermission} />
                 )}
               </div>
               <p className="text-xs text-slate-500 mt-1">{rep.description}</p>
@@ -434,7 +438,7 @@ function ReportsContent({ profile }) {
               <h3 className="text-base font-bold text-slate-900">{reportResult.title}</h3>
               {reportResult.meta?.is_offline_snapshot && (
                 <span className="rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-[10px] font-semibold text-amber-800">
-                  Offline Snapshot ({new Date(reportResult.meta.last_synced_at).toLocaleTimeString()})
+                  {language === 'mr' ? 'ऑफलाइन प्रतिमान' : 'Offline Snapshot'} ({new Date(reportResult.meta.last_synced_at).toLocaleTimeString()})
                 </span>
               )}
             </div>
@@ -446,7 +450,7 @@ function ReportsContent({ profile }) {
                 className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
-                Export CSV
+                {language === 'mr' ? 'CSV निर्यात करा' : 'Export CSV'}
               </button>
               <button
                 type="button"
@@ -454,7 +458,7 @@ function ReportsContent({ profile }) {
                 className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
               >
                 <FileJson className="w-3.5 h-3.5" />
-                Export JSON
+                {language === 'mr' ? 'JSON निर्यात करा' : 'Export JSON'}
               </button>
               <button
                 type="button"
@@ -462,7 +466,7 @@ function ReportsContent({ profile }) {
                 className="inline-flex items-center gap-1 rounded-lg bg-[#0F3D91] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
               >
                 <Printer className="w-3.5 h-3.5" />
-                Print / PDF
+                {language === 'mr' ? 'छापा / PDF' : 'Print / PDF'}
               </button>
             </div>
           </div>
@@ -486,7 +490,7 @@ function ReportsContent({ profile }) {
           )}
 
           {loadingReport ? (
-            <p className="text-xs text-slate-500 py-4">Running report...</p>
+            <p className="text-xs text-slate-500 py-4">{t.running}</p>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left border border-slate-200 rounded-lg overflow-hidden">
@@ -506,7 +510,7 @@ function ReportsContent({ profile }) {
                         colSpan={(reportResult.columns || []).length || 1}
                         className="px-3 py-6 text-center text-slate-500"
                       >
-                        No matching records for the selected filters.
+                        {language === 'mr' ? 'निवडलेल्या फिल्टरसाठी नोंदी नाहीत.' : 'No matching records for the selected filters.'}
                       </td>
                     </tr>
                   ) : (
@@ -533,7 +537,7 @@ function ReportsContent({ profile }) {
           <div className="w-full max-w-lg bg-white h-full overflow-y-auto p-6 shadow-xl flex flex-col justify-between">
             <div className="space-y-4">
               <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-                <h3 className="text-lg font-bold text-slate-900">Custom Report Builder</h3>
+                <h3 className="text-lg font-bold text-slate-900">{t.builderTitle}</h3>
                 <button
                   type="button"
                   onClick={() => setBuilderOpen(false)}
@@ -545,19 +549,19 @@ function ReportsContent({ profile }) {
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Template Name (for saving)
+                  {language === 'mr' ? 'नमुना नाव (जतनासाठी)' : 'Template Name (for saving)'}
                 </label>
                 <input
                   type="text"
                   value={customForm.template_name}
                   onChange={(e) => setCustomForm({ ...customForm, template_name: e.target.value })}
-                  placeholder="e.g. Available E-Cycle Valuation"
+                  placeholder={language === 'mr' ? 'उदा. उपलब्ध ई-सायकल मूल्यांकन' : 'e.g. Available E-Cycle Valuation'}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Data Source</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">{t.dataSource}</label>
                 <select
                   value={customForm.data_source}
                   onChange={(e) => {
@@ -583,7 +587,7 @@ function ReportsContent({ profile }) {
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Select Columns
+                  {language === 'mr' ? 'स्तंभ निवडा' : 'Select Columns'}
                 </label>
                 <div className="grid grid-cols-2 gap-1.5">
                   {Object.entries(currentSourceCols).map(([colKey, colDef]) => (
@@ -607,14 +611,14 @@ function ReportsContent({ profile }) {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Group By (optional)
+                    {language === 'mr' ? 'गट करा (वैकल्पिक)' : 'Group By (optional)'}
                   </label>
                   <select
                     value={customForm.group_by}
                     onChange={(e) => setCustomForm({ ...customForm, group_by: e.target.value })}
                     className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs bg-white"
                   >
-                    <option value="">None (Detailed Rows)</option>
+                    <option value="">{t.noneDetailed}</option>
                     {Object.entries(currentSourceCols).map(([colKey, colDef]) => (
                       <option key={colKey} value={colKey}>
                         {colDef.label}
@@ -624,16 +628,16 @@ function ReportsContent({ profile }) {
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Aggregation
+                    {language === 'mr' ? 'एकत्रीकरण' : 'Aggregation'}
                   </label>
                   <select
                     value={customForm.agg_func}
                     onChange={(e) => setCustomForm({ ...customForm, agg_func: e.target.value })}
                     className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs bg-white"
                   >
-                    <option value="COUNT">COUNT</option>
-                    <option value="SUM">SUM</option>
-                    <option value="AVG">AVG</option>
+                    <option value="COUNT">{t.count}</option>
+                    <option value="SUM">{t.sum}</option>
+                    <option value="AVG">{t.avg}</option>
                   </select>
                 </div>
               </div>
@@ -645,14 +649,14 @@ function ReportsContent({ profile }) {
                 onClick={handleSaveTemplate}
                 className="flex-1 rounded-lg border border-[#0F3D91] px-4 py-2 text-xs font-semibold text-[#0F3D91] hover:bg-blue-50 cursor-pointer"
               >
-                Save as Template
+                {language === 'mr' ? 'नमुना म्हणून जतन करा' : 'Save as Template'}
               </button>
               <button
                 type="button"
                 onClick={() => handleRunCustomReport(customForm)}
                 className="flex-1 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
               >
-                Run Preview
+                {language === 'mr' ? 'पूर्वावलोकन चालवा' : 'Run Preview'}
               </button>
             </div>
           </div>

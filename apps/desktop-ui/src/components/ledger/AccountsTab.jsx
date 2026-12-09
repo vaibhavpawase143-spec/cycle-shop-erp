@@ -1,9 +1,12 @@
 import { useState } from 'react';
 import { ArrowLeftRight, Landmark, Plus, QrCode, Wallet, X } from 'lucide-react';
 import apiClient from '../../api/client';
+import { useLanguage } from '../../i18n/LanguageContext';
 import { formatINR } from '../../utils/formatters';
 
 export default function AccountsTab({ accounts = [], onChanged, onOpenContra }) {
+  const { language } = useLanguage();
+  const mr = language === 'mr';
   const [modalOpen, setModalOpen] = useState(false);
   const [form, setForm] = useState({
     account_name: '',
@@ -38,7 +41,7 @@ export default function AccountsTab({ accounts = [], onChanged, onOpenContra }) 
       });
       onChanged?.();
     } catch (err) {
-      alert(err.response?.data?.error || 'Failed to add account');
+      alert(err.response?.data?.error || (mr ? 'खाते जोडता आले नाही' : 'Failed to add account'));
     } finally {
       setSaving(false);
     }
@@ -48,8 +51,8 @@ export default function AccountsTab({ accounts = [], onChanged, onOpenContra }) 
     <div className="space-y-4 text-xs">
       <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="text-sm font-bold text-slate-900">Cash, Bank &amp; UPI Accounts</h3>
-          <p className="text-slate-500">Manage showroom cash drawers, current accounts &amp; UPI QR receivers</p>
+          <h3 className="text-sm font-bold text-slate-900">{mr ? 'रोख, बँक आणि UPI खाती' : 'Cash, Bank & UPI Accounts'}</h3>
+          <p className="text-slate-500">{mr ? 'शोरूम रोखपेटी, चालू खाती आणि UPI QR रिसीव्हर व्यवस्थापित करा' : 'Manage showroom cash drawers, current accounts & UPI QR receivers'}</p>
         </div>
         <div className="flex gap-2">
           <button
@@ -92,7 +95,7 @@ export default function AccountsTab({ accounts = [], onChanged, onOpenContra }) 
               </div>
 
               <div className="pt-1">
-                <p className="text-[11px] text-slate-500">Current Balance</p>
+                <p className="text-[11px] text-slate-500">{mr ? 'सध्याची शिल्लक' : 'Current Balance'}</p>
                 <p className="text-xl font-extrabold text-slate-900">{formatINR(acc.current_balance)}</p>
                 <p className="text-[11px] text-slate-400">Opening: {formatINR(acc.opening_balance)}</p>
               </div>
@@ -117,26 +120,26 @@ export default function AccountsTab({ accounts = [], onChanged, onOpenContra }) 
             className="bg-white rounded-2xl border border-slate-200 max-w-md w-full p-5 space-y-3.5 shadow-2xl"
           >
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-              <h4 className="text-sm font-bold text-slate-900">Add Cash / Bank / UPI Account</h4>
+              <h4 className="text-sm font-bold text-slate-900">{mr ? 'रोख / बँक / UPI खाते जोडा' : 'Add Cash / Bank / UPI Account'}</h4>
               <button type="button" onClick={() => setModalOpen(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Account Name *</label>
+              <label className="block font-semibold text-slate-700 mb-1">{mr ? 'खात्याचे नाव *' : 'Account Name *'}</label>
               <input
                 required
                 value={form.account_name}
                 onChange={(e) => setForm({ ...form, account_name: e.target.value })}
-                placeholder="e.g. SBI Current Account"
+                placeholder={mr ? 'उदा. SBI चालू खाते' : 'e.g. SBI Current Account'}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2"
               />
             </div>
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Account Type</label>
+                <label className="block font-semibold text-slate-700 mb-1">{mr ? 'खात्याचा प्रकार' : 'Account Type'}</label>
                 <select
                   value={form.account_type}
                   onChange={(e) => setForm({ ...form, account_type: e.target.value })}
@@ -148,7 +151,7 @@ export default function AccountsTab({ accounts = [], onChanged, onOpenContra }) 
                 </select>
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Opening Balance (₹)</label>
+                <label className="block font-semibold text-slate-700 mb-1">{mr ? 'प्रारंभिक शिल्लक (₹)' : 'Opening Balance (₹)'}</label>
                 <input
                   type="number"
                   step="0.01"
@@ -164,19 +167,19 @@ export default function AccountsTab({ accounts = [], onChanged, onOpenContra }) 
                 <input
                   value={form.bank_name}
                   onChange={(e) => setForm({ ...form, bank_name: e.target.value })}
-                  placeholder="Bank Name"
+                  placeholder={mr ? 'बँकेचे नाव' : 'Bank Name'}
                   className="col-span-2 rounded-lg border border-slate-300 px-3 py-2"
                 />
                 <input
                   value={form.account_no}
                   onChange={(e) => setForm({ ...form, account_no: e.target.value })}
-                  placeholder="Account No."
+                  placeholder={mr ? 'खाते क्रमांक' : 'Account No.'}
                   className="rounded-lg border border-slate-300 px-3 py-2 font-mono"
                 />
                 <input
                   value={form.ifsc_code}
                   onChange={(e) => setForm({ ...form, ifsc_code: e.target.value.toUpperCase() })}
-                  placeholder="IFSC Code"
+                  placeholder={mr ? 'IFSC क्रमांक' : 'IFSC Code'}
                   className="rounded-lg border border-slate-300 px-3 py-2 font-mono uppercase"
                 />
               </div>
@@ -186,7 +189,7 @@ export default function AccountsTab({ accounts = [], onChanged, onOpenContra }) 
               <input
                 value={form.upi_id}
                 onChange={(e) => setForm({ ...form, upi_id: e.target.value })}
-                placeholder="UPI ID (e.g. shop@okicici)"
+                placeholder={mr ? 'UPI ID (उदा. shop@okicici)' : 'UPI ID (e.g. shop@okicici)'}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2"
               />
             )}

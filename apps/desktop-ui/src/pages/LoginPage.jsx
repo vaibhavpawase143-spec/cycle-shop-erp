@@ -3,8 +3,13 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Lock, Phone, AlertCircle, ArrowRight, CheckCircle2, Sparkles, X } from 'lucide-react';
 import AuthLayout from '../components/AuthLayout';
 import apiClient from '../api/client';
+import { useLanguage } from '../i18n/LanguageContext';
+import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
 
 export default function LoginPage() {
+  const { language } = useLanguage();
+  const s = REMAINING_STRINGS[language].login;
+  const tr = (value, replacements) => remainingText(s, value, replacements);
   const navigate = useNavigate();
   const [mobile, setMobile] = useState('');
   const [password, setPassword] = useState('');
@@ -38,7 +43,7 @@ export default function LoginPage() {
       localStorage.setItem('token', data.token);
       navigate('/dashboard', { replace: true });
     } catch (err) {
-      setError(err.response?.data?.error || 'Could not launch instant demo trial.');
+      setError(err.response?.data?.error || tr("Could not launch instant demo trial."));
     } finally {
       setTrialLoading(false);
     }
@@ -56,7 +61,7 @@ export default function LoginPage() {
       localStorage.setItem('token', data.token);
       navigate('/dashboard', { replace: true });
     } catch (err) {
-      setError(err.response?.data?.error || 'Login failed. Please check your credentials.');
+      setError(err.response?.data?.error || tr("Login failed. Please check your credentials."));
     } finally {
       setLoading(false);
     }
@@ -64,8 +69,8 @@ export default function LoginPage() {
 
   return (
     <AuthLayout
-      title="Welcome back"
-      subtitle="Sign in with your registered mobile number and password."
+      title={s.welcome}
+      subtitle={s.subtitle}
     >
       {error && (
         <div className="mb-5 flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
@@ -76,7 +81,7 @@ export default function LoginPage() {
 
       <div className="mb-6 rounded-xl border border-indigo-200 bg-indigo-50/70 p-4 space-y-2.5">
         <p className="text-xs font-bold text-indigo-950">
-          Want to explore CyclePro ERP immediately with zero registration?
+          {s.trialTitle}
         </p>
         <button
           type="button"
@@ -85,17 +90,17 @@ export default function LoginPage() {
           className="w-full flex items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 transition cursor-pointer shadow-xs"
         >
           <Sparkles className="w-4 h-4" />
-          {trialLoading ? 'Provisioning Demo Company...' : 'Start Free Trial (Instant Demo Company)'}
+          {trialLoading ? s.trialLoading : s.trialButton}
         </button>
         <p className="text-[11px] text-indigo-800 text-center">
-          Opens a pre-seeded 7-day Demo Showroom with cycles, Frame Nos., E-Cycle serials &amp; POS ready.
+          {s.trialText}
         </p>
       </div>
 
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
           <label className="block text-sm font-medium text-slate-700 mb-1.5">
-            Mobile Number or Owner Email
+            {s.mobileLabel}
           </label>
           <div className="relative">
             <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -104,7 +109,7 @@ export default function LoginPage() {
               required
               value={mobile}
               onChange={(e) => setMobile(e.target.value)}
-              placeholder="7666084107 or vaibhavpawase143@gmail.com"
+              placeholder={tr("7666084107 or vaibhavpawase143@gmail.com")}
               className="w-full rounded-lg border border-slate-300 pl-10 pr-3.5 py-2.5 text-sm focus:border-[#0F3D91] focus:outline-none focus:ring-2 focus:ring-[#0F3D91]/15"
             />
           </div>
@@ -113,7 +118,7 @@ export default function LoginPage() {
         <div>
           <div className="flex items-center justify-between mb-1.5">
             <label className="block text-sm font-medium text-slate-700">
-              Password
+              {s.password}
             </label>
             <button
               type="button"
@@ -127,7 +132,7 @@ export default function LoginPage() {
               }}
               className="text-xs font-semibold text-[#0F3D91] hover:underline cursor-pointer"
             >
-              Forgot Password?
+              {s.forgot}
             </button>
           </div>
           <div className="relative">
@@ -137,7 +142,7 @@ export default function LoginPage() {
               required
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="Enter your password"
+              placeholder={s.enterPassword}
               className="w-full rounded-lg border border-slate-300 pl-10 pr-3.5 py-2.5 text-sm focus:border-[#0F3D91] focus:outline-none focus:ring-2 focus:ring-[#0F3D91]/15"
             />
           </div>
@@ -148,20 +153,20 @@ export default function LoginPage() {
           disabled={loading}
           className="w-full flex items-center justify-center gap-2 rounded-lg bg-[#0F3D91] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#0c3176] disabled:opacity-60 transition cursor-pointer"
         >
-          {loading ? 'Signing in...' : 'Sign In'}
+          {loading ? s.signingIn : s.signIn}
           {!loading && <ArrowRight className="w-4 h-4" />}
         </button>
       </form>
 
       <div className="mt-6 pt-4 border-t border-slate-200 flex items-center justify-between text-xs">
         <Link to="/register" className="text-slate-500 hover:text-[#0F3D91] hover:underline">
-          Register Actual Shop
+          {s.registerShop}
         </Link>
         <Link
           to="/super-admin/login"
           className="font-semibold text-slate-500 hover:text-indigo-700 transition-colors"
         >
-          Platform Super Admin Login &rarr;
+          {s.superAdmin} &rarr;
         </Link>
       </div>
 
@@ -171,12 +176,12 @@ export default function LoginPage() {
             <div className="flex items-start justify-between">
               <div>
                 <h3 className="text-base font-bold text-slate-900">
-                  Reset Password — Step {forgotStep} of 2
+                  {s.resetTitle} — {s.resetStep} {forgotStep} / 2
                 </h3>
                 <p className="text-xs text-slate-500">
                   {forgotStep === 1
-                    ? 'Enter your Shop Owner Email or Mobile Number to receive a 6-digit OTP.'
-                    : 'Enter the 6-digit OTP and choose a new password.'}
+                    ? (language === 'mr' ? '6-अंकी OTP मिळवण्यासाठी दुकान मालकाचा ईमेल किंवा मोबाईल क्रमांक प्रविष्ट करा.' : 'Enter your Shop Owner Email or Mobile Number to receive a 6-digit OTP.')
+                    : (language === 'mr' ? '6-अंकी OTP प्रविष्ट करा आणि नवीन पासवर्ड निवडा.' : 'Enter the 6-digit OTP and choose a new password.')}
                 </p>
               </div>
               <button type="button" onClick={() => setForgotOpen(false)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
@@ -217,7 +222,7 @@ export default function LoginPage() {
                     setForgotMsg({
                       type: 'success',
                       text: data.dev_otp
-                        ? `${data.message} Local Dev OTP: ${data.dev_otp}`
+                        ? `${data.message} ${tr('Local Dev OTP: {{otp}}', { otp: data.dev_otp })}`
                         : data.message,
                     });
                   } catch (err) {
@@ -232,23 +237,23 @@ export default function LoginPage() {
               >
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Owner Email or Mobile *
+                    {language === 'mr' ? 'मालक ईमेल किंवा मोबाईल *' : 'Owner Email or Mobile *'}
                   </label>
                   <input
                     type="text"
                     required
                     value={forgotIdentifier}
                     onChange={(e) => setForgotIdentifier(e.target.value)}
-                    placeholder="vaibhavpawase143@gmail.com or 7666084107"
+                    placeholder={tr("vaibhavpawase143@gmail.com or 7666084107")}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                   />
                 </div>
                 <div className="flex justify-end gap-2">
                   <button type="button" onClick={() => setForgotOpen(false)} className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 cursor-pointer">
-                    Cancel
+                    {s.cancel}
                   </button>
                   <button type="submit" disabled={forgotBusy} className="rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white cursor-pointer">
-                    {forgotBusy ? 'Sending OTP...' : 'Send 6-Digit OTP'}
+                    {forgotBusy ? s.sendingOtp : (language === 'mr' ? '6-अंकी OTP पाठवा' : 'Send 6-Digit OTP')}
                   </button>
                 </div>
               </form>
@@ -276,19 +281,19 @@ export default function LoginPage() {
                 }}
               >
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">6-Digit OTP *</label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">{language === 'mr' ? '6-अंकी OTP *' : '6-Digit OTP *'}</label>
                   <input
                     type="text"
                     required
                     maxLength={6}
                     value={forgotOtp}
                     onChange={(e) => setForgotOtp(e.target.value)}
-                    placeholder="Enter 6-digit OTP"
+                    placeholder={language === 'mr' ? '6-अंकी OTP प्रविष्ट करा' : 'Enter 6-digit OTP'}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono tracking-widest"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">New Password (min 6 chars) *</label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">{language === 'mr' ? 'नवीन पासवर्ड (किमान ६ अक्षरे) *' : 'New Password (min 6 chars) *'}</label>
                   <input
                     type="password"
                     required
@@ -313,7 +318,7 @@ export default function LoginPage() {
                         setForgotMsg({
                           type: 'success',
                           text: data.dev_otp
-                            ? `${data.message} Local Dev OTP: ${data.dev_otp}`
+                            ? `${data.message} ${tr('Local Dev OTP: {{otp}}', { otp: data.dev_otp })}`
                             : data.message,
                         });
                       } catch (err) {
@@ -327,14 +332,16 @@ export default function LoginPage() {
                     }}
                     className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 disabled:opacity-50 cursor-pointer"
                   >
-                    {forgotCooldown > 0 ? `Resend OTP (${forgotCooldown}s)` : 'Resend OTP'}
+                    {forgotCooldown > 0
+                      ? `${s.resendOtp}${tr(' ({{seconds}}s)', { seconds: forgotCooldown })}`
+                      : s.resendOtp}
                   </button>
                   <div className="flex gap-2">
                     <button type="button" onClick={() => setForgotStep(1)} className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 cursor-pointer">
-                      &larr; Back
+                      &larr; {s.back}
                     </button>
                   <button type="submit" disabled={forgotBusy} className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white cursor-pointer">
-                    {forgotBusy ? 'Resetting...' : 'Reset Password'}
+                    {forgotBusy ? s.resetting : s.resetTitle}
                   </button>
                   </div>
                 </div>

@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
 import { formatDateTime, formatINR, formatIndianDate } from '../../utils/formatters';
+import en from '../../i18n/locales/en.json';
+import mr from '../../i18n/locales/mr.json';
 import {
   amountToIndianWords,
   normalizeTemplateState,
@@ -28,6 +30,33 @@ function getBaseFontPx(paperSize, fontScale) {
   if (fontScale === 'LARGE') return '13px';
   if (fontScale === 'SMALL') return '10.5px';
   return '11.5px';
+}
+
+function formatInvoiceDate(dateInput, language) {
+  if (language !== 'mr') return formatIndianDate(dateInput);
+  if (!dateInput) return '—';
+  const date = new Date(dateInput);
+  if (Number.isNaN(date.getTime())) return String(dateInput);
+  return new Intl.DateTimeFormat('mr-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  }).format(date);
+}
+
+function formatInvoiceDateTime(dateInput, language) {
+  if (language !== 'mr') return formatDateTime(dateInput);
+  if (!dateInput) return '—';
+  const date = new Date(dateInput);
+  if (Number.isNaN(date.getTime())) return String(dateInput);
+  return new Intl.DateTimeFormat('mr-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  }).format(date);
 }
 
 function LogoBadge({ logoUrl, firmName, accentColor, compact = false }) {
@@ -79,8 +108,28 @@ export default function DynamicInvoiceRenderer({
   paperSizeOverride = null,
   printable = true,
   previewZoom = 1,
+  language = 'en',
 }) {
   const [qrDataUrl, setQrDataUrl] = useState('');
+  const labels = (language === 'mr' ? mr : en).invoice;
+  const isMarathi = language === 'mr';
+  const localizedTemplateValues = new Map([
+    [en.invoice.dealerSubtitle, labels.dealerSubtitle],
+    [en.invoice.vyapariSubtitle, labels.vyapariSubtitle],
+    [en.invoice.thermalSubtitle, labels.thermalSubtitle],
+    [en.invoice.vyapariGreeting, labels.vyapariGreeting],
+    [en.invoice.thermalGreeting, labels.thermalGreeting],
+    [en.invoice.vyapariAuthLabel, labels.vyapariAuthLabel],
+    [en.invoice.thermalAuthLabel, labels.thermalAuthLabel],
+    [en.invoice.defaultGreeting, labels.defaultGreeting],
+    [en.invoice.authorizedSignatory, labels.authorizedSignatory],
+    ...en.invoice.defaultTerms.map((value, index) => [value, labels.defaultTerms[index]]),
+    ...en.invoice.vyapariTerms.map((value, index) => [value, labels.vyapariTerms[index]]),
+    ...en.invoice.thermalTerms.map((value, index) => [value, labels.thermalTerms[index]]),
+  ]);
+  const localizeTemplateText = (value) => (
+    isMarathi && typeof value === 'string' ? localizedTemplateValues.get(value) || value : value
+  );
 
   const normalizedTpl = useMemo(
     () => normalizeTemplateState(templateConfig || invoice?.default_template || invoice?.invoice_template || {}),
@@ -91,6 +140,58 @@ export default function DynamicInvoiceRenderer({
   const layoutStyle = normalizedTpl.layout_style || 'CLASSIC_BOXED';
   const cfg = normalizedTpl.config_json;
   const { branding, header_fields, customer_fields, columns, footer } = cfg;
+  const defaultInvoiceTitles = {
+    'TAX INVOICE': labels.taxInvoice,
+    'CASH / CREDIT MEMO': labels.cashCreditMemo,
+    'RETAIL CASH RECEIPT': labels.retailCashReceipt,
+  };
+  const configuredTitle = header_fields.invoice_title || labels.taxInvoice;
+  const invoiceTitle = isMarathi
+    ? defaultInvoiceTitles[String(configuredTitle).trim().toUpperCase()] || configuredTitle
+    : configuredTitle;
+  const columnLabels = {
+    sr_no: labels.serialNumber,
+    description: labels.item,
+    hsn_code: labels.hsn,
+    frame_number: labels.frameNumber,
+    ecycle_serials: `${labels.battery} / ${labels.motor}`,
+    mrp: labels.mrp,
+    qty: labels.quantity,
+    rate: labels.rate,
+    discount: labels.discountShort,
+    taxable_value: labels.taxable,
+    gst_split: labels.gst,
+    line_total: labels.amount,
+  };
+  const getColumnLabel = (key, configuredLabel) => (
+    isMarathi ? columnLabels[key] || configuredLabel : configuredLabel || columnLabels[key]
+  );
+  const invoiceTypeTranslations = {
+    RETAIL: labels.retailBill,
+    TAX_INVOICE: labels.taxInvoice,
+    QUOTATION: labels.quotation,
+    ESTIMATE: labels.quotation,
+    CREDIT_NOTE: labels.creditNote,
+  };
+  const invoiceType = isMarathi
+    ? invoiceTypeTranslations[String(invoice?.invoice_type || '').toUpperCase()] || invoice?.invoice_type
+    : invoice?.invoice_type;
+  const paymentStatusTranslations = {
+    PAID: labels.paidStatus,
+    PARTIAL: labels.partialStatus,
+    PARTIALLY_PAID: labels.partialStatus,
+    UNPAID: labels.unpaidStatus,
+  };
+  const paymentStatus = isMarathi
+    ? paymentStatusTranslations[String(invoice?.payment_status || '').toUpperCase()] || invoice?.payment_status
+    : invoice?.payment_status;
+  const paymentModeTranslations = {
+    CASH: labels.cashPayment,
+    UPI: labels.upiPayment,
+    BANK: labels.bankPayment,
+    BANK_TRANSFER: labels.bankPayment,
+    CARD: labels.cardPayment,
+  };
 
   const isThermal = paperSize === 'THERMAL_80MM' || paperSize === '80MM' || paperSize === '58MM';
   const is58mm = paperSize === '58MM';
@@ -205,8 +306,8 @@ export default function DynamicInvoiceRenderer({
     : '@page { size: A4 portrait; margin: 6mm; }';
 
   const phoneLine = [
-    invoice.shop_phone ? `Ph: ${invoice.shop_phone}` : '',
-    header_fields.show_second_phone && invoice.shop_whatsapp_no ? `Alt/WA: ${invoice.shop_whatsapp_no}` : '',
+    invoice.shop_phone ? `${labels.phone}: ${invoice.shop_phone}` : '',
+    header_fields.show_second_phone && invoice.shop_whatsapp_no ? `${labels.altPhone}: ${invoice.shop_whatsapp_no}` : '',
     header_fields.show_email && invoice.shop_email ? invoice.shop_email : '',
   ]
     .filter(Boolean)
@@ -218,7 +319,7 @@ export default function DynamicInvoiceRenderer({
       : '',
     header_fields.show_pan && invoice.firm_pan ? `PAN: ${invoice.firm_pan}` : '',
     header_fields.show_state_code && (invoice.firm_state || invoice.shop_state)
-      ? `State: ${invoice.firm_state || invoice.shop_state}${
+      ? `${labels.state}: ${invoice.firm_state || invoice.shop_state}${
           invoice.firm_state_code || invoice.shop_state_code
             ? ` (${invoice.firm_state_code || invoice.shop_state_code})`
             : ''
@@ -229,7 +330,13 @@ export default function DynamicInvoiceRenderer({
     .join('  |  ');
 
   const paymentModesStr = (invoice.payments || [])
-    .map((p) => `${p.payment_mode}: ${formatINR(p.amount)}`)
+    .map((p) => {
+      const mode = String(p.payment_mode || '');
+      const translatedMode = isMarathi
+        ? paymentModeTranslations[mode.toUpperCase()] || mode
+        : mode;
+      return `${translatedMode}: ${formatINR(p.amount)}`;
+    })
     .join(', ');
 
   const termsList = Array.isArray(footer.terms_lines)
@@ -271,10 +378,10 @@ export default function DynamicInvoiceRenderer({
             </div>
           )}
           <div style={{ fontWeight: 800, fontSize: '1.18em', color: accent, letterSpacing: '0.4px' }}>
-            {header_fields.invoice_title}
+            {invoiceTitle}
           </div>
           <div style={{ fontWeight: 800, fontSize: '1.12em', marginTop: '2px' }}>{firmName}</div>
-          {branding.dealer_subtitle && <div style={{ fontSize: '0.88em', color: '#475569' }}>{branding.dealer_subtitle}</div>}
+          {branding.dealer_subtitle && <div style={{ fontSize: '0.88em', color: '#475569' }}>{localizeTemplateText(branding.dealer_subtitle)}</div>}
           {(invoice.shop_address || invoice.shop_city) && (
             <div style={{ fontSize: '0.85em', color: '#334155', marginTop: '2px' }}>
               {invoice.shop_address || invoice.shop_city}
@@ -288,15 +395,15 @@ export default function DynamicInvoiceRenderer({
         {/* Thermal Invoice & Customer Meta */}
         <div style={{ borderBottom: '1px dashed #334155', paddingBottom: '5px', marginBottom: '6px', fontSize: '0.9em' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700 }}>
-            <span>Bill: {invoice.invoice_no}</span>
-            <span>{invoice.invoice_type}</span>
+            <span>{labels.invoiceNo}: {invoice.invoice_no}</span>
+            <span>{invoiceType}</span>
           </div>
           <div style={{ display: 'flex', justifyContent: 'space-between', color: '#334155' }}>
-            <span>{formatDateTime(invoice.invoice_date)}</span>
-            {customer_fields.show_salesman && invoice.salesman_name && <span>By: {invoice.salesman_name}</span>}
+            <span>{formatInvoiceDateTime(invoice.invoice_date, language)}</span>
+            {customer_fields.show_salesman && invoice.salesman_name && <span>{labels.by}: {invoice.salesman_name}</span>}
           </div>
           <div style={{ marginTop: '3px' }}>
-            <span style={{ fontWeight: 700 }}>Cust: {invoice.customer_name}</span>{' '}
+            <span style={{ fontWeight: 700 }}>{labels.customerName}: {invoice.customer_name}</span>{' '}
             {invoice.customer_mobile && <span>({invoice.customer_mobile})</span>}
           </div>
           {customer_fields.show_customer_address && (invoice.customer_address || invoice.customer_city) && (
@@ -305,7 +412,7 @@ export default function DynamicInvoiceRenderer({
             </div>
           )}
           {customer_fields.show_customer_gstin && invoice.customer_gstin && (
-            <div style={{ fontSize: '0.86em' }}>Cust GSTIN: {invoice.customer_gstin}</div>
+            <div style={{ fontSize: '0.86em' }}>{labels.customerGstin}: {invoice.customer_gstin}</div>
           )}
         </div>
 
@@ -322,8 +429,8 @@ export default function DynamicInvoiceRenderer({
               marginBottom: '4px',
             }}
           >
-            <span>{columns.description?.label || 'Item'}</span>
-            <span>{columns.line_total?.label || 'Amt'}</span>
+            <span>{getColumnLabel('description', columns.description?.label)}</span>
+            <span>{getColumnLabel('line_total', columns.line_total?.label)}</span>
           </div>
           {items.map((it, idx) => (
             <div key={it.id || idx} style={{ marginBottom: '5px', borderBottom: '1px dotted #e2e8f0', paddingBottom: '4px' }}>
@@ -335,23 +442,23 @@ export default function DynamicInvoiceRenderer({
                 {columns.line_total?.visible !== false && <span>{formatINR(it.line_total)}</span>}
               </div>
               <div style={{ fontSize: '0.84em', color: '#334155', display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
-                {columns.qty?.visible && <span>{it.qty || 1} PCS</span>}
-                {columns.rate?.visible && <span>@ {formatINR(it.selling_price)}</span>}
-                {columns.mrp?.visible && Number(it.mrp) > 0 && <span>MRP:{formatINR(it.mrp)}</span>}
-                {columns.discount?.visible && Number(it.item_discount) > 0 && <span>Disc:{formatINR(it.item_discount)}</span>}
-                {columns.hsn_code?.visible && it.hsn_code && <span>HSN:{it.hsn_code}</span>}
-                {columns.gst_split?.visible && Number(it.gst_rate) > 0 && <span>GST:{it.gst_rate}%</span>}
+                {columns.qty?.visible && <span>{getColumnLabel('qty', columns.qty?.label)}: {it.qty || 1} {labels.pieces}</span>}
+                {columns.rate?.visible && <span>{getColumnLabel('rate', columns.rate?.label)}: {formatINR(it.selling_price)}</span>}
+                {columns.mrp?.visible && Number(it.mrp) > 0 && <span>{labels.mrp}:{formatINR(it.mrp)}</span>}
+                {columns.discount?.visible && Number(it.item_discount) > 0 && <span>{labels.discountShort}:{formatINR(it.item_discount)}</span>}
+                {columns.hsn_code?.visible && it.hsn_code && <span>{labels.hsn}:{it.hsn_code}</span>}
+                {columns.gst_split?.visible && Number(it.gst_rate) > 0 && <span>{labels.gst}:{it.gst_rate}%</span>}
               </div>
               {columns.frame_number?.visible && it.frame_number_snapshot && (
                 <div style={{ fontSize: '0.84em', fontWeight: 600, color: accent }}>
-                  {columns.frame_number?.label || 'Frame'}: {it.frame_number_snapshot}
+                  {getColumnLabel('frame_number', columns.frame_number?.label)}: {it.frame_number_snapshot}
                 </div>
               )}
               {columns.ecycle_serials?.visible && it.e_cycle_serials_json && (
                 <div style={{ fontSize: '0.82em', color: '#475569' }}>
                   {[
-                    it.e_cycle_serials_json.battery_no && `Bat:${it.e_cycle_serials_json.battery_no}`,
-                    it.e_cycle_serials_json.motor_no && `Mot:${it.e_cycle_serials_json.motor_no}`,
+                    it.e_cycle_serials_json.battery_no && `${labels.battery}:${it.e_cycle_serials_json.battery_no}`,
+                    it.e_cycle_serials_json.motor_no && `${labels.motor}:${it.e_cycle_serials_json.motor_no}`,
                   ]
                     .filter(Boolean)
                     .join(' ')}
@@ -364,24 +471,24 @@ export default function DynamicInvoiceRenderer({
         {/* Thermal Totals */}
         <div style={{ fontSize: '0.92em', spaceY: '2px', borderBottom: '1px dashed #334155', paddingBottom: '5px', marginBottom: '6px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-            <span>Subtotal</span>
+            <span>{labels.subtotal}</span>
             <span>{formatINR(invoice.subtotal)}</span>
           </div>
           {Number(invoice.discount_amount) > 0 && (
             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span>Discount (-)</span>
+              <span>{labels.discount}</span>
               <span>{formatINR(invoice.discount_amount)}</span>
             </div>
           )}
           {Number(invoice.additional_charges) > 0 && (
             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span>Fitting/Charges</span>
+              <span>{labels.fittingCharges}</span>
               <span>{formatINR(invoice.additional_charges)}</span>
             </div>
           )}
           {Number(invoice.cgst_amount) + Number(invoice.sgst_amount) + Number(invoice.igst_amount) > 0 && (
             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span>Total GST</span>
+              <span>{labels.totalGst}</span>
               <span>{formatINR(Number(invoice.cgst_amount) + Number(invoice.sgst_amount) + Number(invoice.igst_amount))}</span>
             </div>
           )}
@@ -397,52 +504,53 @@ export default function DynamicInvoiceRenderer({
               color: accent,
             }}
           >
-            <span>GRAND TOTAL</span>
+            <span>{labels.grandTotal}</span>
             <span>{formatINR(invoice.grand_total)}</span>
           </div>
           <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '2px' }}>
-            <span>Paid</span>
+            <span>{labels.paid}</span>
             <span>{formatINR(invoice.paid_amount)}</span>
           </div>
           {Number(invoice.balance_amount) > 0 && (
             <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700, color: '#b91c1c' }}>
-              <span>Balance (Udhar)</span>
+              <span>{labels.balance}</span>
               <span>{formatINR(invoice.balance_amount)}</span>
             </div>
           )}
           {footer.show_previous_udhar && Number(invoice.customer_current_balance) > 0 && (
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.88em', color: '#7f1d1d' }}>
-              <span>Total Cust Udhar</span>
+              <span>{labels.totalCustomerCredit}</span>
               <span>{formatINR(invoice.customer_current_balance)}</span>
             </div>
           )}
           {customer_fields.show_payment_mode && paymentModesStr && (
-            <div style={{ fontSize: '0.82em', color: '#475569', marginTop: '2px' }}>Mode: {paymentModesStr}</div>
+            <div style={{ fontSize: '0.82em', color: '#475569', marginTop: '2px' }}>{labels.paymentMode}: {paymentModesStr}</div>
           )}
         </div>
 
         {/* Thermal QR & Footer */}
         {footer.show_upi_qr && effectiveUpiId && qrDataUrl && (
           <div style={{ textAlign: 'center', marginBottom: '6px' }}>
-            <img src={qrDataUrl} alt="UPI QR" style={{ width: '88px', height: '88px', margin: '0 auto' }} />
-            <div style={{ fontSize: '0.82em', fontWeight: 700 }}>Scan &amp; Pay: {effectiveUpiId}</div>
+            <img src={qrDataUrl} alt={labels.payViaUpi} style={{ width: '88px', height: '88px', margin: '0 auto' }} />
+            <div style={{ fontSize: '0.82em', fontWeight: 700 }}>{labels.scanPay}: {effectiveUpiId}</div>
           </div>
         )}
         {termsList.length > 0 && (
           <div style={{ fontSize: '0.8em', color: '#475569', marginBottom: '4px' }}>
+            <strong>{labels.terms}:</strong>
             {termsList.map((line, i) => (
-              <div key={i}>{line}</div>
+              <div key={i}>{localizeTemplateText(line)}</div>
             ))}
           </div>
         )}
         {footer.show_auth_sign && (
           <div style={{ textAlign: 'right', fontSize: '0.84em', fontWeight: 600, marginTop: '10px' }}>
-            {footer.auth_sign_label}
+            {localizeTemplateText(footer.auth_sign_label)}
           </div>
         )}
         {footer.footer_greeting && (
           <div style={{ textAlign: 'center', fontWeight: 700, fontSize: '0.86em', borderTop: '1px dashed #cbd5e1', paddingTop: '4px', marginTop: '4px' }}>
-            {footer.footer_greeting}
+            {localizeTemplateText(footer.footer_greeting)}
           </div>
         )}
       </div>
@@ -493,9 +601,9 @@ export default function DynamicInvoiceRenderer({
               marginBottom: '4px',
             }}
           >
-            <span>{invoice.firm_jurisdiction_city ? `Subject to ${invoice.firm_jurisdiction_city} Jurisdiction` : ''}</span>
-            <span>|| Shree ||</span>
-            <span>Original for Recipient</span>
+            <span>{invoice.firm_jurisdiction_city ? `${labels.subjectTo} ${invoice.firm_jurisdiction_city} ${labels.jurisdiction}` : ''}</span>
+            <span>{labels.shree}</span>
+            <span>{labels.originalForRecipient}</span>
           </div>
         )}
 
@@ -512,12 +620,12 @@ export default function DynamicInvoiceRenderer({
                 <LogoBadge logoUrl={logoUrlToRender} firmName={firmName} accentColor={accent} compact={isA5} />
               </div>
               <div style={{ fontSize: '0.9em', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '1px', color: accent }}>
-                {header_fields.invoice_title}
+                {invoiceTitle}
               </div>
               <h1 style={{ fontSize: isA5 ? '1.35em' : '1.65em', fontWeight: 900, margin: '2px 0', color: '#0f172a' }}>
                 {firmName}
               </h1>
-              {branding.dealer_subtitle && <div style={{ fontSize: '0.92em', color: '#475569' }}>{branding.dealer_subtitle}</div>}
+              {branding.dealer_subtitle && <div style={{ fontSize: '0.92em', color: '#475569' }}>{localizeTemplateText(branding.dealer_subtitle)}</div>}
               {(invoice.firm_address || invoice.shop_address) && (
                 <div style={{ fontSize: '0.88em', color: '#334155', marginTop: '2px' }}>
                   {invoice.firm_address || invoice.shop_address}
@@ -549,12 +657,12 @@ export default function DynamicInvoiceRenderer({
                       marginBottom: '4px',
                     }}
                   >
-                    {header_fields.invoice_title}
+                    {invoiceTitle}
                   </div>
                   <h1 style={{ fontSize: isA5 ? '1.3em' : '1.55em', fontWeight: 900, margin: 0, color: '#0f172a' }}>
                     {firmName}
                   </h1>
-                  {branding.dealer_subtitle && <div style={{ fontSize: '0.9em', color: '#475569' }}>{branding.dealer_subtitle}</div>}
+                  {branding.dealer_subtitle && <div style={{ fontSize: '0.9em', color: '#475569' }}>{localizeTemplateText(branding.dealer_subtitle)}</div>}
                   {(invoice.firm_address || invoice.shop_address) && (
                     <div style={{ fontSize: '0.86em', color: '#334155', marginTop: '2px' }}>
                       {invoice.firm_address || invoice.shop_address}
@@ -585,11 +693,13 @@ export default function DynamicInvoiceRenderer({
         >
           <div style={{ padding: isA5 ? '6px 8px' : '8px 10px', borderRight: tableCellBorder }}>
             <div style={{ fontSize: '0.78em', fontWeight: 700, textTransform: 'uppercase', color: accent }}>
-              Bill To / Customer Details
+              {labels.billTo}
             </div>
-            <div style={{ fontWeight: 800, fontSize: '1.08em', marginTop: '2px' }}>{invoice.customer_name}</div>
+            <div style={{ fontWeight: 800, fontSize: '1.08em', marginTop: '2px' }}>
+              {labels.customerName}: {invoice.customer_name}
+            </div>
             <div style={{ fontSize: '0.9em', color: '#334155' }}>
-              Mobile: <strong>{invoice.customer_mobile || 'N/A'}</strong>
+              {labels.mobile}: <strong>{invoice.customer_mobile || labels.notAvailable}</strong>
             </div>
             {customer_fields.show_customer_address &&
               (invoice.customer_address || invoice.customer_city || invoice.customer_state) && (
@@ -599,43 +709,43 @@ export default function DynamicInvoiceRenderer({
               )}
             {customer_fields.show_customer_gstin && invoice.customer_gstin && (
               <div style={{ fontSize: '0.86em', fontWeight: 600, marginTop: '1px' }}>
-                Customer GSTIN: {invoice.customer_gstin}
-                {invoice.customer_state_code ? ` (State Code: ${invoice.customer_state_code})` : ''}
+                {labels.customerGstin}: {invoice.customer_gstin}
+                {invoice.customer_state_code ? ` (${labels.stateCode}: ${invoice.customer_state_code})` : ''}
               </div>
             )}
             {customer_fields.show_delivery_note && invoice.delivery_details_json?.note && (
               <div style={{ fontSize: '0.84em', color: '#475569', marginTop: '2px' }}>
-                Delivery Note: {invoice.delivery_details_json.note}
+                {labels.deliveryNote}: {invoice.delivery_details_json.note}
               </div>
             )}
           </div>
 
           <div style={{ padding: isA5 ? '6px 8px' : '8px 10px', fontSize: '0.9em' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '2px' }}>
-              <span style={{ color: '#475569' }}>Invoice No:</span>
+              <span style={{ color: '#475569' }}>{labels.invoiceNo}:</span>
               <strong style={{ color: accent, fontSize: '1.05em' }}>{invoice.invoice_no}</strong>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '2px' }}>
-              <span style={{ color: '#475569' }}>Date:</span>
-              <strong>{formatDateTime(invoice.invoice_date)}</strong>
+              <span style={{ color: '#475569' }}>{labels.date}:</span>
+              <strong>{formatInvoiceDateTime(invoice.invoice_date, language)}</strong>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '2px' }}>
-              <span style={{ color: '#475569' }}>Bill Type:</span>
+              <span style={{ color: '#475569' }}>{labels.billType}:</span>
               <strong>
-                {invoice.invoice_type} ({invoice.billing_mode})
+                {invoiceType} ({invoice.billing_mode})
               </strong>
             </div>
             {customer_fields.show_salesman && invoice.salesman_name && (
               <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '2px' }}>
-                <span style={{ color: '#475569' }}>Salesman:</span>
+                <span style={{ color: '#475569' }}>{labels.salesman}:</span>
                 <strong>{invoice.salesman_name}</strong>
               </div>
             )}
             {customer_fields.show_payment_mode && (
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span style={{ color: '#475569' }}>Status:</span>
+                <span style={{ color: '#475569' }}>{labels.status}:</span>
                 <strong style={{ color: invoice.payment_status === 'PAID' ? '#047857' : '#b45309' }}>
-                  {invoice.payment_status}
+                  {paymentStatus}
                   {paymentModesStr ? ` (${paymentModesStr})` : ''}
                 </strong>
               </div>
@@ -673,7 +783,7 @@ export default function DynamicInvoiceRenderer({
                     width: col.width,
                   }}
                 >
-                  {col.cfg.label}
+                  {getColumnLabel(col.key, col.cfg.label)}
                 </th>
               ))}
             </tr>
@@ -732,9 +842,9 @@ export default function DynamicInvoiceRenderer({
 
                     if (col.key === 'ecycle_serials') {
                       const parts = [
-                        serials.battery_no ? `Bat: ${serials.battery_no}` : '',
-                        serials.motor_no ? `Mot: ${serials.motor_no}` : '',
-                        serials.charger_no ? `Chg: ${serials.charger_no}` : '',
+                        serials.battery_no ? `${labels.battery}: ${serials.battery_no}` : '',
+                        serials.motor_no ? `${labels.motor}: ${serials.motor_no}` : '',
+                        serials.charger_no ? `${labels.charger}: ${serials.charger_no}` : '',
                       ].filter(Boolean);
                       return (
                         <td key={col.key} style={{ ...tdStyle, fontFamily: 'monospace', fontSize: '0.84em' }}>
@@ -748,7 +858,7 @@ export default function DynamicInvoiceRenderer({
                     }
 
                     if (col.key === 'qty') {
-                      return <td key={col.key} style={tdStyle}>{it.qty || 1} PCS</td>;
+                      return <td key={col.key} style={tdStyle}>{it.qty || 1} {labels.pieces}</td>;
                     }
 
                     if (col.key === 'rate') {
@@ -813,7 +923,7 @@ export default function DynamicInvoiceRenderer({
             {totalColsCount > 0 && (
               <tr style={{ backgroundColor: '#f8fafc', fontWeight: 700, borderTop: tableCellBorder }}>
                 <td colSpan={Math.max(1, totalColsCount - 1)} style={{ border: tableCellBorder, padding: '5px 8px', textAlign: 'right' }}>
-                  Total ({items.length} {items.length === 1 ? 'Cycle' : 'Cycles'} &bull; PCS)
+                  {labels.itemsTotal} ({items.length} {items.length === 1 ? labels.cycle : labels.cycles} &bull; {labels.pieces})
                 </td>
                 <td style={{ border: tableCellBorder, padding: '5px 8px', textAlign: 'right' }}>
                   {formatINR(invoice.subtotal, { decimals: 2 })}
@@ -836,10 +946,10 @@ export default function DynamicInvoiceRenderer({
             {footer.show_amount_in_words && (
               <div style={{ border: tableCellBorder, padding: '6px 8px', backgroundColor: '#f8fafc' }}>
                 <div style={{ fontSize: '0.78em', fontWeight: 700, textTransform: 'uppercase', color: '#475569' }}>
-                  Amount Chargeable (In Words)
+                  {labels.amountInWords}
                 </div>
                 <div style={{ fontWeight: 700, color: '#0f172a', marginTop: '1px' }}>
-                  {amountToIndianWords(invoice.grand_total)}
+                  {amountToIndianWords(invoice.grand_total, language)}
                 </div>
               </div>
             )}
@@ -849,7 +959,7 @@ export default function DynamicInvoiceRenderer({
                 <thead>
                   <tr style={{ backgroundColor: '#f1f5f9' }}>
                     <th style={{ border: tableCellBorder, padding: '3px 5px', textAlign: 'left' }}>HSN</th>
-                    <th style={{ border: tableCellBorder, padding: '3px 5px', textAlign: 'right' }}>Taxable</th>
+                    <th style={{ border: tableCellBorder, padding: '3px 5px', textAlign: 'right' }}>{labels.taxable}</th>
                     <th style={{ border: tableCellBorder, padding: '3px 5px', textAlign: 'right' }}>CGST</th>
                     <th style={{ border: tableCellBorder, padding: '3px 5px', textAlign: 'right' }}>SGST</th>
                     <th style={{ border: tableCellBorder, padding: '3px 5px', textAlign: 'right' }}>IGST</th>
@@ -871,12 +981,13 @@ export default function DynamicInvoiceRenderer({
 
             {(invoice.warranties || []).length > 0 && (
               <div style={{ border: tableCellBorder, padding: '5px 8px', fontSize: '0.84em', color: '#334155' }}>
-                <strong style={{ color: accent }}>Warranty:</strong>{' '}
+                <strong style={{ color: accent }}>{labels.warranty}:</strong>{' '}
                 {invoice.warranties
                   .map(
                     (w) =>
-                      `${w.frame_number} (${String(w.warranty_type || '').replace(/_/g, ' ')} till ${formatIndianDate(
-                        w.end_date || w.expiry_date
+                      `${w.frame_number} (${String(w.warranty_type || '').replace(/_/g, ' ')} ${labels.until} ${formatInvoiceDate(
+                        w.end_date || w.expiry_date,
+                        language
                       )})`
                   )
                   .join(' • ')}
@@ -887,18 +998,18 @@ export default function DynamicInvoiceRenderer({
           {/* Right Totals Box */}
           <div style={{ border: tableCellBorder, padding: '7px 10px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '2px' }}>
-              <span>Subtotal:</span>
+              <span>{labels.subtotal}:</span>
               <span>{formatINR(invoice.subtotal, { decimals: 2 })}</span>
             </div>
             {Number(invoice.discount_amount) > 0 && (
               <div style={{ display: 'flex', justifyContent: 'space-between', color: '#047857', marginBottom: '2px' }}>
-                <span>Bill / Item Discount (-):</span>
+                <span>{labels.billItemDiscount}</span>
                 <span>{formatINR(invoice.discount_amount, { decimals: 2 })}</span>
               </div>
             )}
             {Number(invoice.additional_charges) > 0 && (
               <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '2px' }}>
-                <span>Fitting / Delivery (+):</span>
+                <span>{labels.fittingDelivery}</span>
                 <span>{formatINR(invoice.additional_charges, { decimals: 2 })}</span>
               </div>
             )}
@@ -916,7 +1027,7 @@ export default function DynamicInvoiceRenderer({
             )}
             {Number(invoice.round_off) !== 0 && (
               <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '2px' }}>
-                <span>Round Off:</span>
+                <span>{labels.roundOff}:</span>
                 <span>{Number(invoice.round_off).toFixed(2)}</span>
               </div>
             )}
@@ -933,16 +1044,16 @@ export default function DynamicInvoiceRenderer({
                 color: accent,
               }}
             >
-              <span>Grand Total:</span>
+              <span>{labels.grandTotal}:</span>
               <span>{formatINR(invoice.grand_total, { decimals: 2 })}</span>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', color: '#047857', fontWeight: 700 }}>
-              <span>Paid / Received:</span>
+              <span>{labels.paidReceived}:</span>
               <span>{formatINR(invoice.paid_amount, { decimals: 2 })}</span>
             </div>
             {Number(invoice.balance_amount) > 0 && (
               <div style={{ display: 'flex', justifyContent: 'space-between', color: '#b91c1c', fontWeight: 700 }}>
-                <span>Bill Balance (Udhar):</span>
+                <span>{labels.billBalance}:</span>
                 <span>{formatINR(invoice.balance_amount, { decimals: 2 })}</span>
               </div>
             )}
@@ -959,7 +1070,7 @@ export default function DynamicInvoiceRenderer({
                   fontSize: '0.92em',
                 }}
               >
-                <span>Total Customer Udhar:</span>
+                <span>{labels.totalCustomerCredit}:</span>
                 <span>{formatINR(invoice.customer_current_balance, { decimals: 2 })}</span>
               </div>
             )}
@@ -982,16 +1093,16 @@ export default function DynamicInvoiceRenderer({
           <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
             {footer.show_bank_details && (invoice.firm_bank_name || invoice.firm_account_no) && (
               <div style={{ fontSize: '0.88em', color: '#334155' }}>
-                <strong style={{ color: '#0f172a' }}>Bank Details:</strong> {invoice.firm_bank_name} &bull; A/c:{' '}
+                <strong style={{ color: '#0f172a' }}>{labels.bankDetails}:</strong> {invoice.firm_bank_name} &bull; {labels.account}:{' '}
                 <strong>{invoice.firm_account_no}</strong> &bull; IFSC: <strong>{invoice.firm_ifsc_code}</strong>
                 {effectiveUpiId ? ` • UPI: ${effectiveUpiId}` : ''}
               </div>
             )}
             {termsList.length > 0 && (
               <div style={{ fontSize: '0.84em', color: '#475569' }}>
-                <strong style={{ color: '#0f172a' }}>Terms &amp; Conditions:</strong>
+                <strong style={{ color: '#0f172a' }}>{labels.terms}:</strong>
                 {termsList.map((line, i) => (
-                  <div key={i}>{line}</div>
+                  <div key={i}>{localizeTemplateText(line)}</div>
                 ))}
               </div>
             )}
@@ -999,8 +1110,8 @@ export default function DynamicInvoiceRenderer({
 
           {footer.show_upi_qr && effectiveUpiId && qrDataUrl && (
             <div style={{ textAlign: 'center', border: tableCellBorder, padding: '5px', backgroundColor: '#ffffff' }}>
-              <img src={qrDataUrl} alt="Scan UPI QR" style={{ width: isA5 ? '64px' : '78px', height: isA5 ? '64px' : '78px' }} />
-              <div style={{ fontSize: '0.78em', fontWeight: 700, marginTop: '2px' }}>Pay via UPI</div>
+              <img src={qrDataUrl} alt={labels.payViaUpi} style={{ width: isA5 ? '64px' : '78px', height: isA5 ? '64px' : '78px' }} />
+              <div style={{ fontSize: '0.78em', fontWeight: 700, marginTop: '2px' }}>{labels.payViaUpi}</div>
               <div style={{ fontSize: '0.72em', color: '#475569' }}>{effectiveUpiId}</div>
             </div>
           )}
@@ -1018,23 +1129,23 @@ export default function DynamicInvoiceRenderer({
           <div>
             {footer.show_customer_sign && (
               <div style={{ borderTop: '1px solid #64748b', paddingTop: '3px', minWidth: '140px', fontSize: '0.88em', fontWeight: 600 }}>
-                Customer&apos;s Signature
+                {labels.customerSignature}
               </div>
             )}
           </div>
           {footer.footer_greeting && (
             <div style={{ textAlign: 'center', fontSize: '0.88em', fontWeight: 600, color: accent, padding: '0 10px' }}>
-              {footer.footer_greeting}
+              {localizeTemplateText(footer.footer_greeting)}
             </div>
           )}
           <div style={{ textAlign: 'right' }}>
             {footer.show_auth_sign && (
               <div>
                 <div style={{ fontSize: '0.82em', color: '#475569', marginBottom: isA5 ? '16px' : '22px' }}>
-                  For <strong>{firmName}</strong>
+                  {labels.for} <strong>{firmName}</strong>
                 </div>
                 <div style={{ borderTop: '1px solid #64748b', paddingTop: '3px', minWidth: '150px', fontSize: '0.88em', fontWeight: 700 }}>
-                  {footer.auth_sign_label || 'Authorized Signatory'}
+                  {localizeTemplateText(footer.auth_sign_label || labels.authorizedSignatory)}
                 </div>
               </div>
             )}

@@ -1,0 +1,175 @@
+{
+  "common": {
+    "logout": "बाहेर पडा", "syncNow": "आता सिंक करा", "syncing": "सिंक होत आहे...", "safetyLock": "सुरक्षा लॉक",
+    "safeToExit": "बाहेर पडणे सुरक्षित", "safeExitBackup": "सुरक्षित बाहेर पडा व बॅकअप घ्या", "backingUp": "बॅकअप होत आहे...",
+    "pending": "प्रलंबित", "shopSwitcher": "दुकान बदला", "firmSwitcher": "सक्रिय फर्म बदला",
+    "toggleNavigation": "नेव्हिगेशन मेनू बदला", "trialDemo": "मोफत चाचणी — डेमो कंपनी मोड",
+    "daysLeft": "दिवस शिल्लक", "trialExplore": "पीओएस, साठा, बारकोड लेबल आणि अहवाल वापरून पहा.",
+    "registerShop": "प्रत्यक्ष दुकान नोंदवा / परवाना सक्रिय करा", "readOnlyBanner": "फक्त-वाचन मोड: CyclePro परवाना कालबाह्य झाला आहे. पाहणे, अहवाल आणि बॅकअप सुरू राहतील; नवीन नोंदी किंवा बदल करता येणार नाहीत (HTTP 402).",
+    "activateLicense": "परवाना की सक्रिय करा", "failedLoadWorkspace": "वर्कस्पेस लोड करता आले नाही",
+    "loadingWorkspace": "वर्कस्पेस लोड होत आहे...", "backToLogin": "लॉगिनवर परत जा",
+    "safeExitBackupComplete": "सुरक्षित बाहेर पडण्याचा बॅकअप पूर्ण!",
+    "localBackup": "स्थानिक", "cloudBackup": "क्लाउड",
+    "safeExitBackupFailed": "सुरक्षित बाहेर पडण्याचा बॅकअप अयशस्वी झाला",
+    "failedSwitchShop": "दुकान बदलता आले नाही", "failedSwitchFirm": "फर्म बदलता आली नाही",
+    "readOnlyModeExpired": "फक्त-वाचन मोड (कालबाह्य)", "trialLabel": "चाचणी",
+    "activePlan": "सक्रिय", "expandSidebar": "साइडबार विस्तृत करा",
+    "collapseSidebar": "साइडबार संकुचित करा", "menu": "मेनू",
+    "roleLabels": { "OWNER": "मालक", "ADMIN": "प्रशासक", "STAFF": "कर्मचारी" }
+  },
+  "language": { "english": "English", "marathi": "मराठी" },
+  "nav": {
+    "groups": { "daily": "दैनंदिन व्यवहार", "inventory": "साठा व पुरवठा", "finance": "ग्राहक व आर्थिक व्यवहार", "admin": "शोरूम व प्रणाली" },
+    "items": {
+      "/dashboard": "डॅशबोर्ड", "/sales/new": "पीओएस बिलिंग (F2)", "/sales": "विक्री व पावत्या", "/masters": "मास्टर माहिती",
+      "/suppliers": "पुरवठादार", "/purchases": "खरेदी (F4)", "/stock": "साठा व फ्रेम क्रमांक", "/customers": "ग्राहक",
+      "/ledger": "खातेवही व देयके", "/gst": "जीएसटी व लेखांकन", "/reports": "अहवाल व विश्लेषण", "/firms": "फर्म व्यवस्थापन",
+      "/staff": "कर्मचारी व भूमिका", "/sync": "ऑफलाइन सिंक", "/license": "परवाना व योजना", "/security": "बॅकअप व सुरक्षा", "/settings": "सेटिंग्ज"
+    }
+  },
+  "dashboard": {
+    "title": "दुकान मालक डॅशबोर्ड", "subtitle": "ऑफलाइन-प्रथम सायकल दुकान विश्लेषण, कामकाज व अनुपालन",
+    "presets": { "today": "आज", "yesterday": "काल", "week": "हा आठवडा", "month": "हा महिना", "custom": "सानुकूल कालावधी" },
+    "quickSearchPlaceholder": "जलद शोध: फ्रेम क्र., पावती, ग्राहक, मॉडेल (Ctrl+K)", "online": "ऑनलाइन", "offline": "ऑफलाइन",
+    "lastSynced": "शेवटचे सिंक", "neverSynced": "फक्त स्थानिक (क्लाउड सिंक बाकी)",
+    "quickActions": { "sale": "+ नवीन विक्री पावती", "purchase": "+ नवीन खरेदी", "stock": "+ सायकल साठा जोडा", "payment": "+ देयक नोंद", "expense": "+ खर्च नोंद" },
+    "kpis": {
+      "totalSales": "एकूण विक्री", "totalPurchases": "एकूण खरेदी", "totalExpenses": "एकूण खर्च",
+      "cashBankCollection": "रोख व बँक जमा", "stockValuation": "साठा मूल्यांकन", "netProfit": "अंदाजित निव्वळ नफा",
+      "receivables": "येणे बाकी", "payables": "देणे बाकी", "unitsAvailable": "सायकली उपलब्ध", "profitHidden": "मर्यादित (फक्त मालक / नफा पाहण्याचा अधिकार)"
+    },
+    "tabs": { "overview": "आढावा व स्थिती", "notices": "सूचना फलक व दिनदर्शिका", "documents": "कागदपत्रांची तिजोरी", "audit": "ऑडिट नोंदी" },
+    "supportUpdates": "मदत व अद्यतने"
+  },
+  "pos": {
+    "title": "पीओएस व सायकल बिलिंग", "subtitle": "ब्रँड/मॉडेल टाइप करून माहिती भरा • निवड व पुढील घटकासाठी ↑/↓ + Enter वापरा", "customerDetails": "ग्राहक तपशील", "customerSearch": "ग्राहकाचे नाव किंवा मोबाइल टाइप करा आणि निवडण्यासाठी Enter दाबा...",
+    "stockSearch": "फ्रेम क्र., मॉडेल, ब्रँड किंवा बॅटरी क्र. ने उपलब्ध साठा शोधा...", "cycleDetails": "सायकल तपशील (ब्रँड / मॉडेल / फ्रेम क्र.)",
+    "price": "किंमत (₹)", "discount": "सवलत (₹)", "gst": "जीएसटी %", "lineTotal": "एकूण", "subtotal": "उपएकूण",
+    "itemDiscounts": "वस्तूवरील सवलत", "billDiscount": "बिल सवलत", "fittingDelivery": "फिटिंग / डिलिव्हरी (+)",
+    "roundOff": "पूर्णांक समायोजन", "grandTotal": "एकूण देय", "paymentSplit": "देयक विभागणी", "cash": "रोख (₹)", "upi": "यूपीआय (₹)", "bank": "बँक हस्तांतरण (₹)",
+    "adjustAdvance": "आगाऊ रक्कम समायोजित करा (₹)", "createBill": "बिल तयार करा", "searchCustomers": "ग्राहक शोध", "fullName": "पूर्ण नाव *", "mobile": "१० अंकी मोबाइल *",
+    "walkIn": "थेट ग्राहक", "existingCustomer": "विद्यमान ग्राहक शोधा", "newCustomer": "+ नवीन ग्राहक", "billingCart": "बिलिंग यादी", "selectStock": "साठ्यातून निवडा",
+    "addCycle": "सायकलची ओळ जोडा", "billSummary": "बिल सारांश व विभागलेले देयक", "fillCash": "पूर्ण रोख भरा", "fullySettled": "पूर्ण भरले", "creditBalance": "उधारी शिल्लक:"
+  },
+  "stock": {
+    "title": "साठा व फ्रेम क्रमांक व्यवस्थापन", "available": "उपलब्ध साठा", "tracker": "फ्रेम व ई-सायकल ट्रॅकर",
+    "damaged": "नुकसानग्रस्त / परत केलेले", "reconcile": "प्रत्यक्ष साठा पडताळणी", "bulk": "एकत्रित आयात",
+    "subtitle": "प्रत्येक सायकल व ई-सायकलचा फ्रेम क्रमांक, वय, खरेदी खर्च आणि पडताळणी नोंदवा.",
+    "totalAvailable": "एकूण उपलब्ध", "lowStock": "कमी साठा असलेले प्रकार", "ageing": "६०+ दिवसांचा साठा", "valuation": "साठा मूल्य (खरेदी)",
+    "modelVariant": "मॉडेल व प्रकार", "sku": "एसकेयू", "availableQty": "उपलब्ध", "frameSearch": "फ्रेम, बॅटरी किंवा मोटर क्रमांक शोधा...",
+    "allStatuses": "सर्व स्थिती", "frameSerials": "फ्रेम व ई-सायकल अनुक्रमांक", "cycleVariant": "सायकल प्रकार", "age": "वय",
+    "landingCost": "खरेदी खर्च", "sellingPrice": "विक्री किंमत", "status": "स्थिती", "label": "लेबल",
+    "scanFrames": "प्रत्यक्ष फ्रेम क्रमांक स्कॅन करा किंवा पेस्ट करा", "reconciliationReport": "साठा पडताळणी अहवाल",
+    "reconciliationHint": "जुळलेल्या, गहाळ आणि नोंद नसलेल्या फ्रेम पाहण्यासाठी पडताळणी चालवा.", "matched": "जुळले", "missing": "दुकानात गहाळ",
+    "unrecorded": "नोंद नसलेले", "bulkImport": "प्रारंभिक साठ्याची एकत्रित आयात (CSV)", "selectCsv": "पूर्वदृश्यासाठी CSV फाइल निवडा",
+    "bulkAdd": "एकत्रित सायकली जोडा", "adjustStock": "साठा समायोजित करा", "openingStock": "प्रारंभिक साठा", "filter": "फिल्टर", "printBulkQr": "एकत्रित QR छापा"
+  },
+  "ledger": {
+    "title": "खातेवही, खाती व देयके", "subtitle": "दुहेरी नोंद खाते • विभागलेली जमा/देयके • रोख व दैनिक नोंद • जीएसटी खर्च (आर्थिक वर्ष एप्रिल–मार्च)",
+    "newPayment": "+ नवीन देयक / पावती",
+    "summary": { "cashInHand": "हातातील रोख", "bankUpi": "बँक व यूपीआय शिल्लक", "receivable": "ग्राहकांकडून येणे", "payable": "पुरवठादारांना देणे", "todayExpenses": "आजचा खर्च" },
+    "tabs": { "payments": "देयके व नोंदवही", "partyLedger": "ग्राहक व पुरवठादार खातेवही", "cashDayBook": "रोखपुस्तक व दैनिक नोंद", "expenses": "खर्च व आवर्ती बिले", "accounts": "रोख, बँक व यूपीआय खाती" }
+  },
+  "reports": {
+    "title": "अहवाल व विश्लेषण", "subtitle": "सायकल व ई-सायकलचे २८ मुख्य अहवाल, सानुकूल अहवाल निर्मिती आणि भूमिका-सुरक्षित निर्यात.",
+    "builder": "सानुकूल अहवाल तयार करा", "today": "आज", "week": "हा आठवडा", "month": "हा महिना", "fy": "चालू आर्थिक वर्ष", "custom": "सानुकूल",
+    "allFirms": "सर्व फर्म", "thisShop": "हे दुकान (ऑफलाइन)", "allShops": "सर्व दुकाने एकत्रित", "refresh": "पुन्हा लोड करा",
+    "savedTemplates": "जतन केलेले नमुने:", "running": "अहवाल तयार होत आहे...", "builderTitle": "सानुकूल अहवाल निर्मिती", "filterFirm": "फर्मनुसार फिल्टर", "reportScope": "अहवालाची व्याप्ती"
+  },
+  "settings": {
+    "title": "सॉफ्टवेअर सेटिंग्ज व संरचना", "subtitle": "दुकान नियम, बिलिंग व पावती डिझाइन, मराठी/इंग्रजी, प्रिंटर, ऑफलाइन सिंक व वैयक्तिक मांडणी",
+    "readOnly": "फक्त पाहण्याची सुविधा: दुकानाच्या सेटिंग्जसाठी मालक किंवा सेटिंग्ज व्यवस्थापकाची परवानगी आवश्यक आहे. विभाग ९ (वैयक्तिक पसंती) बदलता येतो.",
+    "saved": "सेटिंग्ज जतन केल्या व ऑफलाइन सिंकसाठी रांगेत ठेवल्या.", "save": "बदल जतन करा", "saving": "जतन होत आहे...",
+    "sections": [
+      { "key": "general", "label": "१. सामान्य सेटिंग्ज" }, { "key": "profile", "label": "२. दुकान प्रोफाइल" },
+      { "key": "billing", "label": "३. बिलिंग व पावती डिझाइन" }, { "key": "language", "label": "४. भाषा (मराठी / EN)" },
+      { "key": "regional", "label": "५. दिनांक, वेळ व संख्या स्वरूप" }, { "key": "printer", "label": "६. प्रिंटर सेटिंग्ज" },
+      { "key": "offline_sync", "label": "७. ऑफलाइन मोड व सिंक" }, { "key": "notifications", "label": "८. सूचना व इशारे" },
+      { "key": "preferences", "label": "९. वैयक्तिक पसंती" }, { "key": "advanced", "label": "१०. प्रगत संरचना" }
+    ],
+    "appearance": "दिसण्याची मांडणी", "appearanceHint": "सोयीचा मोड आणि शोरूमचा मुख्य रंग निवडा.", "mode": "दिसण्याचा मोड", "light": "फिकट", "dark": "गडद",
+    "brandColor": "ब्रँड रंग", "customHex": "सानुकूल हेक्स रंग", "apply": "सानुकूल रंग लागू करा", "reset": "मूळ रंग पुनर्स्थापित करा", "preview": "थेट पूर्वदृश्य",
+    "presets": { "classicBlue": "क्लासिक निळा", "emeraldGreen": "पाचू हिरवा", "rubyRed": "माणिक लाल", "sunsetOrange": "सूर्यास्त केशरी", "royalIndigo": "रॉयल इंडिगो", "teal": "टील" },
+    "previewTitle": "CyclePro शोरूम", "previewBody": "निवडलेले रंग संपूर्ण अॅपमध्ये लागू होतील.", "sampleAction": "नवीन विक्री",
+    "previewSales": "आजची विक्री", "previewStock": "उपलब्ध साठा", "previewInput": "साठा शोधा...", "previewSecondary": "अहवाल पहा",
+    "previewTableItem": "सायकल मॉडेल", "previewTableAmount": "रक्कम",
+    "invalidHex": "#0F3D91 सारखा वैध हेक्स रंग लिहा.",
+    "operationFailed": "क्रिया अयशस्वी झाली", "templateCreated": "इनव्हॉइस नमुना तयार केला.",
+    "templateUpdated": "इनव्हॉइस नमुना अद्यतनित केला.", "defaultTemplateUpdated": "डीफॉल्ट इनव्हॉइस नमुना अद्यतनित केला.",
+    "templateDeleted": "इनव्हॉइस नमुना हटवला.", "deleteTemplateConfirm": "हा इनव्हॉइस नमुना हटवायचा?",
+    "personalPreferencesSaved": "वैयक्तिक UI पसंती जतन केल्या.", "syncCachePurged": "सिंक रांगेतील नोंदी सुरक्षितपणे काढल्या.",
+    "generalPanel": {
+      "title": "१. सामान्य शोरूम सेटिंग्ज", "subtitle": "सुरुवातीचे नेव्हिगेशन, बारकोड रीडर मोड व निष्क्रिय सुरक्षा लॉक",
+      "save": "सामान्य सेटिंग्ज जतन करा", "defaultStartup": "डीफॉल्ट सुरुवातीची स्क्रीन", "financialYear": "डीफॉल्ट भारतीय आर्थिक वर्ष",
+      "scannerMode": "बारकोड / फ्रेम स्कॅनर मोड", "usbScanner": "USB / 2.4GHz प्लग-अँड-प्ले कीबोर्ड स्कॅनर",
+      "cameraScanner": "वेबकॅम / मोबाइल बारकोड स्कॅनर", "manualScanner": "फ्रेम नंबर हाताने नोंदवा",
+      "autoLogout": "निष्क्रियतेनंतर स्वयंचलित लॉगआउट (मिनिटे, ० = बंद)", "inventoryUnit": "साठ्याचे मूलभूत एकक (लॉक)",
+      "inventoryUnitValue": "नग (फक्त पूर्ण सायकली व ई-सायकली)", "currency": "मुख्य चलन (लॉक)",
+      "currencyValue": "INR (₹ भारतीय रुपया)", "autoUpdate": "स्वयंचलित अपडेट", "active": "सक्रिय",
+      "notConfigured": "कॉन्फिगर केलेले नाही", "vpsAutoBackup": "Oracle VPS स्वयंचलित बॅकअप", "lastAutoSynced": "शेवटचे स्वयंचलित सिंक",
+      "localBackupOnly": "फक्त स्थानिक स्वयंचलित बॅकअप"
+    },
+    "profilePanel": {
+      "title": "२. दुकान प्रोफाइल व व्यवसाय ओळख", "subtitle": "शोरूम पत्ता, राज्य (पुरवठ्याचे ठिकाण), GSTIN व बिलाचा लोगो",
+      "save": "प्रोफाइल जतन करा", "logoAlt": "दुकानाचा लोगो", "logoTitle": "शोरूम लोगो (A4 व थर्मल बिलावर छापला जाईल)",
+      "uploadLogo": "लोगो अपलोड करा (PNG/JPG < 1MB)", "removeLogo": "काढून टाका", "logoTooLarge": "लोगो प्रतिमा १ MB पेक्षा लहान असावी",
+      "shopCode": "दुकान कोड (फक्त वाचन)", "displayName": "दुकानाचे नाव *", "legalName": "कायदेशीर संस्थेचे नाव",
+      "ownerMobile": "मालकाचा मोबाइल क्रमांक", "ownerEmail": "मालकाचा ईमेल (लॉगिन व पासवर्ड रीसेट)",
+      "whatsapp": "व्यवसायाचा व्हॉट्सअॅप क्रमांक", "email": "ईमेल पत्ता", "address": "शोरूमचा संपूर्ण पत्ता",
+      "city": "शहर / तालुका", "district": "जिल्हा", "pincode": "पिनकोड", "state": "राज्य (GST पुरवठ्याचे ठिकाण)", "gstStatus": "GST नोंदणी स्थिती",
+      "regularGst": "नियमित GST डीलर", "composition": "कंपोझिशन डीलर", "nonGst": "GST नसलेले / नोंदणी नसलेले", "gstin": "१५-अंकी GSTIN",
+      "states": {
+        "Maharashtra": "महाराष्ट्र", "Karnataka": "कर्नाटक", "Gujarat": "गुजरात", "Goa": "गोवा",
+        "Madhya Pradesh": "मध्य प्रदेश", "Telangana": "तेलंगणा", "Andhra Pradesh": "आंध्र प्रदेश",
+        "Tamil Nadu": "तमिळनाडू", "Kerala": "केरळ", "Rajasthan": "राजस्थान", "Uttar Pradesh": "उत्तर प्रदेश",
+        "Delhi": "दिल्ली", "Punjab": "पंजाब", "Haryana": "हरियाणा", "West Bengal": "पश्चिम बंगाल",
+        "Bihar": "बिहार", "Odisha": "ओडिशा", "Chhattisgarh": "छत्तीसगड", "Jharkhand": "झारखंड",
+        "Assam": "आसाम", "Uttarakhand": "उत्तराखंड", "Himachal Pradesh": "हिमाचल प्रदेश"
+      },
+      "pan": "PAN क्रमांक (१० अक्षरे)", "aadhar": "आधार क्रमांक (१२ अंक)"
+    }
+  },
+  "invoice": {
+    "bill": "बिल", "by": "विक्रेता", "customer": "ग्राहक", "item": "वस्तू", "amount": "रक्कम", "subtotal": "उपएकूण", "discount": "सवलत (-)",
+    "fittingCharges": "फिटिंग/शुल्क", "totalGst": "एकूण जीएसटी", "grandTotal": "एकूण देय", "paid": "भरले", "balance": "बाकी (उधार)",
+    "totalCustomerCredit": "ग्राहकाची एकूण उधारी", "paymentMode": "पद्धत", "billTo": "ग्राहक तपशील", "mobile": "मोबाइल",
+    "customerGstin": "ग्राहक जीएसटीआयएन", "stateCode": "राज्य कोड", "deliveryNote": "डिलिव्हरी नोंद", "invoiceNo": "पावती क्र.",
+    "date": "दिनांक", "billType": "बिल प्रकार", "salesman": "विक्रेता", "status": "स्थिती", "itemsTotal": "एकूण", "cycle": "सायकल", "cycles": "सायकली",
+    "amountInWords": "अक्षरी रक्कम", "taxable": "करपात्र", "warranty": "वॉरंटी", "billItemDiscount": "बिल / वस्तू सवलत (-)",
+    "fittingDelivery": "फिटिंग / डिलिव्हरी (+)", "roundOff": "पूर्णांक समायोजन", "paidReceived": "भरलेली रक्कम", "billBalance": "बिल बाकी (उधार)",
+    "bankDetails": "बँक तपशील", "terms": "नियम व अटी", "authorizedSignatory": "अधिकृत स्वाक्षरीकर्ता", "frame": "फ्रेम",
+    "scanPay": "स्कॅन करून भरा", "taxInvoice": "कर पावती / टॅक्स इनव्हॉइस", "cashCreditMemo": "रोख / उधारी पावती", "retailCashReceipt": "किरकोळ रोख पावती",
+    "serialNumber": "अनु. क्र.", "quantity": "प्रमाण", "pieces": "नग", "rate": "दर",
+    "mrp": "एमआरपी", "discountShort": "सवलत", "hsn": "एचएसएन", "gst": "जीएसटी", "battery": "बॅटरी", "motor": "मोटर", "charger": "चार्जर",
+    "subjectTo": "अधीन", "jurisdiction": "न्यायक्षेत्र", "originalForRecipient": "मूळ प्रत - ग्राहकासाठी",
+    "customerName": "ग्राहकाचे नाव", "frameNumber": "फ्रेम नंबर", "notAvailable": "उपलब्ध नाही", "shree": "|| श्री ||",
+    "dealerSubtitle": "संपूर्ण सायकल व ई-सायकल शोरूम",
+    "vyapariSubtitle": "अधिकृत बहु-ब्रँड सायकल व ई-सायकल विक्रेते",
+    "thermalSubtitle": "संपूर्ण सायकली व ई-सायकली",
+    "vyapariGreeting": "स्थानिक न्यायक्षेत्राच्या अधीन • धन्यवाद, पुन्हा भेट द्या!",
+    "thermalGreeting": "खरेदीबद्दल धन्यवाद! सुरक्षितपणे सायकल चालवा.",
+    "vyapariAuthLabel": "शोरूमतर्फे (मालक)",
+    "thermalAuthLabel": "रोखपाल",
+    "phone": "फोन", "altPhone": "पर्यायी / व्हॉट्सअॅप", "email": "ईमेल", "state": "राज्य", "account": "खाते", "until": "पर्यंत",
+    "paidStatus": "भरले", "partialStatus": "अंशतः भरले", "unpaidStatus": "बाकी",
+    "retailBill": "किरकोळ विक्री पावती", "quotation": "दरपत्रक", "creditNote": "जमा पावती",
+    "cashPayment": "रोख", "upiPayment": "UPI", "bankPayment": "बँक हस्तांतरण", "cardPayment": "कार्ड",
+    "defaultTerms": [
+      "१. पूर्ण सायकली व ई-सायकली फक्त नगांमध्ये विकल्या जातात.",
+      "२. ब्रँडच्या अटींनुसार उत्पादनातील दोषांसाठी वॉरंटी लागू आहे.",
+      "३. पूर्वतपासणीशिवाय विकलेला माल परत घेतला जाणार नाही."
+    ],
+    "vyapariTerms": [
+      "१. विकलेला माल परत किंवा बदलून दिला जाणार नाही.",
+      "२. फ्रेम व ई-सायकल बॅटरीची वॉरंटी कंपनीच्या धोरणानुसार लागू आहे.",
+      "३. थकीत बिलांवर वार्षिक १८% व्याज आकारले जाईल."
+    ],
+    "thermalTerms": [
+      "१. न वापरलेली वस्तू ७ दिवसांत बदलता येईल.",
+      "२. वॉरंटी फक्त मूळ बिलासह लागू आहे."
+    ],
+    "defaultGreeting": "आमच्यासोबत प्रवास केल्याबद्दल धन्यवाद! पहिल्या महिन्याच्या मोफत ट्यून-अपसाठी पुन्हा भेट द्या.",
+    "customerSignature": "ग्राहकाची स्वाक्षरी", "for": "तर्फे", "payViaUpi": "UPI द्वारे भरा"
+  },
+  "theme": { "toggle": "फिकट/गडद मोड बदला", "switchLight": "फिकट मोड निवडा", "switchDark": "गडद मोड निवडा" }
+}

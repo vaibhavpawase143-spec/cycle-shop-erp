@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { AlertCircle, ArrowLeftRight, Plus, Trash2, X } from 'lucide-react';
 import apiClient from '../../api/client';
 import { formatINR, formatIndianDate } from '../../utils/formatters';
+import { useLanguage } from '../../i18n/LanguageContext';
 
 export default function PaymentEntryModal({
   open,
@@ -12,6 +13,8 @@ export default function PaymentEntryModal({
   customers = [],
   suppliers = [],
 }) {
+  const { language } = useLanguage();
+  const mr = language === 'mr';
   const [mode, setMode] = useState(initialMode);
   const [partyId, setPartyId] = useState('');
   const [paymentDate, setPaymentDate] = useState(new Date().toISOString().slice(0, 10));
@@ -99,7 +102,7 @@ export default function PaymentEntryModal({
       onSaved?.();
       onClose();
     } catch (err) {
-      setError(err.response?.data?.error || 'Failed to record payment');
+      setError(err.response?.data?.error || (mr ? 'देयक नोंदवता आले नाही' : 'Failed to record payment'));
     } finally {
       setSubmitting(false);
     }
@@ -115,7 +118,7 @@ export default function PaymentEntryModal({
         className="bg-white rounded-2xl border border-slate-200 max-w-xl w-full p-5 space-y-4 shadow-2xl text-xs"
       >
         <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-          <h3 className="text-sm font-bold text-slate-900">Record Payment / Receipt / Contra</h3>
+          <h3 className="text-sm font-bold text-slate-900">{mr ? 'देयक / पावती / आंतर-खाते नोंदवा' : 'Record Payment / Receipt / Contra'}</h3>
           <button type="button" onClick={onClose} className="text-slate-400 hover:text-slate-700 cursor-pointer">
             <X className="w-4 h-4" />
           </button>
@@ -124,9 +127,9 @@ export default function PaymentEntryModal({
         {/* Mode Selector */}
         <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-slate-100 p-1 font-semibold">
           {[
-            { id: 'RECEIPT', label: 'Customer Receipt' },
-            { id: 'PAYMENT', label: 'Supplier Payment' },
-            { id: 'CONTRA', label: 'Contra (Cash ↔ Bank)' },
+            { id: 'RECEIPT', label: mr ? 'ग्राहक पावती' : 'Customer Receipt' },
+            { id: 'PAYMENT', label: mr ? 'पुरवठादार देयक' : 'Supplier Payment' },
+            { id: 'CONTRA', label: mr ? 'आंतर-खाते (रोख ↔ बँक)' : 'Contra (Cash ↔ Bank)' },
           ].map((m) => (
             <button
               key={m.id}
@@ -156,7 +159,7 @@ export default function PaymentEntryModal({
           {mode !== 'CONTRA' && (
             <div className="sm:col-span-2">
               <label className="block font-semibold text-slate-700 mb-1">
-                {mode === 'RECEIPT' ? 'Select Customer *' : 'Select Supplier *'}
+                {mode === 'RECEIPT' ? (mr ? 'ग्राहक निवडा *' : 'Select Customer *') : (mr ? 'पुरवठादार निवडा *' : 'Select Supplier *')}
               </label>
               <select
                 required
@@ -164,7 +167,7 @@ export default function PaymentEntryModal({
                 onChange={(e) => setPartyId(e.target.value)}
                 className="w-full rounded-lg border border-slate-300 px-2.5 py-2"
               >
-                <option value="">Choose {mode === 'RECEIPT' ? 'Customer' : 'Supplier'}</option>
+                <option value=""> {mr ? 'निवडा' : 'Choose'} {mode === 'RECEIPT' ? (mr ? 'ग्राहक' : 'Customer') : (mr ? 'पुरवठादार' : 'Supplier')}</option>
                 {(mode === 'RECEIPT' ? customers : suppliers).map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.full_name || p.supplier_name || p.name} ({p.mobile || p.phone || ''})
@@ -177,7 +180,7 @@ export default function PaymentEntryModal({
           {mode !== 'CONTRA' && pendingBills.length > 0 && (
             <div className="sm:col-span-2">
               <label className="block font-semibold text-slate-700 mb-1">
-                Settle Against Pending Bill (Optional)
+                {mr ? 'प्रलंबित पावती विरुद्ध समायोजित करा (वैकल्पिक)' : 'Settle Against Pending Bill (Optional)'}
               </label>
               <select
                 value={selectedBillId}
@@ -188,10 +191,10 @@ export default function PaymentEntryModal({
                 }}
                 className="w-full rounded-lg border border-blue-200 bg-blue-50/40 px-2.5 py-2"
               >
-                <option value="">On Account (General Ledger)</option>
+                <option value="">{mr ? 'खाते नोंद (सामान्य खातेवही)' : 'On Account (General Ledger)'}</option>
                 {pendingBills.map((b) => (
                   <option key={b.id} value={b.id}>
-                    {b.bill_no} ({formatIndianDate(b.bill_date)}) — Due: {formatINR(b.balance_amount)}
+                    {b.bill_no} ({formatIndianDate(b.bill_date)}) — {mr ? 'बाकी:' : 'Due:'} {formatINR(b.balance_amount)}
                   </option>
                 ))}
               </select>
@@ -199,7 +202,7 @@ export default function PaymentEntryModal({
           )}
 
           <div>
-            <label className="block font-semibold text-slate-700 mb-1">Date *</label>
+            <label className="block font-semibold text-slate-700 mb-1">{mr ? 'तारीख *' : 'Date *'}</label>
             <input
               type="date"
               required
@@ -217,7 +220,7 @@ export default function PaymentEntryModal({
                   checked={isAdvance}
                   onChange={(e) => setIsAdvance(e.target.checked)}
                 />
-                Record as Booking / Advance Deposit
+                {mr ? 'बुकिंग / आगाऊ रक्कम म्हणून नोंदवा' : 'Record as Booking / Advance Deposit'}
               </label>
             </div>
           )}
@@ -225,7 +228,7 @@ export default function PaymentEntryModal({
           {mode === 'CONTRA' && (
             <div>
               <label className="block font-semibold text-slate-700 mb-1 flex items-center gap-1">
-                <ArrowLeftRight className="w-3.5 h-3.5 text-[#0F3D91]" /> Destination Account *
+                <ArrowLeftRight className="w-3.5 h-3.5 text-[#0F3D91]" /> {mr ? 'गंतव्य खाते *' : 'Destination Account *'}
               </label>
               <select
                 required
@@ -247,7 +250,7 @@ export default function PaymentEntryModal({
         <div className="space-y-2 border-t border-slate-200 pt-3">
           <div className="flex items-center justify-between">
             <span className="font-bold text-slate-800">
-              {mode === 'CONTRA' ? 'Source Account & Amount' : 'Payment Account(s) & Mode'}
+              {mode === 'CONTRA' ? (mr ? 'स्रोत खाते आणि रक्कम' : 'Source Account & Amount') : (mr ? 'देयक खाते आणि माध्यम' : 'Payment Account(s) & Mode')}
             </span>
             {mode !== 'CONTRA' && (
               <button
@@ -271,7 +274,7 @@ export default function PaymentEntryModal({
                 }}
                 className="text-[11px] font-semibold text-[#0F3D91] hover:underline cursor-pointer"
               >
-                {splitMode ? 'Single Payment Mode' : '+ Split Mode (Cash + UPI/Bank)'}
+                {splitMode ? (mr ? 'एकच देयक माध्यम' : 'Single Payment Mode') : (mr ? '+ विभागलेले माध्यम (रोख + UPI/बँक)' : '+ Split Mode (Cash + UPI/Bank)')}
               </button>
             )}
           </div>
@@ -302,11 +305,11 @@ export default function PaymentEntryModal({
                 onChange={(e) => updateSplit(idx, { payment_mode: e.target.value })}
                 className="col-span-3 rounded border border-slate-300 bg-white px-2 py-1.5"
               >
-                <option value="CASH">CASH</option>
+                <option value="CASH">{mr ? 'रोख' : 'CASH'}</option>
                 <option value="UPI">UPI</option>
-                <option value="BANK_TRANSFER">BANK</option>
-                <option value="CHEQUE">CHEQUE</option>
-                <option value="CARD">CARD</option>
+                <option value="BANK_TRANSFER">{mr ? 'बँक' : 'BANK'}</option>
+                <option value="CHEQUE">{mr ? 'धनादेश' : 'CHEQUE'}</option>
+                <option value="CARD">{mr ? 'कार्ड' : 'CARD'}</option>
               </select>
 
               <input
@@ -316,7 +319,7 @@ export default function PaymentEntryModal({
                 required
                 value={s.amount}
                 onChange={(e) => updateSplit(idx, { amount: e.target.value })}
-                placeholder="Amount ₹"
+                placeholder={mr ? 'रक्कम ₹' : 'Amount ₹'}
                 className="col-span-3 rounded border border-slate-300 bg-white px-2 py-1.5 font-bold text-right"
               />
 
@@ -350,7 +353,7 @@ export default function PaymentEntryModal({
                 <input
                   value={s.transaction_ref_no}
                   onChange={(e) => updateSplit(idx, { transaction_ref_no: e.target.value })}
-                  placeholder="UTR / UPI Ref / Cheque No."
+                  placeholder={mr ? 'UTR / UPI संदर्भ / धनादेश क्रमांक' : 'UTR / UPI Ref / Cheque No.'}
                   className="col-span-12 rounded border border-slate-300 bg-white px-2 py-1 font-mono"
                 />
               )}
@@ -359,29 +362,29 @@ export default function PaymentEntryModal({
         </div>
 
         <div>
-          <label className="block font-semibold text-slate-700 mb-1">Remarks / Narration</label>
+          <label className="block font-semibold text-slate-700 mb-1">{mr ? 'टिप्पणी / नोंद' : 'Remarks / Narration'}</label>
           <input
             value={remarks}
             onChange={(e) => setRemarks(e.target.value)}
-            placeholder="Optional payment note..."
+            placeholder={mr ? 'वैकल्पिक देयक टीप...' : 'Optional payment note...'}
             className="w-full rounded-lg border border-slate-300 px-3 py-2"
           />
         </div>
 
         <div className="flex items-center justify-between pt-2 border-t border-slate-200">
           <span className="font-bold text-slate-900">
-            Total: <span className="text-[#0F3D91]">{formatINR(totalSplitAmount)}</span>
+            {mr ? 'एकूण:' : 'Total:'} <span className="text-[#0F3D91]">{formatINR(totalSplitAmount)}</span>
           </span>
           <div className="flex gap-2">
             <button type="button" onClick={onClose} className="rounded-lg border border-slate-300 px-3.5 py-1.5 font-semibold cursor-pointer">
-              Cancel
+              {mr ? 'रद्द करा' : 'Cancel'}
             </button>
             <button
               type="submit"
               disabled={submitting}
               className="rounded-lg bg-[#0F3D91] px-4 py-1.5 font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
             >
-              {submitting ? 'Saving...' : 'Save Transaction'}
+              {submitting ? (mr ? 'जतन होत आहे...' : 'Saving...') : (mr ? 'व्यवहार जतन करा' : 'Save Transaction')}
             </button>
           </div>
         </div>

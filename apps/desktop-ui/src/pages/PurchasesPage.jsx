@@ -12,6 +12,8 @@ import {
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
+import { useLanguage } from '../i18n/LanguageContext';
+import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
 
 const TABS = [
   { id: 'new', label: 'New Purchase (F4)' },
@@ -38,6 +40,9 @@ function createEmptyLine(variants) {
 }
 
 function PurchasesContent({ activeFirm }) {
+  const { language } = useLanguage();
+  const s = REMAINING_STRINGS[language].purchases;
+  const tr = (value, replacements) => remainingText(s, value, replacements);
   const [searchParams] = useSearchParams();
   const [activeTab, setActiveTab] = useState(searchParams.get('tab') || 'new');
   const [feedback, setFeedback] = useState({ type: '', text: '' });
@@ -145,7 +150,7 @@ function PurchasesContent({ activeFirm }) {
         }));
       }
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to load purchase data');
+      notify('error', err.response?.data?.error || tr("Failed to load purchase data"));
     }
   }
 
@@ -235,9 +240,9 @@ function PurchasesContent({ activeFirm }) {
         supplier_id: data.supplier.id,
         credit_days: data.supplier.credit_days || 45,
       }));
-      notify('success', `Supplier "${data.supplier.name}" added.`);
+      notify('success', tr('Supplier "{{name}}" added.', { name: data.supplier.name }));
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to add supplier');
+      notify('error', err.response?.data?.error || tr("Failed to add supplier"));
     }
   }
 
@@ -253,7 +258,10 @@ function PurchasesContent({ activeFirm }) {
       });
       notify(
         'success',
-        `Purchase ${data.purchase.internal_pur_no} saved with ${data.cycle_units.length} cycle unit(s).`
+        tr('Purchase {{number}} saved with {{count}} cycle unit(s).', {
+          number: data.purchase.internal_pur_no,
+          count: data.cycle_units.length,
+        })
       );
       setHeader((prev) => ({
         ...prev,
@@ -267,7 +275,7 @@ function PurchasesContent({ activeFirm }) {
       await loadAll();
       setActiveTab('register');
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to save purchase');
+      notify('error', err.response?.data?.error || tr("Failed to save purchase"));
     } finally {
       setSaving(false);
     }
@@ -278,7 +286,7 @@ function PurchasesContent({ activeFirm }) {
       const { data } = await apiClient.get(`/purchases/${id}`);
       setDetailData(data);
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to load purchase details');
+      notify('error', err.response?.data?.error || tr("Failed to load purchase details"));
     }
   }
 
@@ -286,9 +294,9 @@ function PurchasesContent({ activeFirm }) {
     try {
       await apiClient.patch(`/purchases/transport/${id}/pod`, {});
       await loadAll();
-      notify('success', 'POD marked as RECEIVED.');
+      notify('success', tr("POD marked as RECEIVED."));
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to update POD');
+      notify('error', err.response?.data?.error || tr("Failed to update POD"));
     }
   }
 
@@ -296,11 +304,14 @@ function PurchasesContent({ activeFirm }) {
     e.preventDefault();
     try {
       const { data } = await apiClient.post('/purchases/returns', returnForm);
-      notify('success', `Purchase Return ${data.purchase_return.return_no} created.`);
+      notify(
+        'success',
+        tr('Purchase Return {{number}} created.', { number: data.purchase_return.return_no })
+      );
       setReturnForm({ cycle_unit_id: '', reason: '', return_amount: '', credit_note_no: '' });
       await loadAll();
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to create purchase return');
+      notify('error', err.response?.data?.error || tr("Failed to create purchase return"));
     }
   }
 
@@ -315,9 +326,9 @@ function PurchasesContent({ activeFirm }) {
   return (
     <div className="space-y-6">
       <div>
-        <h2 className="text-2xl font-bold text-slate-900">Purchase Management</h2>
+        <h2 className="text-2xl font-bold text-slate-900">{language === 'mr' ? 'खरेदी व्यवस्थापन' : 'Purchase Management'}</h2>
         <p className="text-sm text-slate-500">
-          Multi-variant tax invoices, frame &amp; E-Cycle serial intake, short-received tracking, GCN/POD &amp; returns.
+          {language === 'mr' ? 'बहु-व्हेरियंट कर पावत्या, फ्रेम व ई-सायकल सिरीअल नोंद, कमी माल ट्रॅकिंग, GCN/POD आणि परतावा.' : 'Multi-variant tax invoices, frame & E-Cycle serial intake, short-received tracking, GCN/POD & returns.'}
         </p>
       </div>
 
@@ -351,7 +362,7 @@ function PurchasesContent({ activeFirm }) {
                 : 'border-transparent text-slate-500 hover:text-slate-800'
             }`}
           >
-            {tab.label}
+            {tab.id === 'new' ? s.newPurchase : tab.id === 'register' ? s.register : tab.id === 'short' ? s.short : tab.id === 'transport' ? s.transport : s.returns}
           </button>
         ))}
       </div>
@@ -362,20 +373,18 @@ function PurchasesContent({ activeFirm }) {
           {/* Header Card */}
           <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-bold text-slate-900">Supplier &amp; Tax Invoice Details</h3>
+              <h3 className="text-sm font-bold text-slate-900">{tr("Supplier & Tax Invoice Details")}</h3>
               <button
                 type="button"
                 onClick={() => setSupModalOpen(true)}
                 className="inline-flex items-center gap-1 rounded-lg border border-[#0F3D91] px-2.5 py-1 text-xs font-semibold text-[#0F3D91] hover:bg-blue-50 cursor-pointer"
               >
-                <Plus className="w-3.5 h-3.5" />
-                Add Supplier
-              </button>
+                <Plus className="w-3.5 h-3.5" />{tr("Add Supplier")}</button>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Supplier *</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Supplier *")}</label>
                 <select
                   required
                   value={header.supplier_id}
@@ -389,7 +398,7 @@ function PurchasesContent({ activeFirm }) {
                   }}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
                 >
-                  <option value="">Select Supplier</option>
+                  <option value="">{tr("Select Supplier")}</option>
                   {meta.suppliers.map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.name} {s.branch_name ? `(${s.branch_name})` : ''} — {s.state}
@@ -398,18 +407,18 @@ function PurchasesContent({ activeFirm }) {
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Supplier Invoice No *</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Supplier Invoice No *")}</label>
                 <input
                   type="text"
                   required
                   value={header.invoice_number}
                   onChange={(e) => setHeader({ ...header, invoice_number: e.target.value })}
-                  placeholder="e.g. INV-2026-881"
+                  placeholder={tr("e.g. INV-2026-881")}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Invoice Date</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Invoice Date")}</label>
                 <input
                   type="date"
                   value={header.invoice_date}
@@ -418,7 +427,7 @@ function PurchasesContent({ activeFirm }) {
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Credit Days</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Credit Days")}</label>
                 <input
                   type="number"
                   value={header.credit_days}
@@ -430,27 +439,27 @@ function PurchasesContent({ activeFirm }) {
 
             <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Shipped To Address</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Shipped To Address")}</label>
                 <input
                   type="text"
                   value={header.shipped_to_address}
                   onChange={(e) => setHeader({ ...header, shipped_to_address: e.target.value })}
-                  placeholder="Warehouse / Showroom address"
+                  placeholder={tr("Warehouse / Showroom address")}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">E-Invoice IRN</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">{tr("E-Invoice IRN")}</label>
                 <input
                   type="text"
                   value={header.irn}
                   onChange={(e) => setHeader({ ...header, irn: e.target.value })}
-                  placeholder="Optional IRN hash"
+                  placeholder={tr("Optional IRN hash")}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Ack No.</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Ack No.")}</label>
                 <input
                   type="text"
                   value={header.ack_no}
@@ -459,7 +468,7 @@ function PurchasesContent({ activeFirm }) {
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">E-Way Bill No.</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">{tr("E-Way Bill No.")}</label>
                 <input
                   type="text"
                   value={header.eway_bill_no}
@@ -473,17 +482,13 @@ function PurchasesContent({ activeFirm }) {
           {/* Line Items & Frame Numbers */}
           <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-900">
-                Cycle Line Items &amp; Frame / E-Cycle Serials (Unit: PCS)
-              </h3>
+              <h3 className="text-sm font-bold text-slate-900">{tr("Cycle Line Items & Frame / E-Cycle Serials (Unit: PCS)")}</h3>
               <button
                 type="button"
                 onClick={() => setLines([...lines, createEmptyLine(meta.variants)])}
                 className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-200 cursor-pointer"
               >
-                <Plus className="w-3.5 h-3.5" />
-                Add Cycle Variant
-              </button>
+                <Plus className="w-3.5 h-3.5" />{tr("Add Cycle Variant")}</button>
             </div>
 
             {lines.map((line, lIdx) => {
@@ -496,7 +501,7 @@ function PurchasesContent({ activeFirm }) {
                 <div key={lIdx} className="rounded-xl border border-slate-200 p-4 space-y-3 bg-slate-50/40">
                   <div className="grid grid-cols-1 md:grid-cols-7 gap-2.5 items-end">
                     <div className="md:col-span-2">
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Variant *</label>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Variant *")}</label>
                       <select
                         required
                         value={line.variant_id}
@@ -511,7 +516,7 @@ function PurchasesContent({ activeFirm }) {
                       </select>
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Invoiced Qty</label>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Invoiced Qty")}</label>
                       <input
                         type="number"
                         min={1}
@@ -521,7 +526,7 @@ function PurchasesContent({ activeFirm }) {
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Received Qty</label>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Received Qty")}</label>
                       <input
                         type="number"
                         min={0}
@@ -532,7 +537,7 @@ function PurchasesContent({ activeFirm }) {
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Rate (₹)</label>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Rate (₹)")}</label>
                       <input
                         type="number"
                         value={line.unit_price}
@@ -541,7 +546,7 @@ function PurchasesContent({ activeFirm }) {
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Disc % / GST %</label>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Disc % / GST %")}</label>
                       <div className="flex gap-1">
                         <input
                           type="number"
@@ -559,8 +564,7 @@ function PurchasesContent({ activeFirm }) {
                     </div>
                     <div className="flex items-center justify-between gap-2">
                       {shortQty > 0 && (
-                        <span className="rounded-full bg-red-100 px-2 py-1 text-[11px] font-bold text-red-700">
-                          Short: {shortQty}
+                        <span className="rounded-full bg-red-100 px-2 py-1 text-[11px] font-bold text-red-700">{tr("Short:")}{shortQty}
                         </span>
                       )}
                       {lines.length > 1 && (
@@ -578,7 +582,7 @@ function PurchasesContent({ activeFirm }) {
                   {/* Landing Cost Add-ons */}
                   <div className="grid grid-cols-3 gap-2.5 pt-1">
                     <div>
-                      <label className="block text-[11px] text-slate-500 mb-0.5">Transport / Unit (₹)</label>
+                      <label className="block text-[11px] text-slate-500 mb-0.5">{tr("Transport / Unit (₹)")}</label>
                       <input
                         type="number"
                         value={line.transport_cost_per_unit}
@@ -587,7 +591,7 @@ function PurchasesContent({ activeFirm }) {
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] text-slate-500 mb-0.5">Fitting / Unit (₹)</label>
+                      <label className="block text-[11px] text-slate-500 mb-0.5">{tr("Fitting / Unit (₹)")}</label>
                       <input
                         type="number"
                         value={line.fitting_cost_per_unit}
@@ -596,7 +600,7 @@ function PurchasesContent({ activeFirm }) {
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] text-slate-500 mb-0.5">Lock/Bell / Unit (₹)</label>
+                      <label className="block text-[11px] text-slate-500 mb-0.5">{tr("Lock/Bell / Unit (₹)")}</label>
                       <input
                         type="number"
                         value={line.accessories_cost_per_unit}
@@ -609,12 +613,10 @@ function PurchasesContent({ activeFirm }) {
                   {/* Received Units Frame & E-Cycle Serials */}
                   {line.units.length > 0 && (
                     <div className="space-y-2 pt-2 border-t border-slate-200">
-                      <p className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
-                        Received Unit Serials ({line.units.length} PCS)
+                      <p className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">{tr("Received Unit Serials (")}{line.units.length} PCS)
                         {variant?.is_electric && (
                           <span className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-2 py-0.5 text-[10px] text-amber-800">
-                            <Zap className="w-3 h-3" /> E-Cycle Serials Required
-                          </span>
+                            <Zap className="w-3 h-3" />{tr("E-Cycle Serials Required")}</span>
                         )}
                       </p>
                       {line.units.map((u, uIdx) => (
@@ -626,7 +628,7 @@ function PurchasesContent({ activeFirm }) {
                             onChange={(e) =>
                               updateUnitField(lIdx, uIdx, 'frame_number', e.target.value.toUpperCase())
                             }
-                            placeholder={`Frame No #${uIdx + 1} *`}
+                            placeholder={tr('Frame No #{{number}} *', { number: uIdx + 1 })}
                             className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white uppercase font-mono"
                           />
                           {variant?.is_electric && (
@@ -635,21 +637,21 @@ function PurchasesContent({ activeFirm }) {
                                 type="text"
                                 value={u.battery_no}
                                 onChange={(e) => updateUnitField(lIdx, uIdx, 'battery_no', e.target.value)}
-                                placeholder="Battery No"
+                                placeholder={tr("Battery No")}
                                 className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
                               />
                               <input
                                 type="text"
                                 value={u.charger_no}
                                 onChange={(e) => updateUnitField(lIdx, uIdx, 'charger_no', e.target.value)}
-                                placeholder="Charger No"
+                                placeholder={tr("Charger No")}
                                 className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
                               />
                               <input
                                 type="text"
                                 value={u.motor_no}
                                 onChange={(e) => updateUnitField(lIdx, uIdx, 'motor_no', e.target.value)}
-                                placeholder="Motor No"
+                                placeholder={tr("Motor No")}
                                 className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
                               />
                             </>
@@ -667,21 +669,21 @@ function PurchasesContent({ activeFirm }) {
           <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
             <div className="flex items-center gap-2">
               <Truck className="w-4 h-4 text-[#0F3D91]" />
-              <h3 className="text-sm font-bold text-slate-900">Transport &amp; GCN / LR Details</h3>
+              <h3 className="text-sm font-bold text-slate-900">{tr("Transport & GCN / LR Details")}</h3>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
               <input
                 type="text"
                 value={transport.transporter_name}
                 onChange={(e) => setTransport({ ...transport, transporter_name: e.target.value })}
-                placeholder="Transporter Name (e.g. VRL Logistics)"
+                placeholder={tr("Transporter Name (e.g. VRL Logistics)")}
                 className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
               />
               <input
                 type="text"
                 value={transport.gr_rr_gcn_no}
                 onChange={(e) => setTransport({ ...transport, gr_rr_gcn_no: e.target.value })}
-                placeholder="GR / RR / GCN No"
+                placeholder={tr("GR / RR / GCN No")}
                 className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
               />
               <input
@@ -694,63 +696,63 @@ function PurchasesContent({ activeFirm }) {
                 type="text"
                 value={transport.booking_id}
                 onChange={(e) => setTransport({ ...transport, booking_id: e.target.value })}
-                placeholder="Booking / Order ID"
+                placeholder={tr("Booking / Order ID")}
                 className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
               />
               <input
                 type="text"
                 value={transport.origin_city}
                 onChange={(e) => setTransport({ ...transport, origin_city: e.target.value })}
-                placeholder="Origin City"
+                placeholder={tr("Origin City")}
                 className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
               />
               <input
                 type="text"
                 value={transport.destination_city}
                 onChange={(e) => setTransport({ ...transport, destination_city: e.target.value })}
-                placeholder="Destination City"
+                placeholder={tr("Destination City")}
                 className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
               />
               <input
                 type="text"
                 value={transport.pvt_marka}
                 onChange={(e) => setTransport({ ...transport, pvt_marka: e.target.value })}
-                placeholder="Pvt Marka"
+                placeholder={tr("Pvt Marka")}
                 className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
               />
               <input
                 type="number"
                 value={transport.nag_packages}
                 onChange={(e) => setTransport({ ...transport, nag_packages: e.target.value })}
-                placeholder="NAG Packages"
+                placeholder={tr("NAG Packages")}
                 className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
               />
               <input
                 type="number"
                 value={transport.charged_weight}
                 onChange={(e) => setTransport({ ...transport, charged_weight: e.target.value })}
-                placeholder="Charged Weight (kg)"
+                placeholder={tr("Charged Weight (kg)")}
                 className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
               />
               <input
                 type="text"
                 value={transport.dimensions_lbh}
                 onChange={(e) => setTransport({ ...transport, dimensions_lbh: e.target.value })}
-                placeholder="Dimensions (L x B x H)"
+                placeholder={tr("Dimensions (L x B x H)")}
                 className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
               />
               <input
                 type="text"
                 value={transport.transit_risk}
                 onChange={(e) => setTransport({ ...transport, transit_risk: e.target.value })}
-                placeholder="Transit Risk"
+                placeholder={tr("Transit Risk")}
                 className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
               />
               <input
                 type="number"
                 value={transport.freight_amount}
                 onChange={(e) => setTransport({ ...transport, freight_amount: Number(e.target.value) })}
-                placeholder="Freight Amount (₹)"
+                placeholder={tr("Freight Amount (₹)")}
                 className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
               />
             </div>
@@ -759,20 +761,17 @@ function PurchasesContent({ activeFirm }) {
           {/* Totals & Submit */}
           <div className="bg-white rounded-xl border border-slate-200 p-5 flex flex-wrap items-center justify-between gap-4">
             <div className="text-xs text-slate-600 space-y-1">
-              <p>
-                Tax Mode: <strong>{isIntraState ? 'Intra-State (CGST + SGST)' : 'Inter-State (IGST)'}</strong>
+              <p>{tr("Tax Mode:")}<strong>{isIntraState ? tr("Intra-State (CGST + SGST)") : tr("Inter-State (IGST)")}</strong>
               </p>
-              <p>
-                Subtotal: ₹{subtotal.toFixed(2)} &bull; GST: ₹{gstTotal.toFixed(2)} &bull; Freight: ₹
+              <p>{tr("Subtotal: ₹")}{subtotal.toFixed(2)} &bull; GST: ₹{gstTotal.toFixed(2)} &bull; Freight: ₹
                 {freightTotal.toFixed(2)}
               </p>
-              <p className="text-base font-bold text-[#0F3D91]">
-                Grand Total: ₹{grandTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+              <p className="text-base font-bold text-[#0F3D91]">{tr("Grand Total: ₹")}{grandTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
               </p>
             </div>
             <div className="flex items-center gap-3">
               <div>
-                <label className="block text-[11px] text-slate-500 mb-0.5">Paid Now (₹)</label>
+                <label className="block text-[11px] text-slate-500 mb-0.5">{tr("Paid Now (₹)")}</label>
                 <input
                   type="number"
                   value={header.paid_amount}
@@ -785,7 +784,7 @@ function PurchasesContent({ activeFirm }) {
                 disabled={saving}
                 className="rounded-lg bg-[#0F3D91] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#0c3176] disabled:opacity-60 cursor-pointer"
               >
-                {saving ? 'Saving Purchase...' : 'Save Purchase Invoice'}
+                {saving ? tr("Saving Purchase...") : tr("Save Purchase Invoice")}
               </button>
             </div>
           </div>
@@ -799,18 +798,18 @@ function PurchasesContent({ activeFirm }) {
             type="text"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Search by PUR No, Supplier Invoice No, or Supplier Name..."
+            placeholder={tr("Search by PUR No, Supplier Invoice No, or Supplier Name...")}
             className="w-full max-w-md rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm"
           />
           <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
             <table className="w-full text-sm text-left">
               <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
                 <tr>
-                  <th className="px-4 py-3">PUR No &amp; Invoice</th>
-                  <th className="px-4 py-3">Supplier</th>
-                  <th className="px-4 py-3">Qty (Inv / Rec / Short)</th>
-                  <th className="px-4 py-3">Total &amp; Status</th>
-                  <th className="px-4 py-3 text-right">View</th>
+                  <th className="px-4 py-3">{tr("PUR No & Invoice")}</th>
+                  <th className="px-4 py-3">{tr("Supplier")}</th>
+                  <th className="px-4 py-3">{tr("Qty (Inv / Rec / Short)")}</th>
+                  <th className="px-4 py-3">{tr("Total & Status")}</th>
+                  <th className="px-4 py-3 text-right">{tr("View")}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -818,16 +817,14 @@ function PurchasesContent({ activeFirm }) {
                   <tr key={p.id}>
                     <td className="px-4 py-3">
                       <p className="font-bold text-[#0F3D91]">{p.internal_pur_no}</p>
-                      <p className="text-xs text-slate-500">
-                        Inv: {p.invoice_number} &bull; {p.invoice_date?.slice(0, 10)}
+                      <p className="text-xs text-slate-500">{tr("Inv:")}{p.invoice_number} &bull; {p.invoice_date?.slice(0, 10)}
                       </p>
                     </td>
                     <td className="px-4 py-3 text-xs text-slate-700">{p.supplier_name}</td>
                     <td className="px-4 py-3 text-xs">
                       {p.total_invoiced} / {p.total_received}{' '}
                       {p.total_short > 0 && (
-                        <span className="ml-1 rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-bold text-red-700">
-                          Short {p.total_short}
+                        <span className="ml-1 rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-bold text-red-700">{tr("Short")}{p.total_short}
                         </span>
                       )}
                     </td>
@@ -853,9 +850,7 @@ function PurchasesContent({ activeFirm }) {
                         onClick={() => openPurchaseDetail(p.id)}
                         className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
                       >
-                        <Eye className="w-3.5 h-3.5" />
-                        Details
-                      </button>
+                        <Eye className="w-3.5 h-3.5" />{tr("Details")}</button>
                     </td>
                   </tr>
                 ))}
@@ -871,19 +866,17 @@ function PurchasesContent({ activeFirm }) {
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
               <tr>
-                <th className="px-4 py-3">Purchase &amp; Supplier</th>
-                <th className="px-4 py-3">Cycle Variant</th>
-                <th className="px-4 py-3">Invoiced</th>
-                <th className="px-4 py-3">Received</th>
-                <th className="px-4 py-3">Short Qty</th>
+                <th className="px-4 py-3">{tr("Purchase & Supplier")}</th>
+                <th className="px-4 py-3">{tr("Cycle Variant")}</th>
+                <th className="px-4 py-3">{tr("Invoiced")}</th>
+                <th className="px-4 py-3">{tr("Received")}</th>
+                <th className="px-4 py-3">{tr("Short Qty")}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {shortItems.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-4 py-6 text-center text-xs text-slate-500">
-                    No short-received items found.
-                  </td>
+                  <td colSpan={5} className="px-4 py-6 text-center text-xs text-slate-500">{tr("No short-received items found.")}</td>
                 </tr>
               ) : (
                 shortItems.map((item) => (
@@ -912,11 +905,11 @@ function PurchasesContent({ activeFirm }) {
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
               <tr>
-                <th className="px-4 py-3">Transporter &amp; GCN</th>
-                <th className="px-4 py-3">Marka / NAG / Weight</th>
-                <th className="px-4 py-3">Transit Risk</th>
-                <th className="px-4 py-3">POD Status</th>
-                <th className="px-4 py-3 text-right">Action</th>
+                <th className="px-4 py-3">{tr("Transporter & GCN")}</th>
+                <th className="px-4 py-3">{tr("Marka / NAG / Weight")}</th>
+                <th className="px-4 py-3">{tr("Transit Risk")}</th>
+                <th className="px-4 py-3">{tr("POD Status")}</th>
+                <th className="px-4 py-3 text-right">{tr("Action")}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -924,12 +917,11 @@ function PurchasesContent({ activeFirm }) {
                 <tr key={td.id}>
                   <td className="px-4 py-3">
                     <p className="font-semibold text-slate-900">{td.transporter_name}</p>
-                    <p className="text-xs text-slate-500">
-                      GCN: {td.gr_rr_gcn_no} &bull; {td.internal_pur_no}
+                    <p className="text-xs text-slate-500">{tr("GCN:")}{td.gr_rr_gcn_no} &bull; {td.internal_pur_no}
                     </p>
                   </td>
                   <td className="px-4 py-3 text-xs text-slate-700">
-                    {td.pvt_marka || '—'} / {td.nag_packages || 0} NAG / {td.charged_weight || 0} kg
+                    {td.pvt_marka || '—'} / {td.nag_packages || 0}{' '}{tr("NAG /")}{' '}{td.charged_weight || 0} kg
                   </td>
                   <td className="px-4 py-3 text-xs text-slate-600">{td.transit_risk || '—'}</td>
                   <td className="px-4 py-3">
@@ -949,9 +941,7 @@ function PurchasesContent({ activeFirm }) {
                         type="button"
                         onClick={() => handleMarkPod(td.id)}
                         className="rounded-lg bg-[#0F3D91] px-3 py-1 text-xs font-semibold text-white cursor-pointer"
-                      >
-                        Mark POD Received
-                      </button>
+                      >{tr("Mark POD Received")}</button>
                     )}
                   </td>
                 </tr>
@@ -968,11 +958,9 @@ function PurchasesContent({ activeFirm }) {
             onSubmit={handleCreateReturn}
             className="bg-white rounded-xl border border-slate-200 p-5 space-y-3.5"
           >
-            <h3 className="text-sm font-bold text-slate-900">Create Purchase Return</h3>
+            <h3 className="text-sm font-bold text-slate-900">{tr("Create Purchase Return")}</h3>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Available Cycle Unit (Frame No) *
-              </label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Available Cycle Unit (Frame No) *")}</label>
               <select
                 required
                 value={returnForm.cycle_unit_id}
@@ -986,16 +974,16 @@ function PurchasesContent({ activeFirm }) {
                 }}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
               >
-                <option value="">Select Frame Number</option>
+                <option value="">{tr("Select Frame Number")}</option>
                 {meta.available_units.map((u) => (
                   <option key={u.id} value={u.id}>
-                    {u.frame_number} — {u.model_name} ({u.supplier_name || 'Direct'})
+                    {u.frame_number} — {u.model_name} ({u.supplier_name || tr("Direct")})
                   </option>
                 ))}
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Return Amount (₹)</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Return Amount (₹)")}</label>
               <input
                 type="number"
                 required
@@ -1005,42 +993,40 @@ function PurchasesContent({ activeFirm }) {
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Credit Note No.</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Credit Note No.")}</label>
               <input
                 type="text"
                 value={returnForm.credit_note_no}
                 onChange={(e) => setReturnForm({ ...returnForm, credit_note_no: e.target.value })}
-                placeholder="Optional CN number"
+                placeholder={tr("Optional CN number")}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Reason *</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Reason *")}</label>
               <textarea
                 rows={2}
                 required
                 value={returnForm.reason}
                 onChange={(e) => setReturnForm({ ...returnForm, reason: e.target.value })}
-                placeholder="Damaged frame in transit / wrong variant"
+                placeholder={tr("Damaged frame in transit / wrong variant")}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
             <button
               type="submit"
               className="w-full rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white cursor-pointer"
-            >
-              Submit Return &amp; Credit Note
-            </button>
+            >{tr("Submit Return & Credit Note")}</button>
           </form>
 
           <div className="lg:col-span-2 bg-white rounded-xl border border-slate-200 overflow-x-auto">
             <table className="w-full text-sm text-left">
               <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
                 <tr>
-                  <th className="px-4 py-3">Return No</th>
-                  <th className="px-4 py-3">Frame &amp; Model</th>
-                  <th className="px-4 py-3">Supplier</th>
-                  <th className="px-4 py-3">Amount</th>
+                  <th className="px-4 py-3">{tr("Return No")}</th>
+                  <th className="px-4 py-3">{tr("Frame & Model")}</th>
+                  <th className="px-4 py-3">{tr("Supplier")}</th>
+                  <th className="px-4 py-3">{tr("Amount")}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -1069,13 +1055,13 @@ function PurchasesContent({ activeFirm }) {
             onSubmit={handleCreateSupplier}
             className="bg-white rounded-xl max-w-md w-full p-6 space-y-3.5 shadow-xl"
           >
-            <h3 className="text-lg font-bold text-slate-900">Add Supplier</h3>
+            <h3 className="text-lg font-bold text-slate-900">{tr("Add Supplier")}</h3>
             <input
               type="text"
               required
               value={supForm.name}
               onChange={(e) => setSupForm({ ...supForm, name: e.target.value })}
-              placeholder="Supplier / Distributor Name *"
+              placeholder={tr("Supplier / Distributor Name *")}
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
             />
             <div className="grid grid-cols-2 gap-3">
@@ -1083,14 +1069,14 @@ function PurchasesContent({ activeFirm }) {
                 type="text"
                 value={supForm.branch_name}
                 onChange={(e) => setSupForm({ ...supForm, branch_name: e.target.value })}
-                placeholder="Branch (e.g. Pune Depot)"
+                placeholder={tr("Branch (e.g. Pune Depot)")}
                 className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
               <input
                 type="text"
                 value={supForm.state}
                 onChange={(e) => setSupForm({ ...supForm, state: e.target.value })}
-                placeholder="State (e.g. Maharashtra)"
+                placeholder={tr("State (e.g. Maharashtra)")}
                 className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
@@ -1099,14 +1085,14 @@ function PurchasesContent({ activeFirm }) {
                 type="text"
                 value={supForm.gstin}
                 onChange={(e) => setSupForm({ ...supForm, gstin: e.target.value.toUpperCase() })}
-                placeholder="GSTIN"
+                placeholder={tr("GSTIN")}
                 className="rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase"
               />
               <input
                 type="text"
                 value={supForm.phone}
                 onChange={(e) => setSupForm({ ...supForm, phone: e.target.value })}
-                placeholder="Phone"
+                placeholder={tr("Phone")}
                 className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
@@ -1115,15 +1101,11 @@ function PurchasesContent({ activeFirm }) {
                 type="button"
                 onClick={() => setSupModalOpen(false)}
                 className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 cursor-pointer"
-              >
-                Cancel
-              </button>
+              >{tr("Cancel")}</button>
               <button
                 type="submit"
                 className="rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white cursor-pointer"
-              >
-                Save Supplier
-              </button>
+              >{tr("Save Supplier")}</button>
             </div>
           </form>
         </div>
@@ -1150,14 +1132,13 @@ function PurchasesContent({ activeFirm }) {
             </div>
 
             <div className="text-xs space-y-1 bg-slate-50 p-3 rounded-lg">
-              <p><strong>Due Date:</strong> {detailData.purchase.due_date?.slice(0, 10)}</p>
-              <p><strong>CGST / SGST / IGST:</strong> ₹{detailData.purchase.cgst_total} / ₹{detailData.purchase.sgst_total} / ₹{detailData.purchase.igst_total}</p>
-              <p><strong>Grand Total:</strong> ₹{Number(detailData.purchase.total_amount).toLocaleString('en-IN')}</p>
+              <p><strong>{tr("Due Date:")}</strong> {detailData.purchase.due_date?.slice(0, 10)}</p>
+              <p><strong>{tr("CGST / SGST / IGST:")}</strong> ₹{detailData.purchase.cgst_total} / ₹{detailData.purchase.sgst_total} / ₹{detailData.purchase.igst_total}</p>
+              <p><strong>{tr("Grand Total:")}</strong> ₹{Number(detailData.purchase.total_amount).toLocaleString('en-IN')}</p>
             </div>
 
             <div>
-              <h4 className="text-xs font-bold uppercase text-slate-500 mb-2">
-                Received Cycle Units ({detailData.cycle_units.length} PCS)
+              <h4 className="text-xs font-bold uppercase text-slate-500 mb-2">{tr("Received Cycle Units (")}{detailData.cycle_units.length} PCS)
               </h4>
               <div className="space-y-2">
                 {detailData.cycle_units.map((u) => (
@@ -1165,12 +1146,10 @@ function PurchasesContent({ activeFirm }) {
                     <p className="font-mono font-bold text-slate-900">{u.frame_number}</p>
                     <p className="text-slate-600">{u.model_name} ({u.size} / {u.color})</p>
                     {u.battery_no && (
-                      <p className="text-amber-800">
-                        Battery: {u.battery_no} &bull; Charger: {u.charger_no} &bull; Motor: {u.motor_no}
+                      <p className="text-amber-800">{tr("Battery:")}{u.battery_no} &bull; Charger: {u.charger_no} &bull; Motor: {u.motor_no}
                       </p>
                     )}
-                    <p className="text-slate-700 font-semibold mt-1">
-                      Landing Cost: ₹{Number(u.landing_cost).toLocaleString('en-IN')} ({u.status})
+                    <p className="text-slate-700 font-semibold mt-1">{tr("Landing Cost: ₹")}{Number(u.landing_cost).toLocaleString('en-IN')} ({u.status})
                     </p>
                   </div>
                 ))}

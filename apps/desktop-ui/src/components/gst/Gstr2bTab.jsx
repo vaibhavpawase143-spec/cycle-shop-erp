@@ -74,7 +74,7 @@ export default function Gstr2bTab({
       setShowImportModal(false);
       setJsonText('');
     } catch (err) {
-      alert(err?.response?.data?.message || err.message || 'Invalid JSON payload');
+      alert(err?.response?.data?.message || err.message || strings.invalidJson);
     } finally {
       setImporting(false);
     }
@@ -142,13 +142,13 @@ export default function Gstr2bTab({
           <table className="w-full text-sm">
             <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600 uppercase">
               <tr>
-                <th className="px-4 py-3 text-left">Supplier / GSTIN</th>
+                <th className="px-4 py-3 text-left">{strings.supplierGstin}</th>
                 <th className="px-4 py-3 text-left">Invoice</th>
                 <th className="px-4 py-3 text-right">Portal 2B (Taxable / GST)</th>
                 <th className="px-4 py-3 text-right">Books (Taxable / GST)</th>
-                <th className="px-4 py-3 text-center">Match Status</th>
-                <th className="px-4 py-3 text-center">ITC Eligibility</th>
-                <th className="px-4 py-3 text-right">Action</th>
+                <th className="px-4 py-3 text-center">{strings.matchStatus}</th>
+                <th className="px-4 py-3 text-center">{strings.itcEligibility}</th>
+                <th className="px-4 py-3 text-right">{strings.action}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">

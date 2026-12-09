@@ -11,6 +11,8 @@ import {
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
+import { useLanguage } from '../i18n/LanguageContext';
+import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
 
 const TABS = [
   { id: 'queue', label: 'Sync Overview & Queue' },
@@ -19,6 +21,9 @@ const TABS = [
 ];
 
 function SyncCenterContent({ refreshSyncStatus }) {
+  const { language } = useLanguage();
+  const s = REMAINING_STRINGS[language].sync;
+  const tr = (value, replacements) => remainingText(s, value, replacements);
   const [activeTab, setActiveTab] = useState('queue');
   const [statusData, setStatusData] = useState({
     pending_count: 0,
@@ -47,7 +52,7 @@ function SyncCenterContent({ refreshSyncStatus }) {
       setQueueItems(qRes.data.items || []);
       if (refreshSyncStatus) await refreshSyncStatus();
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to load sync data');
+      notify('error', err.response?.data?.error || tr("Failed to load sync data"));
     }
   }
 
@@ -66,10 +71,14 @@ function SyncCenterContent({ refreshSyncStatus }) {
       await loadAll();
       notify(
         'success',
-        `Sync completed (${data.run.status}): ${data.run.records_synced} synced, ${data.run.records_failed} failed.`
+        tr('Sync completed ({{status}}): {{synced}} synced, {{failed}} failed.', {
+          status: data.run.status,
+          synced: data.run.records_synced,
+          failed: data.run.records_failed,
+        })
       );
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Sync run failed');
+      notify('error', err.response?.data?.error || tr("Sync run failed"));
     } finally {
       setRunning(false);
     }
@@ -80,9 +89,12 @@ function SyncCenterContent({ refreshSyncStatus }) {
     try {
       const { data } = await apiClient.post('/sync/retry-failed');
       await loadAll();
-      notify('success', `Retried failed items: ${data.run.records_synced} synced.`);
+      notify(
+        'success',
+        tr('Retried failed items: {{count}} synced.', { count: data.run.records_synced })
+      );
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Retry failed');
+      notify('error', err.response?.data?.error || tr("Retry failed"));
     } finally {
       setRunning(false);
     }
@@ -95,9 +107,9 @@ function SyncCenterContent({ refreshSyncStatus }) {
         operation: 'UPDATE',
       });
       await loadAll();
-      notify('success', 'Simulated offline PENDING record enqueued.');
+      notify('success', tr("Simulated offline PENDING record enqueued."));
     } catch (err) {
-      notify('error', 'Failed to simulate offline event');
+      notify('error', tr("Failed to simulate offline event"));
     }
   }
 
@@ -105,10 +117,8 @@ function SyncCenterContent({ refreshSyncStatus }) {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-bold text-slate-900">Offline / Online Synchronization Center</h2>
-          <p className="text-sm text-slate-500">
-            Local PostgreSQL sync_queue, UUID idempotency conflict resolution, automatic 60s background sync &amp; retry engine.
-          </p>
+          <h2 className="text-2xl font-bold text-slate-900">{s.title}</h2>
+          <p className="text-sm text-slate-500">{tr("Local PostgreSQL sync_queue, UUID idempotency conflict resolution, automatic 60s background sync & retry engine.")}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -117,18 +127,14 @@ function SyncCenterContent({ refreshSyncStatus }) {
             onClick={handleSimulateOffline}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
           >
-            <PlusCircle className="w-3.5 h-3.5" />
-            Simulate Offline Item
-          </button>
+            <PlusCircle className="w-3.5 h-3.5" />{tr("Simulate Offline Item")}</button>
           <button
             type="button"
             disabled={running}
             onClick={handleRetryFailed}
             className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800 hover:bg-amber-100 cursor-pointer"
           >
-            <RotateCcw className="w-3.5 h-3.5" />
-            Retry Failed
-          </button>
+            <RotateCcw className="w-3.5 h-3.5" />{tr("Retry Failed")}</button>
           <button
             type="button"
             disabled={running}
@@ -136,7 +142,7 @@ function SyncCenterContent({ refreshSyncStatus }) {
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0c3176] disabled:opacity-60 cursor-pointer"
           >
             <Play className="w-3.5 h-3.5" />
-            {running ? 'Syncing...' : 'Sync Now'}
+            {running ? tr("Syncing...") : tr("Sync Now")}
           </button>
         </div>
       </div>
@@ -171,7 +177,7 @@ function SyncCenterContent({ refreshSyncStatus }) {
                 : 'border-transparent text-slate-500 hover:text-slate-800'
             }`}
           >
-            {tab.label}
+            {tr(tab.label)}
           </button>
         ))}
       </div>
@@ -181,23 +187,23 @@ function SyncCenterContent({ refreshSyncStatus }) {
         <div className="space-y-5">
           <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
             <div className="bg-white rounded-xl border border-slate-200 p-4">
-              <p className="text-xs font-medium text-slate-500 uppercase">Pending Records</p>
+              <p className="text-xs font-medium text-slate-500 uppercase">{tr("Pending Records")}</p>
               <p className="text-2xl font-bold text-[#0F3D91] mt-1">{statusData.pending_count}</p>
             </div>
             <div className="bg-white rounded-xl border border-slate-200 p-4">
-              <p className="text-xs font-medium text-slate-500 uppercase">Failed Retries</p>
+              <p className="text-xs font-medium text-slate-500 uppercase">{tr("Failed Retries")}</p>
               <p className="text-2xl font-bold text-red-600 mt-1">{statusData.failed_count}</p>
             </div>
             <div className="bg-white rounded-xl border border-slate-200 p-4">
-              <p className="text-xs font-medium text-slate-500 uppercase">Total Synced</p>
+              <p className="text-xs font-medium text-slate-500 uppercase">{tr("Total Synced")}</p>
               <p className="text-2xl font-bold text-emerald-700 mt-1">{statusData.synced_count}</p>
             </div>
             <div className="bg-white rounded-xl border border-slate-200 p-4">
-              <p className="text-xs font-medium text-slate-500 uppercase">Last Synced Time</p>
+              <p className="text-xs font-medium text-slate-500 uppercase">{tr("Last Synced Time")}</p>
               <p className="text-sm font-bold text-slate-900 mt-1.5">
                 {statusData.last_synced_at
                   ? new Date(statusData.last_synced_at).toLocaleString()
-                  : 'Never'}
+                  : tr("Never")}
               </p>
             </div>
           </div>
@@ -218,7 +224,7 @@ function SyncCenterContent({ refreshSyncStatus }) {
                       : 'bg-white text-slate-600 border-slate-300'
                   }`}
                 >
-                  {st || 'All'}
+                  {tr(st || 'ALL')}
                 </button>
               ))}
             </div>
@@ -228,11 +234,11 @@ function SyncCenterContent({ refreshSyncStatus }) {
             <table className="w-full text-xs text-left">
               <thead className="bg-slate-50 border-b border-slate-200 uppercase text-slate-500">
                 <tr>
-                  <th className="px-4 py-3">Table &amp; Operation</th>
-                  <th className="px-4 py-3">Record UUID</th>
-                  <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3">Retries</th>
-                  <th className="px-4 py-3">Created At</th>
+                  <th className="px-4 py-3">{tr("Table & Operation")}</th>
+                  <th className="px-4 py-3">{tr("Record UUID")}</th>
+                  <th className="px-4 py-3">{tr("Status")}</th>
+                  <th className="px-4 py-3">{tr("Retries")}</th>
+                  <th className="px-4 py-3">{tr("Created At")}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -255,7 +261,7 @@ function SyncCenterContent({ refreshSyncStatus }) {
                             : 'bg-amber-50 text-amber-800'
                         }`}
                       >
-                        {item.status}
+                        {tr(item.status)}
                       </span>
                     </td>
                     <td className="px-4 py-3 text-slate-600">
@@ -278,11 +284,11 @@ function SyncCenterContent({ refreshSyncStatus }) {
           <table className="w-full text-xs text-left">
             <thead className="bg-slate-50 border-b border-slate-200 uppercase text-slate-500">
               <tr>
-                <th className="px-4 py-3">Started At</th>
-                <th className="px-4 py-3">Trigger</th>
-                <th className="px-4 py-3">Attempted / Synced / Failed</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3">Notes</th>
+                <th className="px-4 py-3">{tr("Started At")}</th>
+                <th className="px-4 py-3">{tr("Trigger")}</th>
+                <th className="px-4 py-3">{tr("Attempted / Synced / Failed")}</th>
+                <th className="px-4 py-3">{tr("Status")}</th>
+                <th className="px-4 py-3">{tr("Notes")}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -315,35 +321,22 @@ function SyncCenterContent({ refreshSyncStatus }) {
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-2">
             <div className="flex items-center gap-2 text-[#0F3D91] font-bold text-sm">
-              <Database className="w-4 h-4" />
-              UUID Idempotency Protection
-            </div>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              Every local entity uses a client-generated v4 UUID primary key and an{' '}
-              <code>idempotency_key</code>. Cloud ingestion uses{' '}
-              <code>ON CONFLICT (id) DO UPDATE</code> so retries never duplicate bills or stock.
+              <Database className="w-4 h-4" />{tr("UUID Idempotency Protection")}</div>
+            <p className="text-xs text-slate-600 leading-relaxed">{tr("Every local entity uses a client-generated v4 UUID primary key and an")}{' '}
+              <code>{tr("idempotency_key")}</code>{tr(". Cloud ingestion uses")}{' '}
+              <code>{tr("ON CONFLICT (id) DO UPDATE")}</code>{tr("so retries never duplicate bills or stock.")}</p>
+          </div>
+          <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-2">
+            <div className="flex items-center gap-2 text-[#0F3D91] font-bold text-sm">
+              <RefreshCw className="w-4 h-4" />{tr("Last-Write-Wins (LWW) Deduplication")}</div>
+            <p className="text-xs text-slate-600 leading-relaxed">{tr("Multiple offline edits to the same")}<code>{tr("(table_name, record_id)")}</code>{tr("are deduplicated chronologically before upload, and the cloud receiver enforces")}{' '}
+              <code>{tr("EXCLUDED.updated_at >= target.updated_at")}</code>.
             </p>
           </div>
           <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-2">
             <div className="flex items-center gap-2 text-[#0F3D91] font-bold text-sm">
-              <RefreshCw className="w-4 h-4" />
-              Last-Write-Wins (LWW) Deduplication
-            </div>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              Multiple offline edits to the same <code>(table_name, record_id)</code> are
-              deduplicated chronologically before upload, and the cloud receiver enforces{' '}
-              <code>EXCLUDED.updated_at &gt;= target.updated_at</code>.
-            </p>
-          </div>
-          <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-2">
-            <div className="flex items-center gap-2 text-[#0F3D91] font-bold text-sm">
-              <ShieldCheck className="w-4 h-4" />
-              Offline-First Guarantee
-            </div>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              All POS, Purchase, Stock, and Ledger writes commit to local PostgreSQL first,
-              automatically syncing in the background every 60 seconds when online.
-            </p>
+              <ShieldCheck className="w-4 h-4" />{tr("Offline-First Guarantee")}</div>
+            <p className="text-xs text-slate-600 leading-relaxed">{tr("All POS, Purchase, Stock, and Ledger writes commit to local PostgreSQL first, automatically syncing in the background every 60 seconds when online.")}</p>
           </div>
         </div>
       )}

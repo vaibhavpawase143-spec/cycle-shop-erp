@@ -11,7 +11,6 @@ import {
   EyeOff,
   FileText,
   IndianRupee,
-  Languages,
   LifeBuoy,
   Lock,
   Package,
@@ -26,8 +25,8 @@ import {
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
-import { DASHBOARD_STRINGS } from '../i18n/dashboardStrings';
 import { formatDateTime, formatINR, formatINRCompact, getDatePresetRange } from '../utils/formatters';
+import { useLanguage } from '../i18n/LanguageContext';
 import QuickSearchModal from '../components/dashboard/QuickSearchModal';
 import DashboardCharts from '../components/dashboard/DashboardCharts';
 import MultiShopRankingWidget from '../components/dashboard/MultiShopRankingWidget';
@@ -39,8 +38,8 @@ import SupportUpdatesDrawer from '../components/dashboard/SupportUpdatesDrawer';
 
 function DashboardContent({ profile, activeShop, activeFirm }) {
   const navigate = useNavigate();
-  const [lang, setLang] = useState('en');
-  const t = DASHBOARD_STRINGS[lang];
+  const { locale } = useLanguage();
+  const t = locale.dashboard;
 
   const [preset, setPreset] = useState('month');
   const [dateRange, setDateRange] = useState(() => getDatePresetRange('month'));
@@ -183,17 +182,6 @@ function DashboardContent({ profile, activeShop, activeFirm }) {
                 &bull; {health?.sync?.pending_count || 0} pending
               </span>
             </div>
-
-            {/* Bilingual EN / MR Toggle */}
-            <button
-              type="button"
-              onClick={() => setLang((l) => (l === 'en' ? 'mr' : 'en'))}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-              title="Toggle English / मराठी"
-            >
-              <Languages className="w-3.5 h-3.5 text-[#0F3D91]" />
-              {lang === 'en' ? 'EN / मराठी' : 'मराठी / EN'}
-            </button>
 
             {/* Notification Bell */}
             <div className="relative">

@@ -11,8 +11,11 @@ import {
   Zap,
 } from 'lucide-react';
 import apiClient from '../../api/client';
+import { useLanguage } from '../../i18n/LanguageContext';
 
 export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess }) {
+  const { language } = useLanguage();
+  const mr = language === 'mr';
   const [models, setModels] = useState([]);
   const [firms, setFirms] = useState([]);
   const [loadingMeta, setLoadingMeta] = useState(false);
@@ -65,7 +68,7 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
         }
       })
       .catch(() => {
-        setError('Failed to load cycle models or firms.');
+        setError(mr ? 'सायकल मॉडेल किंवा फर्म लोड करता आले नाहीत.' : 'Failed to load cycle models or firms.');
       })
       .finally(() => setLoadingMeta(false));
   }, [isOpen]);
@@ -194,11 +197,11 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
   async function handleSubmit(printAfterSave) {
     setError('');
     if (!modelId) {
-      setError('Please select a Cycle Model.');
+      setError(mr ? 'सायकल मॉडेल निवडा.' : 'Please select a Cycle Model.');
       return;
     }
     if (rows.length === 0) {
-      setError('Please generate or scan at least 1 cycle frame number.');
+      setError(mr ? 'किमान १ सायकल फ्रेम क्रमांक तयार करा किंवा स्कॅन करा.' : 'Please generate or scan at least 1 cycle frame number.');
       return;
     }
     if (duplicateFrameSet.size > 0) {
@@ -230,7 +233,7 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
       setRows([]);
       onSuccess?.(data, printAfterSave);
     } catch (err) {
-      setError(err.response?.data?.error || 'Failed to save bulk cycle stock.');
+      setError(err.response?.data?.error || (mr ? 'एकत्रित सायकल साठा जतन करता आला नाही.' : 'Failed to save bulk cycle stock.'));
     } finally {
       setSubmitting(false);
     }
@@ -246,10 +249,10 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
           <div>
             <h3 className="text-lg font-bold text-slate-900 flex items-center gap-2">
               <Layers className="w-5 h-5 text-[#0F3D91]" />
-              Bulk Add Cycles (Frame Series &amp; QR Labels)
+              {mr ? 'सायकलची एकत्रित नोंद (फ्रेम मालिका आणि QR लेबल)' : 'Bulk Add Cycles (Frame Series & QR Labels)'}
             </h3>
             <p className="text-xs text-slate-500">
-              {activeShop?.shop_name || 'CyclePro Shop'} &bull; Add up to 200 unique bicycles / E-Cycles in one batch
+              {activeShop?.shop_name || 'CyclePro Shop'} &bull; {mr ? 'एका बॅचमध्ये २०० पर्यंत अनोख्या सायकली / ई-सायकली जोडा' : 'Add up to 200 unique bicycles / E-Cycles in one batch'}
             </p>
           </div>
           <button
@@ -274,7 +277,7 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Cycle Model *
+                {mr ? 'सायकल मॉडेल *' : 'Cycle Model *'}
               </label>
               <select
                 value={modelId}
@@ -282,7 +285,7 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
                 disabled={loadingMeta}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
               >
-                <option value="">Select Cycle Model...</option>
+                <option value="">{mr ? 'सायकल मॉडेल निवडा...' : 'Select Cycle Model...'}</option>
                 {models.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.brand_name} — {m.name}
@@ -295,7 +298,7 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Firm / Billing Entity
+                {mr ? 'फर्म / बिलिंग संस्था' : 'Firm / Billing Entity'}
               </label>
               <select
                 value={firmId}
@@ -303,7 +306,7 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
                 disabled={loadingMeta}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
               >
-                <option value="">Default Active Firm</option>
+                <option value="">{mr ? 'डिफॉल्ट सक्रिय फर्म' : 'Default Active Firm'}</option>
                 {firms.map((f) => (
                   <option key={f.id} value={f.id}>
                     {f.firm_name}
@@ -314,7 +317,7 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                HSN Code
+                {mr ? 'HSN क्रमांक' : 'HSN Code'}
               </label>
               <input
                 type="text"
@@ -326,7 +329,7 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Purchase Price (₹)
+                {mr ? 'खरेदी किंमत (₹)' : 'Purchase Price (₹)'}
               </label>
               <input
                 type="number"
@@ -340,7 +343,7 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Selling Price (₹)
+                {mr ? 'विक्री किंमत (₹)' : 'Selling Price (₹)'}
               </label>
               <input
                 type="number"
@@ -354,7 +357,7 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                MRP (₹)
+                {mr ? 'कमाल विक्री किंमत (₹)' : 'MRP (₹)'}
               </label>
               <input
                 type="number"
@@ -380,7 +383,7 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
                       : 'bg-white text-slate-700 border border-slate-300'
                   }`}
                 >
-                  Auto-Series Generator
+                  {mr ? 'स्वयं-मालिका निर्मिती' : 'Auto-Series Generator'}
                 </button>
                 <button
                   type="button"
@@ -392,7 +395,7 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
                   }`}
                 >
                   <ScanLine className="w-3.5 h-3.5" />
-                  Rapid Scanner / Paste Mode
+                  {mr ? 'जलद स्कॅनर / पेस्ट मोड' : 'Rapid Scanner / Paste Mode'}
                 </button>
               </div>
               {rows.length > 0 && (
@@ -401,7 +404,7 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
                   onClick={() => setRows([])}
                   className="text-xs font-semibold text-red-600 hover:underline cursor-pointer"
                 >
-                  Clear All ({rows.length})
+                  {mr ? 'सर्व साफ करा' : 'Clear All'} ({rows.length})
                 </button>
               )}
             </div>
@@ -410,7 +413,7 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
               <div className="grid grid-cols-2 md:grid-cols-5 gap-3 items-end">
                 <div className="col-span-2 md:col-span-1">
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Frame Prefix
+                    {mr ? 'फ्रेम उपसर्ग' : 'Frame Prefix'}
                   </label>
                   <input
                     type="text"
@@ -422,7 +425,7 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Start Number
+                    {mr ? 'सुरुवात क्रमांक' : 'Start Number'}
                   </label>
                   <input
                     type="number"
@@ -434,7 +437,7 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Digits / Padding
+                    {mr ? 'अंक / पॅडिंग' : 'Digits / Padding'}
                   </label>
                   <input
                     type="number"
@@ -447,7 +450,7 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Quantity (Max 200)
+                    {mr ? 'संख्या (जास्तीत जास्त २००)' : 'Quantity (Max 200)'}
                   </label>
                   <input
                     type="number"
@@ -464,14 +467,14 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
                   className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
-                  Generate Rows
+                  {mr ? 'ओळी तयार करा' : 'Generate Rows'}
                 </button>
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Scan Frame Barcode (Press Enter)
+                    {mr ? 'फ्रेम बारकोड स्कॅन करा (Enter दाबा)' : 'Scan Frame Barcode (Press Enter)'}
                   </label>
                   <input
                     ref={scanInputRef}
@@ -479,13 +482,13 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
                     value={scanInput}
                     onChange={(e) => setScanInput(e.target.value)}
                     onKeyDown={handleScannerKeyDown}
-                    placeholder="Focus here & scan frame barcode..."
+                    placeholder={mr ? 'येथे फोकस करा आणि फ्रेम बारकोड स्कॅन करा...' : 'Focus here & scan frame barcode...'}
                     className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono uppercase"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Or Paste Multiple Frame Numbers (One per line)
+                    {mr ? 'किंवा अनेक फ्रेम क्रमांक पेस्ट करा (प्रति ओळ एक)' : 'Or Paste Multiple Frame Numbers (One per line)'}
                   </label>
                   <div className="flex gap-2">
                     <textarea
@@ -500,7 +503,7 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
                       onClick={handlePasteAppend}
                       className="rounded-lg bg-slate-800 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-900 cursor-pointer self-start"
                     >
-                      Add Lines
+                      {mr ? 'ओळी जोडा' : 'Add Lines'}
                     </button>
                   </div>
                 </div>
@@ -518,10 +521,10 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
           <div>
             <div className="flex items-center justify-between mb-2">
               <h4 className="text-sm font-bold text-slate-800 flex items-center gap-2">
-                Preview Units ({rows.length})
+                {mr ? 'नग पूर्वावलोकन' : 'Preview Units'} ({rows.length})
                 {selectedModel?.is_electric && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700 border border-amber-200">
-                    <Zap className="w-3 h-3" /> E-Cycle Serials Enabled
+                    <Zap className="w-3 h-3" /> {mr ? 'ई-सायकल अनुक्रमांक सक्रिय' : 'E-Cycle Serials Enabled'}
                   </span>
                 )}
               </h4>
@@ -529,7 +532,7 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
 
             {rows.length === 0 ? (
               <div className="rounded-xl border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500">
-                Use <strong>Auto-Series Generator</strong> or <strong>Rapid Scanner</strong> above to populate cycle units.
+                {mr ? <>वरील 'स्वयं-मालिका निर्मिती' किंवा 'जलद स्कॅनर' वापरून सायकल नग भरा.</> : <>Use <strong>Auto-Series Generator</strong> or <strong>Rapid Scanner</strong> above to populate cycle units.</>}
               </div>
             ) : (
               <div className="border border-slate-200 rounded-xl overflow-x-auto max-h-64">
@@ -537,16 +540,16 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
                   <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 sticky top-0">
                     <tr>
                       <th className="px-3 py-2 w-10">#</th>
-                      <th className="px-3 py-2">Frame Number *</th>
-                      <th className="px-3 py-2">Color</th>
+                      <th className="px-3 py-2">{mr ? 'फ्रेम क्रमांक *' : 'Frame Number *'}</th>
+                      <th className="px-3 py-2">{mr ? 'रंग' : 'Color'}</th>
                       {selectedModel?.is_electric && (
                         <>
-                          <th className="px-3 py-2">Battery Serial</th>
-                          <th className="px-3 py-2">Motor Serial</th>
-                          <th className="px-3 py-2">Charger Serial</th>
+                          <th className="px-3 py-2">{mr ? 'बॅटरी अनुक्रमांक' : 'Battery Serial'}</th>
+                          <th className="px-3 py-2">{mr ? 'मोटर अनुक्रमांक' : 'Motor Serial'}</th>
+                          <th className="px-3 py-2">{mr ? 'चार्जर अनुक्रमांक' : 'Charger Serial'}</th>
                         </>
                       )}
-                      <th className="px-3 py-2 text-right w-12">Del</th>
+                      <th className="px-3 py-2 text-right w-12">{mr ? 'हटवा' : 'Del'}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -608,7 +611,7 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
                               type="button"
                               onClick={() => removeRow(idx)}
                               className="text-slate-400 hover:text-red-600 cursor-pointer"
-                              title="Remove row"
+                              title={mr ? 'ओळ हटवा' : 'Remove row'}
                             >
                               <Trash2 className="w-4 h-4" />
                             </button>
@@ -630,7 +633,7 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
             onClick={onClose}
             className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
           >
-            Cancel
+            {mr ? 'रद्द करा' : 'Cancel'}
           </button>
           <button
             type="button"
@@ -639,7 +642,7 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
             className="inline-flex items-center gap-1.5 rounded-lg border border-[#0F3D91] bg-white px-4 py-2 text-sm font-semibold text-[#0F3D91] hover:bg-blue-50 disabled:opacity-50 cursor-pointer"
           >
             <QrCode className="w-4 h-4" />
-            Save Stock ({rows.length})
+            {mr ? 'साठा जतन करा' : 'Save Stock'} ({rows.length})
           </button>
           <button
             type="button"
@@ -648,7 +651,7 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0c3176] disabled:opacity-50 cursor-pointer"
           >
             <Printer className="w-4 h-4" />
-            Save &amp; Print All QR Labels
+            {mr ? 'जतन करा आणि सर्व QR लेबल छापा' : 'Save & Print All QR Labels'}
           </button>
         </div>
       </div>

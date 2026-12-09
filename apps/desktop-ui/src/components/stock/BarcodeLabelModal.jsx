@@ -2,8 +2,11 @@ import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Printer, ShoppingBag, X } from 'lucide-react';
 import { buildCode39Bars } from '../../utils/barcodeAndWhatsapp';
+import { useLanguage } from '../../i18n/LanguageContext';
 
 export default function BarcodeLabelModal({ open, onClose, unit, shopName = 'CyclePro Showroom' }) {
+  const { language } = useLanguage();
+  const mr = language === 'mr';
   const navigate = useNavigate();
   const [labelSize, setLabelSize] = useState('50X30'); // '50X30' | '38X25'
   const [copies, setCopies] = useState(1);
@@ -31,10 +34,10 @@ export default function BarcodeLabelModal({ open, onClose, unit, shopName = 'Cyc
         <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
           <div>
             <h3 className="text-sm font-bold text-slate-900">
-              Barcode / Thermal Label Print — {unit.frame_number}
+              {mr ? 'बारकोड / थर्मल लेबल छाप' : 'Barcode / Thermal Label Print'} — {unit.frame_number}
             </h3>
             <p className="text-[11px] text-slate-500">
-              Print thermal sticker for frame/handlebar tagging or scan directly into POS Billing.
+              {mr ? 'फ्रेम/हँडलबार टॅगिंगसाठी थर्मल स्टिकर छापा किंवा थेट POS बिलिंगमध्ये स्कॅन करा.' : 'Print thermal sticker for frame/handlebar tagging or scan directly into POS Billing.'}
             </p>
           </div>
           <button
@@ -49,18 +52,18 @@ export default function BarcodeLabelModal({ open, onClose, unit, shopName = 'Cyc
         <div className="p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
             <div className="flex items-center gap-2">
-              <label className="font-semibold text-slate-600">Sticker Size:</label>
+              <label className="font-semibold text-slate-600">{mr ? 'स्टिकर आकार:' : 'Sticker Size:'}</label>
               <select
                 value={labelSize}
                 onChange={(e) => setLabelSize(e.target.value)}
                 className="rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white"
               >
-                <option value="50X30">50mm x 30mm (Standard)</option>
-                <option value="38X25">38mm x 25mm (Compact)</option>
+                <option value="50X30">{mr ? '50mm x 30mm (मानक)' : '50mm x 30mm (Standard)'}</option>
+                <option value="38X25">{mr ? '38mm x 25mm (लघु)' : '38mm x 25mm (Compact)'}</option>
               </select>
             </div>
             <div className="flex items-center gap-2">
-              <label className="font-semibold text-slate-600">Copies:</label>
+              <label className="font-semibold text-slate-600">{mr ? 'प्रती:' : 'Copies:'}</label>
               <input
                 type="number"
                 min={1}
@@ -87,7 +90,7 @@ export default function BarcodeLabelModal({ open, onClose, unit, shopName = 'Cyc
                   {modelTitle}
                 </p>
                 <p className="text-[10px] text-slate-500">
-                  {[unit.size, unit.color].filter(Boolean).join(' • ') || '1 PCS'}
+                  {[unit.size, unit.color].filter(Boolean).join(' • ') || (mr ? '१ नग' : '1 PCS')}
                 </p>
 
                 <div className="my-1.5 px-1">
@@ -109,10 +112,10 @@ export default function BarcodeLabelModal({ open, onClose, unit, shopName = 'Cyc
                 </p>
                 <div className="mt-1 pt-1 border-t border-dashed border-slate-300 flex items-center justify-between text-[10px] font-bold">
                   <span className="text-slate-500">
-                    MRP: ₹{mrpVal.toLocaleString('en-IN')}
+                    {mr ? 'कमाल किंमत:' : 'MRP:'} ₹{mrpVal.toLocaleString('en-IN')}
                   </span>
                   <span className="text-[#0F3D91]">
-                    Price: ₹{priceVal.toLocaleString('en-IN')}
+                    {mr ? 'किंमत:' : 'Price:'} ₹{priceVal.toLocaleString('en-IN')}
                   </span>
                 </div>
               </div>
@@ -129,7 +132,7 @@ export default function BarcodeLabelModal({ open, onClose, unit, shopName = 'Cyc
               className="inline-flex items-center gap-1.5 rounded-lg border border-[#0F3D91] px-3.5 py-2 text-xs font-semibold text-[#0F3D91] hover:bg-blue-50 cursor-pointer"
             >
               <ShoppingBag className="w-3.5 h-3.5" />
-              Scan / Bill in POS
+              {mr ? 'POS मध्ये स्कॅन / बिल करा' : 'Scan / Bill in POS'}
             </button>
 
             <div className="flex items-center gap-2">
@@ -138,7 +141,7 @@ export default function BarcodeLabelModal({ open, onClose, unit, shopName = 'Cyc
                 onClick={onClose}
                 className="rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
               >
-                Close
+                {mr ? 'बंद करा' : 'Close'}
               </button>
               <button
                 type="button"
@@ -146,7 +149,7 @@ export default function BarcodeLabelModal({ open, onClose, unit, shopName = 'Cyc
                 className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
               >
                 <Printer className="w-3.5 h-3.5" />
-                Print Sticker
+                {mr ? 'स्टिकर छापा' : 'Print Sticker'}
               </button>
             </div>
           </div>

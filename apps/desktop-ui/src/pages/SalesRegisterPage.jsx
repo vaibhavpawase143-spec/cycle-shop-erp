@@ -5,7 +5,6 @@ import {
   Edit3,
   FileText,
   IndianRupee,
-  Languages,
   LayoutTemplate,
   MessageCircle,
   MessageSquare,
@@ -23,6 +22,7 @@ import apiClient from '../api/client';
 import { formatINR, formatINRCompact, formatDateTime } from '../utils/formatters';
 import { buildSmsInvoiceUrl, buildWhatsAppInvoiceUrl } from '../utils/barcodeAndWhatsapp';
 import { SALES_STRINGS } from '../i18n/salesStrings';
+import { useLanguage } from '../i18n/LanguageContext';
 import InvoicePrintModal from '../components/sales/InvoicePrintModal';
 import SalesReturnModal from '../components/sales/SalesReturnModal';
 import WarrantyCheckDrawer from '../components/sales/WarrantyCheckDrawer';
@@ -33,8 +33,8 @@ function SalesRegisterContent({ activeShop }) {
     searchParams.get('tab') === 'estimations' ? 'estimations' : 'invoices'
   );
   const [estimations, setEstimations] = useState([]);
-  const [lang, setLang] = useState('en');
-  const t = SALES_STRINGS[lang];
+  const { language } = useLanguage();
+  const t = SALES_STRINGS[language] || SALES_STRINGS.en;
   const shopId = activeShop?.id || '';
 
   const [invoices, setInvoices] = useState([]);
@@ -130,18 +130,18 @@ function SalesRegisterContent({ activeShop }) {
       setPrintInvoice(data.invoice);
       setPrintOpen(true);
     } catch (err) {
-      alert(err.response?.data?.error || 'Failed to load invoice');
+      alert(err.response?.data?.error || t.failedLoadInvoice);
     }
   }
 
   async function handleCancelInvoice(inv) {
-    const reason = window.prompt(`Cancel invoice ${inv.invoice_no}? Enter cancellation reason:`);
+    const reason = window.prompt(`${t.cancelPrompt} ${inv.invoice_no}? ${t.cancellationReason}`);
     if (reason === null) return;
     try {
       await apiClient.post(`/sales/invoices/${inv.id}/cancel`, { reason });
       loadInvoices({ append: false, cursor: null });
     } catch (err) {
-      alert(err.response?.data?.error || 'Failed to cancel invoice');
+      alert(err.response?.data?.error || t.failedCancel);
     }
   }
 
@@ -160,15 +160,6 @@ function SalesRegisterContent({ activeShop }) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <button
-            type="button"
-            onClick={() => setLang((l) => (l === 'en' ? 'mr' : 'en'))}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-          >
-            <Languages className="w-3.5 h-3.5 text-[#0F3D91]" />
-            {lang === 'en' ? 'EN / मराठी' : 'मराठी / EN'}
-          </button>
-
           <button
             type="button"
             onClick={() => setWarrantyOpen(true)}
@@ -239,7 +230,7 @@ function SalesRegisterContent({ activeShop }) {
             <IndianRupee className="w-4 h-4 text-red-500" />
           </div>
           <p className="text-xl font-bold text-red-700">{formatINRCompact(kpis.new_credit_udhar)}</p>
-          <p className="text-[11px] text-slate-500">Customer receivable</p>
+          <p className="text-[11px] text-slate-500">{t.customerReceivable}</p>
         </div>
 
         <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-1">
@@ -248,7 +239,7 @@ function SalesRegisterContent({ activeShop }) {
             <RotateCcw className="w-4 h-4 text-amber-600" />
           </div>
           <p className="text-xl font-bold text-slate-900">{kpis.returns_count}</p>
-          <p className="text-[11px] text-slate-500">Processed returns</p>
+          <p className="text-[11px] text-slate-500">{t.processedReturns}</p>
         </div>
       </div>
 
@@ -298,11 +289,11 @@ function SalesRegisterContent({ activeShop }) {
           <table className="w-full text-left border-collapse">
             <thead className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-500">
               <tr>
-                <th className="py-3 px-4">Estimate #</th>
-                <th className="py-3 px-4">Customer</th>
-                <th className="py-3 px-4 text-right">Grand Total</th>
-                <th className="py-3 px-4">Status</th>
-                <th className="py-3 px-4 text-right">Actions</th>
+                <th className="py-3 px-4">{t.estimateNo}</th>
+                <th className="py-3 px-4">{t.customer}</th>
+                <th className="py-3 px-4 text-right">{t.grandTotal}</th>
+                <th className="py-3 px-4">{t.status}</th>
+                <th className="py-3 px-4 text-right">{t.actions}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -362,7 +353,7 @@ function SalesRegisterContent({ activeShop }) {
                               window.dispatchEvent(new Event('cyclepro:data-updated'));
                               setRegisterTab('invoices');
                             } catch (err) {
-                              alert(err.response?.data?.error || 'Failed to convert estimation');
+                              alert(err.response?.data?.error || t.failedConvert);
                             }
                           }}
                           className="rounded-lg bg-indigo-600 px-3 py-1 font-semibold text-white hover:bg-indigo-700 cursor-pointer"
@@ -396,7 +387,7 @@ function SalesRegisterContent({ activeShop }) {
           <input
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="Search Invoice #, Frame No., Customer Name or Mobile..."
+            placeholder={t.searchInvoices}
             className="w-full rounded-lg border border-slate-300 pl-8 pr-3 py-2"
           />
         </div>
@@ -406,9 +397,9 @@ function SalesRegisterContent({ activeShop }) {
             onChange={(e) => setTypeFilter(e.target.value)}
             className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2"
           >
-            <option value="ALL">Type: All</option>
-            <option value="RETAIL">Retail (RET)</option>
-            <option value="WHOLESALE">Wholesale (WHO)</option>
+            <option value="ALL">{t.typeAll}</option>
+            <option value="RETAIL">{t.retail}</option>
+            <option value="WHOLESALE">{t.wholesale}</option>
           </select>
         </div>
         <div className="md:col-span-2">
@@ -417,10 +408,10 @@ function SalesRegisterContent({ activeShop }) {
             onChange={(e) => setPayFilter(e.target.value)}
             className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2"
           >
-            <option value="ALL">Payment: All</option>
-            <option value="PAID">Paid</option>
-            <option value="PARTIAL">Partial</option>
-            <option value="UNPAID">Unpaid (Udhar)</option>
+            <option value="ALL">{t.paymentAll}</option>
+            <option value="PAID">{t.paid}</option>
+            <option value="PARTIAL">{t.partial}</option>
+            <option value="UNPAID">{t.unpaid}</option>
           </select>
         </div>
         <div className="md:col-span-2">
@@ -434,10 +425,10 @@ function SalesRegisterContent({ activeShop }) {
       {/* Invoices Table */}
       <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
         {loading && invoices.length === 0 ? (
-          <p className="text-xs text-slate-500 p-10 text-center">Loading sales invoices...</p>
+          <p className="text-xs text-slate-500 p-10 text-center">{t.loading}</p>
         ) : invoices.length === 0 ? (
           <div className="p-10 text-center text-xs text-slate-500 space-y-3">
-            <p>No sales invoices recorded yet.</p>
+            <p>{t.noInvoices}</p>
             <Link
               to="/sales/new"
               className="inline-flex items-center gap-1 rounded-lg bg-[#0F3D91] px-4 py-2 font-semibold text-white"
@@ -450,13 +441,13 @@ function SalesRegisterContent({ activeShop }) {
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase text-[11px]">
                 <tr>
-                  <th className="py-3 px-4">Invoice No. &amp; Date</th>
-                  <th className="py-3 px-4">Customer</th>
-                  <th className="py-3 px-4">Frame Numbers</th>
-                  <th className="py-3 px-4 text-right">Grand Total</th>
-                  <th className="py-3 px-4 text-right">Balance</th>
-                  <th className="py-3 px-4">Status</th>
-                  <th className="py-3 px-4 text-right">Actions</th>
+                  <th className="py-3 px-4">{t.invoiceDate}</th>
+                  <th className="py-3 px-4">{t.customer}</th>
+                  <th className="py-3 px-4">{t.frameNumbers}</th>
+                  <th className="py-3 px-4 text-right">{t.grandTotal}</th>
+                  <th className="py-3 px-4 text-right">{t.balance}</th>
+                  <th className="py-3 px-4">{t.status}</th>
+                  <th className="py-3 px-4 text-right">{t.actions}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -516,21 +507,21 @@ function SalesRegisterContent({ activeShop }) {
                           href={buildWhatsAppInvoiceUrl(inv, activeShop?.name)}
                           target="_blank"
                           rel="noopener noreferrer"
-                          title="Send Bill on WhatsApp"
+                          title={t.sendWhatsapp}
                           className="p-1.5 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 cursor-pointer"
                         >
                           <MessageCircle className="w-3.5 h-3.5" />
                         </a>
                         <a
                           href={buildSmsInvoiceUrl(inv, activeShop?.name)}
-                          title="Send via SMS"
+                          title={t.sendSms}
                           className="p-1.5 rounded-lg border border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100 cursor-pointer"
                         >
                           <MessageSquare className="w-3.5 h-3.5" />
                         </a>
                         <button
                           type="button"
-                          title="View / Reprint"
+                          title={t.viewReprint}
                           onClick={() => handleViewPrint(inv.id)}
                           className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-blue-50 hover:text-[#0F3D91] cursor-pointer"
                         >
@@ -540,7 +531,7 @@ function SalesRegisterContent({ activeShop }) {
                           <>
                             <button
                               type="button"
-                              title="Update Bill"
+                              title={t.updateBill}
                               onClick={() => {
                                 setEditInvoice(inv);
                                 setEditForm({
@@ -558,7 +549,7 @@ function SalesRegisterContent({ activeShop }) {
                             </button>
                             <button
                               type="button"
-                              title="Sales Return / Exchange"
+                              title={t.salesReturn}
                               onClick={() => {
                                 setReturnInvoiceId(inv.id);
                                 setReturnOpen(true);
@@ -569,7 +560,7 @@ function SalesRegisterContent({ activeShop }) {
                             </button>
                             <button
                               type="button"
-                              title="Delete Bill (Dual Confirmation)"
+                              title={t.deleteBill}
                               onClick={() => {
                                 setDeleteTarget(inv);
                                 setDeleteStep(1);
@@ -599,7 +590,7 @@ function SalesRegisterContent({ activeShop }) {
               onClick={() => loadInvoices({ append: true, cursor: nextCursor })}
               className="rounded-lg border border-slate-300 px-4 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
-              {loading ? 'Loading...' : 'Load More Invoices'}
+              {loading ? (language === 'mr' ? 'लोड होत आहे...' : 'Loading...') : (language === 'mr' ? 'अधिक पावत्या लोड करा' : 'Load More Invoices')}
             </button>
           </div>
         )}
@@ -638,7 +629,7 @@ function SalesRegisterContent({ activeShop }) {
                 window.dispatchEvent(new Event('cyclepro:data-updated'));
                 await loadInvoices({ append: false, cursor: null });
               } catch (err) {
-                alert(err.response?.data?.error || 'Failed to update bill');
+                alert(err.response?.data?.error || t.failedUpdate);
               }
             }}
           >
@@ -647,7 +638,7 @@ function SalesRegisterContent({ activeShop }) {
             </h3>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Discount (₹)</label>
+                <label className="block font-semibold text-slate-700 mb-1">{t.discount}</label>
                 <input
                   type="number"
                   min="0"
@@ -657,7 +648,7 @@ function SalesRegisterContent({ activeShop }) {
                 />
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Cash Paid (₹)</label>
+                <label className="block font-semibold text-slate-700 mb-1">{t.cashPaid}</label>
                 <input
                   type="number"
                   min="0"
@@ -667,7 +658,7 @@ function SalesRegisterContent({ activeShop }) {
                 />
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">UPI Paid (₹)</label>
+                <label className="block font-semibold text-slate-700 mb-1">{t.upiPaid}</label>
                 <input
                   type="number"
                   min="0"
@@ -677,7 +668,7 @@ function SalesRegisterContent({ activeShop }) {
                 />
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Card / Bank Paid (₹)</label>
+                <label className="block font-semibold text-slate-700 mb-1">{t.cardBankPaid}</label>
                 <input
                   type="number"
                   min="0"
@@ -688,7 +679,7 @@ function SalesRegisterContent({ activeShop }) {
               </div>
             </div>
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Notes</label>
+              <label className="block font-semibold text-slate-700 mb-1">{t.notes}</label>
               <input
                 type="text"
                 value={editForm.notes}
@@ -702,7 +693,7 @@ function SalesRegisterContent({ activeShop }) {
                 onClick={() => setEditInvoice(null)}
                 className="rounded-lg border border-slate-300 px-4 py-2 font-semibold text-slate-700 cursor-pointer"
               >
-                Cancel
+                {language === 'mr' ? 'रद्द करा' : 'Cancel'}
               </button>
               <button
                 type="submit"
@@ -726,7 +717,7 @@ function SalesRegisterContent({ activeShop }) {
             {deleteStep === 1 ? (
               <div className="space-y-3">
                 <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900 space-y-1">
-                  <p className="font-bold">Impact Summary:</p>
+                  <p className="font-bold">{t.impactSummary}</p>
                   <p>&bull; Sold cycle frame(s) {(deleteTarget.frames || []).join(', ')} will be restored to <strong>AVAILABLE</strong>.</p>
                   <p>&bull; Customer Udhar balance &amp; payment ledger entries ({formatINR(deleteTarget.grand_total)}) will be reversed.</p>
                   <p>&bull; An immutable <strong>INVOICE_DELETED</strong> audit log will be recorded.</p>
@@ -737,7 +728,7 @@ function SalesRegisterContent({ activeShop }) {
                     onClick={() => setDeleteTarget(null)}
                     className="rounded-lg border border-slate-300 px-4 py-2 font-semibold text-slate-700 cursor-pointer"
                   >
-                    Cancel
+                    {language === 'mr' ? 'रद्द करा' : 'Cancel'}
                   </button>
                   <button
                     type="button"
@@ -766,7 +757,7 @@ function SalesRegisterContent({ activeShop }) {
                     window.dispatchEvent(new Event('cyclepro:data-updated'));
                     await loadInvoices({ append: false, cursor: null });
                   } catch (err) {
-                    alert(err.response?.data?.error || 'Failed to delete bill');
+                    alert(err.response?.data?.error || t.failedDelete);
                   }
                 }}
               >
@@ -777,7 +768,7 @@ function SalesRegisterContent({ activeShop }) {
                     onChange={(e) => setDeleteConfirmChecked(e.target.checked)}
                     className="mt-0.5"
                   />
-                  <span>I confirm reversing stock units, customer balance, and ledger entries for this bill.</span>
+                  <span>{t.confirmDelete}</span>
                 </label>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
@@ -788,7 +779,7 @@ function SalesRegisterContent({ activeShop }) {
                     required
                     value={deleteReason}
                     onChange={(e) => setDeleteReason(e.target.value)}
-                    placeholder="e.g. Duplicate test entry / Customer cancelled"
+                    placeholder={t.deleteReasonPlaceholder}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2"
                   />
                 </div>

@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { CheckCircle2, LayoutTemplate, Plus, Receipt, Save, ShieldAlert, Star, Trash2 } from 'lucide-react';
 import { formatINR } from '../../utils/formatters';
+import { useLanguage } from '../../i18n/LanguageContext';
+import { SETTINGS_COMPONENT_STRINGS } from '../../i18n/settingsComponentStrings';
 
 const DEFAULT_VISIBLE = {
   show_frame_no: true,
@@ -19,18 +21,18 @@ const DEFAULT_VISIBLE = {
 };
 
 const VISIBLE_TOGGLE_LABELS = [
-  ['show_frame_no', 'Cycle Frame / Chassis No.'],
-  ['show_e_cycle_serials', 'E-Cycle Battery / Motor / Charger Serials'],
-  ['show_hsn', 'HSN Code (87120010 / 87116010)'],
-  ['show_discount_column', 'Discount Column'],
-  ['show_gst_breakdown', 'CGST / SGST / IGST Tax Breakdown'],
-  ['show_customer_gstin', 'Customer GSTIN (B2B)'],
-  ['show_customer_address', 'Customer Address'],
-  ['show_bank_details', 'Shop Bank Account Details'],
-  ['show_upi_qr', 'UPI Payment QR Block'],
-  ['show_warranty', 'OEM Warranty Note'],
-  ['show_signatory', 'Authorized Signatory Box'],
-  ['bilingual_labels', 'Marathi + English Labels (मराठी/EN)'],
+  ['show_frame_no', 'frameToggle'],
+  ['show_e_cycle_serials', 'serialToggle'],
+  ['show_hsn', 'hsnToggle'],
+  ['show_discount_column', 'discountToggle'],
+  ['show_gst_breakdown', 'gstToggle'],
+  ['show_customer_gstin', 'gstinToggle'],
+  ['show_customer_address', 'addressToggle'],
+  ['show_bank_details', 'bankToggle'],
+  ['show_upi_qr', 'qrToggle'],
+  ['show_warranty', 'warrantyToggle'],
+  ['show_signatory', 'signatoryToggle'],
+  ['bilingual_labels', 'bilingualToggle'],
 ];
 
 export default function BillingInvoicePanel({
@@ -47,26 +49,28 @@ export default function BillingInvoicePanel({
   onDeleteTemplate,
   saving,
 }) {
+  const { language } = useLanguage();
+  const s = SETTINGS_COMPONENT_STRINGS[language] || SETTINGS_COMPONENT_STRINGS.en;
   const [billForm, setBillForm] = useState(billing || {});
   const [appForm, setAppForm] = useState(approvalRules || {});
   const [selectedTplId, setSelectedTplId] = useState('');
   const [tplForm, setTplForm] = useState({
     id: null,
-    template_name: 'Standard A4 Tax Invoice',
+    template_name: s.standardTemplate,
     paper_size: 'A4',
     is_default: true,
     logo_config_json: { show_logo: true, position: 'LEFT', logo_size: 'MEDIUM' },
     visible_fields_json: DEFAULT_VISIBLE,
     header_footer_json: {
-      header_title: 'TAX INVOICE',
-      header_subtitle: 'Complete Bicycles & E-Cycles Showroom',
-      tagline: 'Authorized Multi-Brand Cycle Showroom',
-      jurisdiction_text: 'Subject to Local Jurisdiction',
-      footer_note: 'Thank you for riding with us!',
-      signatory_label: 'Authorized Signatory',
+      header_title: s.taxHeader,
+      header_subtitle: s.cycleSubtitle,
+      tagline: s.tagline,
+      jurisdiction_text: s.jurisdiction,
+      footer_note: s.thankYou,
+      signatory_label: s.authorizedSignatory,
     },
     terms_and_conditions:
-      '1. Complete bicycles & e-cycles sold in PCS only.\n2. Warranty valid per OEM manufacturer terms.',
+      s.standardTerms,
   });
 
   useEffect(() => {
@@ -89,12 +93,12 @@ export default function BillingInvoicePanel({
         logo_config_json: { show_logo: true, position: 'LEFT', logo_size: 'MEDIUM', ...(current.logo_config_json || {}) },
         visible_fields_json: { ...DEFAULT_VISIBLE, ...(current.visible_fields_json || {}) },
         header_footer_json: {
-          header_title: 'TAX INVOICE',
-          header_subtitle: 'Complete Bicycles & E-Cycles Showroom',
+          header_title: s.taxHeader,
+          header_subtitle: s.cycleSubtitle,
           tagline: '',
-          jurisdiction_text: 'Subject to Local Jurisdiction',
-          footer_note: 'Thank you for riding with us!',
-          signatory_label: 'Authorized Signatory',
+          jurisdiction_text: s.jurisdiction,
+          footer_note: s.thankYou,
+          signatory_label: s.authorizedSignatory,
           ...(current.header_footer_json || {}),
         },
         terms_and_conditions: current.terms_and_conditions || '',
@@ -120,20 +124,20 @@ export default function BillingInvoicePanel({
     setSelectedTplId('NEW');
     setTplForm({
       id: null,
-      template_name: 'Thermal 80mm Receipt',
+      template_name: s.thermalTemplate,
       paper_size: '80MM',
       is_default: false,
       logo_config_json: { show_logo: true, position: 'CENTER', logo_size: 'SMALL' },
       visible_fields_json: { ...DEFAULT_VISIBLE, show_bank_details: false },
       header_footer_json: {
-        header_title: 'RETAIL BILL',
-        header_subtitle: 'Bicycles & E-Cycles',
+        header_title: s.retailHeader,
+        header_subtitle: s.bicycleSubtitle,
         tagline: '',
-        jurisdiction_text: 'Subject to Local Jurisdiction',
-        footer_note: 'Visit again! Free 30-day service checkup.',
-        signatory_label: 'For Showroom',
+        jurisdiction_text: s.jurisdiction,
+        footer_note: s.visitAgain,
+        signatory_label: s.forShowroom,
       },
-      terms_and_conditions: '1. Exchange within 7 days in unused condition.',
+      terms_and_conditions: s.exchangeTerms,
     });
   };
 
@@ -165,8 +169,8 @@ export default function BillingInvoicePanel({
           <div className="flex items-center gap-2">
             <Receipt className="w-5 h-5 text-[#0F3D91]" />
             <div>
-              <h2 className="text-base font-bold text-slate-900">3A. Billing Rules &amp; Document Numbering</h2>
-              <p className="text-xs text-slate-500">Prefixes, round-off logic, strict Frame No. enforcement &amp; warranty default</p>
+              <h2 className="text-base font-bold text-slate-900">{s.billingTitle}</h2>
+              <p className="text-xs text-slate-500">{s.billingSubtitle}</p>
             </div>
           </div>
           <button
@@ -174,52 +178,52 @@ export default function BillingInvoicePanel({
             disabled={!canManage || saving}
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0F3D91] text-white text-xs font-semibold hover:bg-[#0c3174] disabled:opacity-50"
           >
-            <Save className="w-3.5 h-3.5" /> Save Billing Rules
+            <Save className="w-3.5 h-3.5" /> {s.saveBilling}
           </button>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-sm">
           <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Default Billing Mode</label>
+            <label className="block text-xs font-medium text-slate-600 mb-1">{s.defaultBillingMode}</label>
             <select
               disabled={!canManage}
               value={billForm.default_billing_mode || 'GST'}
               onChange={(e) => setBillForm({ ...billForm, default_billing_mode: e.target.value })}
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
             >
-              <option value="GST">Regular Tax Invoice (GST)</option>
-              <option value="COMPOSITION">Composition Bill of Supply</option>
-              <option value="NON_GST">Non-GST Bill</option>
+              <option value="GST">{s.regularGst}</option>
+              <option value="COMPOSITION">{s.compositionBill}</option>
+              <option value="NON_GST">{s.nonGstBill}</option>
             </select>
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Default Invoice Type</label>
+            <label className="block text-xs font-medium text-slate-600 mb-1">{s.defaultInvoiceType}</label>
             <select
               disabled={!canManage}
               value={billForm.default_invoice_type || 'RETAIL'}
               onChange={(e) => setBillForm({ ...billForm, default_invoice_type: e.target.value })}
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
             >
-              <option value="RETAIL">Retail POS (B2C)</option>
-              <option value="WHOLESALE">Wholesale B2B</option>
+              <option value="RETAIL">{s.retailPos}</option>
+              <option value="WHOLESALE">{s.wholesale}</option>
             </select>
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Round-Off Rule</label>
+            <label className="block text-xs font-medium text-slate-600 mb-1">{s.roundOffRule}</label>
             <select
               disabled={!canManage}
               value={billForm.round_off_rule || 'NEAREST'}
               onChange={(e) => setBillForm({ ...billForm, round_off_rule: e.target.value })}
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
             >
-              <option value="NEAREST">Nearest Rupee (Standard GST)</option>
-              <option value="UP">Round Up (Ceiling)</option>
-              <option value="DOWN">Round Down (Floor)</option>
-              <option value="NONE">Exact Paise (No Round-off)</option>
+              <option value="NEAREST">{s.nearestRupee}</option>
+              <option value="UP">{s.roundUp}</option>
+              <option value="DOWN">{s.roundDown}</option>
+              <option value="NONE">{s.exactPaise}</option>
             </select>
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Default Warranty (Months)</label>
+            <label className="block text-xs font-medium text-slate-600 mb-1">{s.defaultWarranty}</label>
             <input
               type="number"
               min="0"
@@ -231,9 +235,14 @@ export default function BillingInvoicePanel({
             />
           </div>
 
-          {['retail', 'wholesale', 'purchase', 'quotation'].map((doc) => (
+          {[
+            ['retail', s.retailPrefix],
+            ['wholesale', s.wholesalePrefix],
+            ['purchase', s.purchasePrefix],
+            ['quotation', s.quotationPrefix],
+          ].map(([doc, label]) => (
             <div key={doc}>
-              <label className="block text-xs font-medium text-slate-600 mb-1 capitalize">{doc} Prefix</label>
+              <label className="block text-xs font-medium text-slate-600 mb-1">{label}</label>
               <input
                 type="text"
                 disabled={!canManage}
@@ -258,7 +267,7 @@ export default function BillingInvoicePanel({
               checked={billForm.mandatory_frame_no !== false}
               onChange={(e) => setBillForm({ ...billForm, mandatory_frame_no: e.target.checked })}
             />
-            Mandatory Cycle Frame No. Scan Before Billing
+            {s.mandatoryFrame}
           </label>
           <label className="inline-flex items-center gap-2 font-medium text-slate-700">
             <input
@@ -267,11 +276,11 @@ export default function BillingInvoicePanel({
               checked={billForm.walkin_customer_default !== false}
               onChange={(e) => setBillForm({ ...billForm, walkin_customer_default: e.target.checked })}
             />
-            Quick Walk-in Customer Default in Retail POS
+            {s.walkinDefault}
           </label>
           <label className="inline-flex items-center gap-2 font-medium text-slate-400">
             <input type="checkbox" checked={false} readOnly disabled />
-            Negative Stock Disallowed (Locked for Frame-level Accuracy)
+            {s.negativeStock}
           </label>
         </div>
       </form>
@@ -288,8 +297,8 @@ export default function BillingInvoicePanel({
           <div className="flex items-center gap-2">
             <ShieldAlert className="w-5 h-5 text-amber-600" />
             <div>
-              <h2 className="text-base font-bold text-slate-900">3B. Owner Approval Guardrails</h2>
-              <p className="text-xs text-slate-500">Require explicit Owner approval on sensitive showroom transactions</p>
+              <h2 className="text-base font-bold text-slate-900">{s.approvalTitle}</h2>
+              <p className="text-xs text-slate-500">{s.approvalSubtitle}</p>
             </div>
           </div>
           <button
@@ -297,17 +306,17 @@ export default function BillingInvoicePanel({
             disabled={!canManage || saving}
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50"
           >
-            <Save className="w-3.5 h-3.5" /> Save Guardrails
+            <Save className="w-3.5 h-3.5" /> {s.saveGuardrails}
           </button>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
           {[
-            ['require_owner_bill_cancel', 'Bill / Invoice Cancellation'],
-            ['require_owner_high_discount', 'High Discount Beyond Threshold %'],
-            ['require_owner_stock_adjustment', 'Manual Stock / Frame Adjustment'],
-            ['require_owner_backdated_entry', 'Backdated Voucher / Bill Entry'],
-            ['require_owner_purchase_return_edit', 'Purchase Return / Purchase Edit'],
+            ['require_owner_bill_cancel', s.billCancel],
+            ['require_owner_high_discount', s.highDiscount],
+            ['require_owner_stock_adjustment', s.stockAdjustment],
+            ['require_owner_backdated_entry', s.backdatedEntry],
+            ['require_owner_purchase_return_edit', s.purchaseReturnEdit],
           ].map(([key, label]) => (
             <label
               key={key}
@@ -324,7 +333,7 @@ export default function BillingInvoicePanel({
             </label>
           ))}
           <div className="p-3 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
-            <span className="font-medium text-slate-800">Staff Max Discount %</span>
+            <span className="font-medium text-slate-800">{s.staffMaxDiscount}</span>
             <input
               type="number"
               min="0"
@@ -347,10 +356,10 @@ export default function BillingInvoicePanel({
             <LayoutTemplate className="w-5 h-5 text-[#0F3D91]" />
             <div>
               <h2 className="text-base font-bold text-slate-900">
-                3C. Logo-to-Footer Visual Invoice Customizer (A4 / 80mm / 58mm)
+                {s.customizerTitle}
               </h2>
               <p className="text-xs text-slate-500">
-                Live preview updates as you toggle Frame No., E-Cycle Serials, HSN, UPI QR &amp; Marathi/English headers
+                {s.customizerSubtitle}
               </p>
             </div>
           </div>
@@ -360,7 +369,7 @@ export default function BillingInvoicePanel({
               href="/sales/templates"
               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#0F3D91] text-white text-xs font-semibold hover:bg-[#0c3176]"
             >
-              <LayoutTemplate className="w-3.5 h-3.5" /> Open Full Visual Customizer &rarr;
+              <LayoutTemplate className="w-3.5 h-3.5" /> {s.openCustomizer} &rarr;
             </a>
             <button
               type="button"
@@ -368,7 +377,7 @@ export default function BillingInvoicePanel({
               onClick={startNewTemplate}
               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
             >
-              <Plus className="w-3.5 h-3.5" /> New Template
+              <Plus className="w-3.5 h-3.5" /> {s.newTemplate}
             </button>
           </div>
         </div>
@@ -394,7 +403,7 @@ export default function BillingInvoicePanel({
                   <button
                     type="button"
                     onClick={() => onSetDefaultTemplate(tpl.id)}
-                    title="Set Default"
+                    title={s.setDefault}
                     className="text-slate-500 hover:text-amber-600"
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" />
@@ -402,7 +411,7 @@ export default function BillingInvoicePanel({
                   <button
                     type="button"
                     onClick={() => onDeleteTemplate(tpl.id)}
-                    title="Delete Template"
+                    title={s.deleteTemplate}
                     className="text-slate-400 hover:text-rose-600"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -418,7 +427,7 @@ export default function BillingInvoicePanel({
           <form onSubmit={handleSaveTemplate} className="xl:col-span-6 space-y-4 text-xs">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block font-medium text-slate-600 mb-1">Template Name</label>
+                <label className="block font-medium text-slate-600 mb-1">{s.templateName}</label>
                 <input
                   type="text"
                   required
@@ -429,7 +438,7 @@ export default function BillingInvoicePanel({
                 />
               </div>
               <div>
-                <label className="block font-medium text-slate-600 mb-1">Paper Format Switcher</label>
+                <label className="block font-medium text-slate-600 mb-1">{s.paperSwitcher}</label>
                 <div className="grid grid-cols-3 gap-1">
                   {['A4', '80MM', '58MM'].map((sz) => (
                     <button
@@ -463,7 +472,7 @@ export default function BillingInvoicePanel({
                     })
                   }
                 />
-                Show Shop Logo
+                {s.showLogo}
               </label>
               <select
                 disabled={!canManage}
@@ -473,9 +482,9 @@ export default function BillingInvoicePanel({
                 }
                 className="rounded border border-slate-300 px-2 py-1.5 bg-white"
               >
-                <option value="LEFT">Logo: Left</option>
-                <option value="CENTER">Logo: Center</option>
-                <option value="RIGHT">Logo: Right</option>
+                <option value="LEFT">{s.logoLeft}</option>
+                <option value="CENTER">{s.logoCenter}</option>
+                <option value="RIGHT">{s.logoRight}</option>
               </select>
               <select
                 disabled={!canManage}
@@ -485,14 +494,14 @@ export default function BillingInvoicePanel({
                 }
                 className="rounded border border-slate-300 px-2 py-1.5 bg-white"
               >
-                <option value="SMALL">Size: Small</option>
-                <option value="MEDIUM">Size: Medium</option>
-                <option value="LARGE">Size: Large</option>
+                <option value="SMALL">{s.sizeSmall}</option>
+                <option value="MEDIUM">{s.sizeMedium}</option>
+                <option value="LARGE">{s.sizeLarge}</option>
               </select>
             </div>
 
             <div>
-              <div className="font-semibold text-slate-700 mb-2">Visible Invoice Fields</div>
+              <div className="font-semibold text-slate-700 mb-2">{s.visibleFields}</div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {VISIBLE_TOGGLE_LABELS.map(([key, label]) => (
                   <label
@@ -510,7 +519,7 @@ export default function BillingInvoicePanel({
                         })
                       }
                     />
-                    <span>{label}</span>
+                    <span>{s[label]}</span>
                   </label>
                 ))}
               </div>
@@ -518,7 +527,7 @@ export default function BillingInvoicePanel({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block font-medium text-slate-600 mb-1">Header Title</label>
+                <label className="block font-medium text-slate-600 mb-1">{s.headerTitle}</label>
                 <input
                   type="text"
                   disabled={!canManage}
@@ -530,7 +539,7 @@ export default function BillingInvoicePanel({
                 />
               </div>
               <div>
-                <label className="block font-medium text-slate-600 mb-1">Tagline / Subtitle</label>
+                <label className="block font-medium text-slate-600 mb-1">{s.taglineSubtitle}</label>
                 <input
                   type="text"
                   disabled={!canManage}
@@ -542,7 +551,7 @@ export default function BillingInvoicePanel({
                 />
               </div>
               <div>
-                <label className="block font-medium text-slate-600 mb-1">Jurisdiction Text</label>
+                <label className="block font-medium text-slate-600 mb-1">{s.jurisdictionText}</label>
                 <input
                   type="text"
                   disabled={!canManage}
@@ -554,7 +563,7 @@ export default function BillingInvoicePanel({
                 />
               </div>
               <div>
-                <label className="block font-medium text-slate-600 mb-1">Thank-You Footer</label>
+                <label className="block font-medium text-slate-600 mb-1">{s.thankFooter}</label>
                 <input
                   type="text"
                   disabled={!canManage}
@@ -568,7 +577,7 @@ export default function BillingInvoicePanel({
             </div>
 
             <div>
-              <label className="block font-medium text-slate-600 mb-1">Terms &amp; Conditions</label>
+              <label className="block font-medium text-slate-600 mb-1">{s.termsConditions}</label>
               <textarea
                 rows={3}
                 disabled={!canManage}
@@ -586,7 +595,7 @@ export default function BillingInvoicePanel({
                   checked={Boolean(tplForm.is_default)}
                   onChange={(e) => setTplForm({ ...tplForm, is_default: e.target.checked })}
                 />
-                Set as Default Template
+                {s.setDefaultTemplate}
               </label>
 
               <button
@@ -595,7 +604,7 @@ export default function BillingInvoicePanel({
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 text-white font-semibold hover:bg-emerald-700 disabled:opacity-50"
               >
                 <Save className="w-3.5 h-3.5" />
-                {tplForm.id ? 'Update Template' : 'Create Template'}
+                {tplForm.id ? s.updateTemplate : s.createTemplate}
               </button>
             </div>
           </form>
@@ -603,7 +612,7 @@ export default function BillingInvoicePanel({
           {/* Right Live Preview */}
           <div className="xl:col-span-6 bg-slate-100 rounded-xl p-4 flex flex-col items-center justify-start border border-slate-200">
             <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-3">
-              Live {paper} Preview
+              {s.livePreview} {paper} {s.preview}
             </div>
 
             <div
@@ -654,14 +663,14 @@ export default function BillingInvoicePanel({
               </div>
 
               <div className="text-center font-bold py-1.5 border-b border-slate-200 uppercase">
-                {hf.header_title || 'TAX INVOICE'} {vis.bilingual_labels ? '/ कर बीजक' : ''}
+                {hf.header_title || s.taxInvoice} {vis.bilingual_labels ? (language === 'mr' ? '/ TAX INVOICE' : '/ कर बीजक') : ''}
               </div>
 
               {/* Customer & Invoice Info */}
               <div className="py-2 border-b border-slate-200 flex justify-between gap-2 text-[11px]">
                 <div>
                   <div className="font-semibold">
-                    {vis.bilingual_labels ? 'Customer / ग्राहक:' : 'Customer:'} Rajesh Patil
+                    {vis.bilingual_labels ? s.customerBilingual : s.customer} Rajesh Patil
                   </div>
                   {vis.show_customer_address && (
                     <div className="text-slate-600">Main Road, Sangamner</div>
@@ -679,15 +688,15 @@ export default function BillingInvoicePanel({
               {/* Sample Line Item */}
               <div className="py-2 border-b border-slate-200 space-y-1">
                 <div className="flex justify-between font-semibold border-b border-slate-100 pb-1">
-                  <span>Item (PCS)</span>
-                  <span>Total</span>
+                  <span>{s.itemPcs}</span>
+                  <span>{s.total}</span>
                 </div>
                 <div className="flex justify-between">
                   <div>
                     <div className="font-semibold">Hero Lectro C5 E-Cycle (1 PCS)</div>
                     {vis.show_hsn && <div className="text-[10px] text-slate-500">HSN: 87116010</div>}
                     {vis.show_frame_no && (
-                      <div className="text-[10px] font-mono">Frame: HL-2026-99812</div>
+                      <div className="text-[10px] font-mono">{s.frameLabel} HL-2026-99812</div>
                     )}
                     {vis.show_e_cycle_serials && (
                       <div className="text-[10px] font-mono text-slate-600">
@@ -698,7 +707,7 @@ export default function BillingInvoicePanel({
                   <div className="text-right tabular-nums">
                     <div>{formatINR(32000)}</div>
                     {vis.show_discount_column && (
-                      <div className="text-[10px] text-emerald-700">-₹500 Disc</div>
+                      <div className="text-[10px] text-emerald-700">-₹500 {s.discLabel}</div>
                     )}
                   </div>
                 </div>
@@ -708,18 +717,18 @@ export default function BillingInvoicePanel({
               {vis.show_gst_breakdown && (
                 <div className="py-1.5 border-b border-slate-200 text-[10px] space-y-0.5 text-slate-600">
                   <div className="flex justify-between">
-                    <span>Taxable Value</span>
+                    <span>{s.taxableValue}</span>
                     <span>{formatINR(28125)}</span>
                   </div>
                   <div className="flex justify-between">
-                    <span>CGST (6%) + SGST (6%)</span>
+                    <span>{s.gstBreakdown}</span>
                     <span>{formatINR(3375)}</span>
                   </div>
                 </div>
               )}
 
               <div className="py-1.5 flex justify-between font-bold text-sm border-b border-slate-300">
-                <span>{vis.bilingual_labels ? 'Grand Total / एकूण' : 'Grand Total'}</span>
+                <span>{vis.bilingual_labels ? (language === 'mr' ? 'एकूण रक्कम / Grand Total' : 'Grand Total / एकूण') : s.grandTotal}</span>
                 <span>{formatINR(31500)}</span>
               </div>
 
@@ -727,17 +736,17 @@ export default function BillingInvoicePanel({
               <div className="pt-2 space-y-1.5 text-[10px] text-slate-600">
                 {vis.show_warranty && (
                   <div className="text-emerald-800 font-medium">
-                    Warranty: 12 Months OEM Frame &amp; Battery Coverage
+                    {s.warrantyCoverage}
                   </div>
                 )}
                 <div className="flex justify-between items-end gap-2">
                   <div className="space-y-0.5">
-                    {vis.show_bank_details && <div>Bank: HDFC Current A/c · IFSC HDFC0001234</div>}
+                    {vis.show_bank_details && <div>{s.bankLabel} HDFC Current A/c · IFSC HDFC0001234</div>}
                     {hf.jurisdiction_text && <div className="italic">{hf.jurisdiction_text}</div>}
                   </div>
                   {vis.show_upi_qr && (
                     <div className="w-10 h-10 border border-slate-400 flex items-center justify-center text-[8px] font-bold">
-                      UPI QR
+                      {s.upiQr}
                     </div>
                   )}
                 </div>
@@ -750,7 +759,7 @@ export default function BillingInvoicePanel({
                   <span className="font-medium text-slate-800">{hf.footer_note}</span>
                   {vis.show_signatory && (
                     <span className="border-t border-slate-400 pt-0.5 font-semibold">
-                      {hf.signatory_label || 'Authorized Signatory'}
+                      {hf.signatory_label || s.authorizedSignatory}
                     </span>
                   )}
                 </div>

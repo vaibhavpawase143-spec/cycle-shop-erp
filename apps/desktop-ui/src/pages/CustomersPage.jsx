@@ -12,6 +12,8 @@ import {
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
+import { useLanguage } from '../i18n/LanguageContext';
+import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
 
 const DETAIL_TABS = [
   { id: 'profile', label: 'Profile' },
@@ -21,6 +23,9 @@ const DETAIL_TABS = [
 ];
 
 function CustomersContent({ activeShop }) {
+  const { language } = useLanguage();
+  const s = REMAINING_STRINGS[language].customers;
+  const tr = (value, replacements) => remainingText(s, value, replacements);
   const [customers, setCustomers] = useState([]);
   const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState('');
@@ -82,7 +87,7 @@ function CustomersContent({ activeShop }) {
         setSelectedId(nextId);
       }
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to load customers');
+      notify('error', err.response?.data?.error || tr("Failed to load customers"));
     }
   }
 
@@ -110,7 +115,7 @@ function CustomersContent({ activeShop }) {
       setLedgerData(ledRes.data);
       setWarranties(warRes.data.warranties || []);
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to load customer details');
+      notify('error', err.response?.data?.error || tr("Failed to load customer details"));
     }
   }
 
@@ -146,9 +151,15 @@ function CustomersContent({ activeShop }) {
       });
       await loadCustomers('');
       setSelectedId(data.customer.id);
-      notify('success', `Customer ${data.customer.customer_code} (${data.customer.full_name}) created.`);
+      notify(
+        'success',
+        tr('Customer {{code}} ({{name}}) created.', {
+          code: data.customer.customer_code,
+          name: data.customer.full_name,
+        })
+      );
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to create customer');
+      notify('error', err.response?.data?.error || tr("Failed to create customer"));
     }
   }
 
@@ -158,9 +169,9 @@ function CustomersContent({ activeShop }) {
     try {
       await apiClient.put(`/customers/${selectedId}`, profileForm);
       await loadCustomers();
-      notify('success', 'Customer profile updated.');
+      notify('success', tr("Customer profile updated."));
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to update customer');
+      notify('error', err.response?.data?.error || tr("Failed to update customer"));
     }
   }
 
@@ -177,10 +188,10 @@ function CustomersContent({ activeShop }) {
       await loadCustomerDetail(selectedId);
       notify(
         'success',
-        advForm.action === 'ADD_ADVANCE' ? 'Advance received.' : 'Advance refunded.'
+        advForm.action === 'ADD_ADVANCE' ? tr('Advance received.') : tr('Advance refunded.')
       );
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to process advance/refund');
+      notify('error', err.response?.data?.error || tr("Failed to process advance/refund"));
     }
   }
 
@@ -191,9 +202,9 @@ function CustomersContent({ activeShop }) {
       setMergeModalOpen(false);
       await loadCustomers();
       setSelectedId(mergeForm.target_customer_id);
-      notify('success', 'Customers merged successfully.');
+      notify('success', tr("Customers merged successfully."));
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to merge customers');
+      notify('error', err.response?.data?.error || tr("Failed to merge customers"));
     }
   }
 
@@ -207,7 +218,7 @@ function CustomersContent({ activeShop }) {
       a.click();
       URL.revokeObjectURL(url);
     } catch (err) {
-      notify('error', 'Failed to export CSV');
+      notify('error', tr("Failed to export CSV"));
     }
   }
 
@@ -232,9 +243,9 @@ function CustomersContent({ activeShop }) {
         const { data } = await apiClient.post('/customers/import-bulk', { rows });
         setCsvModalOpen(false);
         await loadCustomers();
-        notify('success', `Imported ${data.inserted_count} customer(s).`);
+        notify('success', tr('Imported {{count}} customer(s).', { count: data.inserted_count }));
       } catch (err) {
-        notify('error', err.response?.data?.error || 'CSV import failed');
+        notify('error', err.response?.data?.error || tr("CSV import failed"));
       }
     };
     reader.readAsText(file);
@@ -244,11 +255,14 @@ function CustomersContent({ activeShop }) {
   const waNumber = (selectedCustomer?.whatsapp_no || selectedCustomer?.mobile || '').replace(/\D/g, '');
   const pendingUdhar = Number(selectedCustomer?.current_balance || 0);
   const waMessage = selectedCustomer
-    ? `Namaste ${selectedCustomer.full_name} ji, gentle reminder from ${
-        activeShop?.name || 'CyclePro Shop'
-      }. Your pending cycle balance (Udhar) is ₹${pendingUdhar.toLocaleString(
-        'en-IN'
-      )}. कृपया आपली थकीत रक्कम लवकरात लवकर जमा करावी. Thank you!`
+    ? tr(
+        'Namaste {{customer}} ji, gentle reminder from {{shop}}. Your pending cycle balance (Udhar) is ₹{{balance}}. कृपया आपली थकीत रक्कम लवकरात लवकर जमा करावी. Thank you!',
+        {
+          customer: selectedCustomer.full_name,
+          shop: activeShop?.name || 'CyclePro Shop',
+          balance: pendingUdhar.toLocaleString('en-IN'),
+        }
+      )
     : '';
   const waLink = `https://wa.me/91${waNumber}?text=${encodeURIComponent(waMessage)}`;
 
@@ -256,9 +270,9 @@ function CustomersContent({ activeShop }) {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-bold text-slate-900">Customer Management</h2>
+          <h2 className="text-2xl font-bold text-slate-900">{s.title}</h2>
           <p className="text-sm text-slate-500">
-            Customer codes, Udhar ageing, advance receipts/refunds, duplicate merge, and WhatsApp reminders.
+            {s.subtitle}
           </p>
         </div>
 
@@ -269,7 +283,7 @@ function CustomersContent({ activeShop }) {
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
           >
             <Upload className="w-3.5 h-3.5" />
-            CSV Import/Export
+            {language === 'mr' ? 'CSV आयात/निर्यात' : 'CSV Import/Export'}
           </button>
           <button
             type="button"
@@ -277,7 +291,7 @@ function CustomersContent({ activeShop }) {
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
           >
             <GitMerge className="w-3.5 h-3.5" />
-            Merge Customers
+            {s.mergeCustomers}
           </button>
           <button
             type="button"
@@ -285,7 +299,7 @@ function CustomersContent({ activeShop }) {
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-            Add Customer
+            {s.addCustomer}
           </button>
         </div>
       </div>
@@ -321,7 +335,7 @@ function CustomersContent({ activeShop }) {
                   setSearch(e.target.value);
                   loadCustomers(e.target.value);
                 }}
-                placeholder="Search name, mobile, CUS code, city..."
+                placeholder={language === 'mr' ? 'नाव, मोबाईल, CUS क्रमांक किंवा शहराने शोधा...' : s.searchPlaceholder}
                 className="w-full rounded-lg border border-slate-300 pl-9 pr-3 py-2 text-xs"
               />
             </div>
@@ -352,18 +366,14 @@ function CustomersContent({ activeShop }) {
                   </div>
                   <div className="flex flex-wrap gap-1.5 mt-2">
                     {c.is_walkin && (
-                      <span className="rounded bg-slate-200 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
-                        Walk-in
-                      </span>
+                      <span className="rounded bg-slate-200 px-2 py-0.5 text-[10px] font-semibold text-slate-700">{tr("Walk-in")}</span>
                     )}
                     {Number(c.current_balance || 0) > 0 && (
-                      <span className="rounded bg-red-50 border border-red-200 px-2 py-0.5 text-[10px] font-bold text-red-700">
-                        Udhar: ₹{Number(c.current_balance).toLocaleString('en-IN')}
+                      <span className="rounded bg-red-50 border border-red-200 px-2 py-0.5 text-[10px] font-bold text-red-700">{tr("Udhar: ₹")}{Number(c.current_balance).toLocaleString('en-IN')}
                       </span>
                     )}
                     {Number(c.advance_balance || 0) > 0 && (
-                      <span className="rounded bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
-                        Advance: ₹{Number(c.advance_balance).toLocaleString('en-IN')}
+                      <span className="rounded bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold text-emerald-700">{tr("Advance: ₹")}{Number(c.advance_balance).toLocaleString('en-IN')}
                       </span>
                     )}
                   </div>
@@ -376,7 +386,7 @@ function CustomersContent({ activeShop }) {
         {/* Right Panel: 4 Horizontal Tabs */}
         <div className="lg:col-span-8 bg-white rounded-xl border border-slate-200 p-5 space-y-5">
           {!selectedCustomer ? (
-            <p className="text-sm text-slate-500">Select or add a customer.</p>
+            <p className="text-sm text-slate-500">{tr("Select or add a customer.")}</p>
           ) : (
             <>
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
@@ -387,8 +397,7 @@ function CustomersContent({ activeShop }) {
                       {selectedCustomer.customer_code}
                     </span>
                   </div>
-                  <p className="text-xs text-slate-500">
-                    Mobile: {selectedCustomer.mobile} &bull; {selectedCustomer.village_city || '—'},{' '}
+                  <p className="text-xs text-slate-500">{tr("Mobile:")}{selectedCustomer.mobile} &bull; {selectedCustomer.village_city || '—'},{' '}
                     {selectedCustomer.state}
                   </p>
                 </div>
@@ -399,15 +408,13 @@ function CustomersContent({ activeShop }) {
                     onClick={() => setWaPreviewOpen(!waPreviewOpen)}
                     className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer"
                   >
-                    <MessageCircle className="w-3.5 h-3.5" />
-                    WhatsApp Reminder
-                  </button>
+                    <MessageCircle className="w-3.5 h-3.5" />{tr("WhatsApp Reminder")}</button>
                 </div>
               </div>
 
               {waPreviewOpen && (
                 <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 space-y-2 text-xs">
-                  <p className="font-bold text-emerald-900">WhatsApp Payment Reminder Preview</p>
+                  <p className="font-bold text-emerald-900">{tr("WhatsApp Payment Reminder Preview")}</p>
                   <p className="text-emerald-800 bg-white rounded-lg p-3 border border-emerald-100">
                     {waMessage}
                   </p>
@@ -417,9 +424,7 @@ function CustomersContent({ activeShop }) {
                       target="_blank"
                       rel="noreferrer"
                       className="rounded-lg bg-emerald-600 px-3.5 py-1.5 font-semibold text-white hover:bg-emerald-700"
-                    >
-                      Open in WhatsApp (wa.me)
-                    </a>
+                    >{tr("Open in WhatsApp (wa.me)")}</a>
                   </div>
                 </div>
               )}
@@ -436,7 +441,7 @@ function CustomersContent({ activeShop }) {
                         : 'border-transparent text-slate-500 hover:text-slate-800'
                     }`}
                   >
-                    {tab.label}
+                    {tab.id === 'profile' ? s.profile : tab.id === 'ledger' ? s.ledger : tab.id === 'advance' ? s.advance : s.warranty}
                   </button>
                 ))}
               </div>
@@ -446,7 +451,7 @@ function CustomersContent({ activeShop }) {
                 <form onSubmit={handleUpdateProfile} className="space-y-4">
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Full Name</label>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">{s.fullName}</label>
                       <input
                         type="text"
                         value={profileForm.full_name || ''}
@@ -455,7 +460,7 @@ function CustomersContent({ activeShop }) {
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Mobile</label>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">{s.mobile}</label>
                       <input
                         type="tel"
                         value={profileForm.mobile || ''}
@@ -464,7 +469,7 @@ function CustomersContent({ activeShop }) {
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">WhatsApp No</label>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">{language === 'mr' ? 'व्हॉट्सअॅप क्रमांक' : 'WhatsApp No'}</label>
                       <input
                         type="tel"
                         value={profileForm.whatsapp_no || ''}
@@ -473,7 +478,7 @@ function CustomersContent({ activeShop }) {
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Village / City</label>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">{s.villageCity}</label>
                       <input
                         type="text"
                         value={profileForm.village_city || ''}
@@ -482,7 +487,7 @@ function CustomersContent({ activeShop }) {
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">GSTIN</label>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">{tr("GSTIN")}</label>
                       <input
                         type="text"
                         value={profileForm.gstin || ''}
@@ -493,7 +498,7 @@ function CustomersContent({ activeShop }) {
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Credit Limit (₹)</label>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Credit Limit (₹)")}</label>
                       <input
                         type="number"
                         value={profileForm.credit_limit ?? 0}
@@ -509,7 +514,7 @@ function CustomersContent({ activeShop }) {
                       type="submit"
                       className="rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white cursor-pointer"
                     >
-                      Save Profile
+                      {s.saveProfile}
                     </button>
                   </div>
                 </form>
@@ -520,25 +525,25 @@ function CustomersContent({ activeShop }) {
                 <div className="space-y-4">
                   <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
                     <div className="rounded-lg bg-slate-50 border border-slate-200 p-3">
-                      <p className="text-slate-500">0-30 Days</p>
+                      <p className="text-slate-500">{tr("0-30 Days")}</p>
                       <p className="text-base font-bold text-slate-900">
                         ₹{Number(ledgerData.ageing?.bucket_0_30 || 0).toLocaleString('en-IN')}
                       </p>
                     </div>
                     <div className="rounded-lg bg-amber-50 border border-amber-200 p-3">
-                      <p className="text-amber-700">31-60 Days</p>
+                      <p className="text-amber-700">{tr("31-60 Days")}</p>
                       <p className="text-base font-bold text-amber-900">
                         ₹{Number(ledgerData.ageing?.bucket_31_60 || 0).toLocaleString('en-IN')}
                       </p>
                     </div>
                     <div className="rounded-lg bg-orange-50 border border-orange-200 p-3">
-                      <p className="text-orange-700">61-90 Days</p>
+                      <p className="text-orange-700">{tr("61-90 Days")}</p>
                       <p className="text-base font-bold text-orange-900">
                         ₹{Number(ledgerData.ageing?.bucket_61_90 || 0).toLocaleString('en-IN')}
                       </p>
                     </div>
                     <div className="rounded-lg bg-red-50 border border-red-200 p-3">
-                      <p className="text-red-700">90+ Days</p>
+                      <p className="text-red-700">{tr("90+ Days")}</p>
                       <p className="text-base font-bold text-red-900">
                         ₹{Number(ledgerData.ageing?.bucket_90_plus || 0).toLocaleString('en-IN')}
                       </p>
@@ -548,19 +553,17 @@ function CustomersContent({ activeShop }) {
                   <table className="w-full text-xs text-left border border-slate-200 rounded-lg overflow-hidden">
                     <thead className="bg-slate-50 text-slate-500 uppercase">
                       <tr>
-                        <th className="px-3 py-2">Date</th>
-                        <th className="px-3 py-2">Particulars</th>
-                        <th className="px-3 py-2">Debit (₹)</th>
-                        <th className="px-3 py-2">Credit (₹)</th>
-                        <th className="px-3 py-2">Balance (₹)</th>
+                        <th className="px-3 py-2">{tr("Date")}</th>
+                        <th className="px-3 py-2">{tr("Particulars")}</th>
+                        <th className="px-3 py-2">{tr("Debit (₹)")}</th>
+                        <th className="px-3 py-2">{tr("Credit (₹)")}</th>
+                        <th className="px-3 py-2">{tr("Balance (₹)")}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {ledgerData.entries.length === 0 ? (
                         <tr>
-                          <td colSpan={5} className="px-3 py-4 text-center text-slate-500">
-                            No ledger entries yet.
-                          </td>
+                          <td colSpan={5} className="px-3 py-4 text-center text-slate-500">{tr("No ledger entries yet.")}</td>
                         </tr>
                       ) : (
                         ledgerData.entries.map((le) => (
@@ -585,7 +588,7 @@ function CustomersContent({ activeShop }) {
                 <div className="space-y-4">
                   <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-4 flex items-center justify-between">
                     <div>
-                      <p className="text-xs font-medium text-emerald-700 uppercase">Current Advance Balance</p>
+                      <p className="text-xs font-medium text-emerald-700 uppercase">{tr("Current Advance Balance")}</p>
                       <p className="text-2xl font-bold text-emerald-900">
                         ₹{Number(selectedCustomer.advance_balance || 0).toLocaleString('en-IN')}
                       </p>
@@ -594,18 +597,18 @@ function CustomersContent({ activeShop }) {
 
                   <form onSubmit={handleAdvanceSubmit} className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Action</label>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Action")}</label>
                       <select
                         value={advForm.action}
                         onChange={(e) => setAdvForm({ ...advForm, action: e.target.value })}
                         className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
                       >
-                        <option value="ADD_ADVANCE">Receive Advance</option>
-                        <option value="REFUND_ADVANCE">Issue Refund</option>
+                        <option value="ADD_ADVANCE">{tr("Receive Advance")}</option>
+                        <option value="REFUND_ADVANCE">{tr("Issue Refund")}</option>
                       </select>
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Amount (₹)</label>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Amount (₹)")}</label>
                       <input
                         type="number"
                         required
@@ -616,24 +619,22 @@ function CustomersContent({ activeShop }) {
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Mode</label>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Mode")}</label>
                       <select
                         value={advForm.payment_mode}
                         onChange={(e) => setAdvForm({ ...advForm, payment_mode: e.target.value })}
                         className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
                       >
-                        <option value="CASH">Cash</option>
-                        <option value="UPI">UPI</option>
-                        <option value="BANK_TRANSFER">Bank Transfer</option>
-                        <option value="CARD">Card</option>
+                        <option value="CASH">{tr("Cash")}</option>
+                        <option value="UPI">{tr("UPI")}</option>
+                        <option value="BANK_TRANSFER">{tr("Bank Transfer")}</option>
+                        <option value="CARD">{tr("Card")}</option>
                       </select>
                     </div>
                     <button
                       type="submit"
                       className="rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white cursor-pointer"
-                    >
-                      Submit
-                    </button>
+                    >{tr("Submit")}</button>
                   </form>
                 </div>
               )}
@@ -643,18 +644,16 @@ function CustomersContent({ activeShop }) {
                 <table className="w-full text-xs text-left border border-slate-200 rounded-lg overflow-hidden">
                   <thead className="bg-slate-50 text-slate-500 uppercase">
                     <tr>
-                      <th className="px-3 py-2">Frame No</th>
-                      <th className="px-3 py-2">Cycle Model</th>
-                      <th className="px-3 py-2">Expiry Date</th>
-                      <th className="px-3 py-2">Status</th>
+                      <th className="px-3 py-2">{tr("Frame No")}</th>
+                      <th className="px-3 py-2">{tr("Cycle Model")}</th>
+                      <th className="px-3 py-2">{tr("Expiry Date")}</th>
+                      <th className="px-3 py-2">{tr("Status")}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {warranties.length === 0 ? (
                       <tr>
-                        <td colSpan={4} className="px-3 py-4 text-center text-slate-500">
-                          No warranty records yet.
-                        </td>
+                        <td colSpan={4} className="px-3 py-4 text-center text-slate-500">{tr("No warranty records yet.")}</td>
                       </tr>
                     ) : (
                       warranties.map((w) => (
@@ -680,7 +679,7 @@ function CustomersContent({ activeShop }) {
           <div className="w-full max-w-md bg-white h-full overflow-y-auto p-6 shadow-xl flex flex-col justify-between">
             <div>
               <div className="flex items-center justify-between pb-4 border-b border-slate-200">
-                <h3 className="text-lg font-bold text-slate-900">Add Customer</h3>
+                <h3 className="text-lg font-bold text-slate-900">{tr("Add Customer")}</h3>
                 <button
                   type="button"
                   onClick={() => setAddDrawerOpen(false)}
@@ -691,19 +690,19 @@ function CustomersContent({ activeShop }) {
               </div>
               <form id="add-cust-form" onSubmit={handleCreateCustomer} className="mt-4 space-y-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Full Name *</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Full Name *")}</label>
                   <input
                     type="text"
                     required
                     value={newCust.full_name}
                     onChange={(e) => setNewCust({ ...newCust, full_name: e.target.value })}
-                    placeholder="e.g. Mahesh Deshmukh"
+                    placeholder={tr("e.g. Mahesh Deshmukh")}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                   />
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Mobile *</label>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Mobile *")}</label>
                     <input
                       type="tel"
                       required
@@ -716,7 +715,7 @@ function CustomersContent({ activeShop }) {
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Village / City</label>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Village / City")}</label>
                     <input
                       type="text"
                       value={newCust.village_city}
@@ -727,7 +726,7 @@ function CustomersContent({ activeShop }) {
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Credit Limit (₹)</label>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Credit Limit (₹)")}</label>
                     <input
                       type="number"
                       value={newCust.credit_limit}
@@ -736,7 +735,7 @@ function CustomersContent({ activeShop }) {
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Opening Udhar (₹)</label>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Opening Udhar (₹)")}</label>
                     <input
                       type="number"
                       value={newCust.opening_balance}
@@ -753,16 +752,12 @@ function CustomersContent({ activeShop }) {
                 type="button"
                 onClick={() => setAddDrawerOpen(false)}
                 className="flex-1 rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 cursor-pointer"
-              >
-                Cancel
-              </button>
+              >{tr("Cancel")}</button>
               <button
                 type="submit"
                 form="add-cust-form"
                 className="flex-1 rounded-lg bg-[#0F3D91] px-4 py-2 text-sm font-semibold text-white cursor-pointer"
-              >
-                Create Customer
-              </button>
+              >{tr("Create Customer")}</button>
             </div>
           </div>
         </div>
@@ -772,42 +767,38 @@ function CustomersContent({ activeShop }) {
       {mergeModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
           <form onSubmit={handleMerge} className="bg-white rounded-xl max-w-md w-full p-6 space-y-3.5 shadow-xl">
-            <h3 className="text-lg font-bold text-slate-900">Merge Duplicate Customers</h3>
+            <h3 className="text-lg font-bold text-slate-900">{tr("Merge Duplicate Customers")}</h3>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Duplicate (Source)</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Duplicate (Source)")}</label>
               <select
                 required
                 value={mergeForm.source_customer_id}
                 onChange={(e) => setMergeForm({ ...mergeForm, source_customer_id: e.target.value })}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
               >
-                <option value="">Select duplicate</option>
+                <option value="">{tr("Select duplicate")}</option>
                 {customers.map((c) => (
                   <option key={c.id} value={c.id}>{c.full_name} ({c.mobile})</option>
                 ))}
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Primary (Target)</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Primary (Target)")}</label>
               <select
                 required
                 value={mergeForm.target_customer_id}
                 onChange={(e) => setMergeForm({ ...mergeForm, target_customer_id: e.target.value })}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
               >
-                <option value="">Select primary</option>
+                <option value="">{tr("Select primary")}</option>
                 {customers.map((c) => (
                   <option key={c.id} value={c.id}>{c.full_name} ({c.mobile})</option>
                 ))}
               </select>
             </div>
             <div className="flex justify-end gap-2 pt-2">
-              <button type="button" onClick={() => setMergeModalOpen(false)} className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 cursor-pointer">
-                Cancel
-              </button>
-              <button type="submit" className="rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white cursor-pointer">
-                Merge Now
-              </button>
+              <button type="button" onClick={() => setMergeModalOpen(false)} className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 cursor-pointer">{tr("Cancel")}</button>
+              <button type="submit" className="rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white cursor-pointer">{tr("Merge Now")}</button>
             </div>
           </form>
         </div>
@@ -818,7 +809,7 @@ function CustomersContent({ activeShop }) {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
           <div className="bg-white rounded-xl max-w-md w-full p-6 space-y-4 shadow-xl">
             <div className="flex items-center justify-between">
-              <h3 className="text-lg font-bold text-slate-900">Customer CSV Import / Export</h3>
+              <h3 className="text-lg font-bold text-slate-900">{tr("Customer CSV Import / Export")}</h3>
               <button type="button" onClick={() => setCsvModalOpen(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
@@ -828,12 +819,10 @@ function CustomersContent({ activeShop }) {
               onClick={handleExportCsv}
               className="w-full flex items-center justify-center gap-2 rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
-              <Download className="w-4 h-4" />
-              Export Customer Directory CSV
-            </button>
+              <Download className="w-4 h-4" />{tr("Export Customer Directory CSV")}</button>
             <label className="flex items-center justify-center gap-2 rounded-lg border-2 border-dashed border-slate-300 p-5 text-xs font-medium text-slate-600 hover:border-[#0F3D91] cursor-pointer">
               <Upload className="w-4 h-4 text-[#0F3D91]" />
-              <span>Upload CSV (full_name,mobile,village_city,state)</span>
+              <span>{tr("Upload CSV (full_name,mobile,village_city,state)")}</span>
               <input type="file" accept=".csv" onChange={handleCsvUpload} className="hidden" />
             </label>
           </div>

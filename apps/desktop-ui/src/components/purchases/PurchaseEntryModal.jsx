@@ -14,6 +14,8 @@ import {
 import apiClient from '../../api/client';
 import { formatINR } from '../../utils/formatters';
 import { INDIAN_STATES_AND_UTS } from '../../utils/indianStates';
+import { useLanguage } from '../../i18n/LanguageContext';
+import { REMAINING_STRINGS } from '../../i18n/remainingStrings';
 
 function makeEmptyItem() {
   return {
@@ -46,6 +48,8 @@ export default function PurchaseEntryModal({
   models = [],
   variants = [],
 }) {
+  const { language } = useLanguage();
+  const s = REMAINING_STRINGS[language].purchases;
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');

@@ -122,7 +122,7 @@ export default function BulkQrPrintModal({ units = [], activeShop, onClose }) {
         </div>
 
         {/* Printable Preview Area */}
-        <div id="bulk-qr-print-area" className="p-6 overflow-y-auto bg-slate-100 print:bg-white print:p-2">
+        <div id="bulk-qr-print-area" data-bulk-qr-print="true" className="p-6 overflow-y-auto bg-slate-100 print:bg-white print:p-2">
           {isThermal ? (
             <div className="flex flex-col items-center gap-4 print:gap-0">
               {units.map((u) => {

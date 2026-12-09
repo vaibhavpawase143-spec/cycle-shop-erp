@@ -4,8 +4,13 @@ import { ArrowLeft, ArrowRight, FileText, Plus, X } from 'lucide-react';
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
 import { formatINR, formatIndianDate } from '../utils/formatters';
+import { useLanguage } from '../i18n/LanguageContext';
+import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
 
 function QuotationsContent({ activeShop }) {
+  const { language } = useLanguage();
+  const s = REMAINING_STRINGS[language].quotations;
+  const tr = (value) => remainingText(s, value);
   const navigate = useNavigate();
   const shopId = activeShop?.id || '';
 
@@ -78,7 +83,7 @@ function QuotationsContent({ activeShop }) {
       setCreateOpen(false);
       loadAll();
     } catch (err) {
-      alert(err.response?.data?.error || 'Failed to create quotation');
+      alert(err.response?.data?.error || tr("Failed to create quotation"));
     }
   }
 
@@ -93,7 +98,7 @@ function QuotationsContent({ activeShop }) {
         gst_rate: Number(it.gst_rate) || 5,
       }));
       if (items.some((i) => !i.cycle_unit_id)) {
-        alert('Please select an available Frame Number for every item.');
+        alert(tr("Please select an available Frame Number for every item."));
         setConverting(false);
         return;
       }
@@ -106,7 +111,7 @@ function QuotationsContent({ activeShop }) {
       setConvertModal(null);
       navigate('/sales');
     } catch (err) {
-      alert(err.response?.data?.error || 'Failed to convert quotation');
+      alert(err.response?.data?.error || tr("Failed to convert quotation"));
     } finally {
       setConverting(false);
     }
@@ -120,8 +125,8 @@ function QuotationsContent({ activeShop }) {
             <ArrowLeft className="w-4 h-4" />
           </Link>
           <div>
-            <h2 className="text-base font-bold text-slate-900">Quotations &amp; Estimates</h2>
-            <p className="text-xs text-slate-500">Create customer estimates and 1-click convert to live Frame-locked Invoice</p>
+            <h2 className="text-base font-bold text-slate-900">{s.title}</h2>
+            <p className="text-xs text-slate-500">{s.subtitle}</p>
           </div>
         </div>
         <button
@@ -129,27 +134,27 @@ function QuotationsContent({ activeShop }) {
           onClick={() => setCreateOpen(true)}
           className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
         >
-          <Plus className="w-3.5 h-3.5" /> New Quotation
+          <Plus className="w-3.5 h-3.5" /> {s.newQuotation}
         </button>
       </div>
 
       <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
         {loading ? (
-          <p className="text-xs text-slate-500 p-10 text-center">Loading quotations...</p>
+          <p className="text-xs text-slate-500 p-10 text-center">{tr("Loading quotations...")}</p>
         ) : quotations.length === 0 ? (
-          <p className="text-xs text-slate-500 p-10 text-center">No quotations created yet.</p>
+          <p className="text-xs text-slate-500 p-10 text-center">{tr("No quotations created yet.")}</p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase text-[11px]">
                 <tr>
-                  <th className="py-3 px-4">Quotation #</th>
-                  <th className="py-3 px-4">Customer</th>
-                  <th className="py-3 px-4">Date &amp; Validity</th>
-                  <th className="py-3 px-4">Items</th>
-                  <th className="py-3 px-4 text-right">Estimate Total</th>
-                  <th className="py-3 px-4">Status</th>
-                  <th className="py-3 px-4 text-right">Action</th>
+                  <th className="py-3 px-4">{tr("Quotation #")}</th>
+                  <th className="py-3 px-4">{tr("Customer")}</th>
+                  <th className="py-3 px-4">{tr("Date & Validity")}</th>
+                  <th className="py-3 px-4">{tr("Items")}</th>
+                  <th className="py-3 px-4 text-right">{tr("Estimate Total")}</th>
+                  <th className="py-3 px-4">{tr("Status")}</th>
+                  <th className="py-3 px-4 text-right">{tr("Action")}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -162,7 +167,7 @@ function QuotationsContent({ activeShop }) {
                     </td>
                     <td className="py-3 px-4">
                       <p>{formatIndianDate(q.quotation_date)}</p>
-                      {q.valid_until && <p className="text-[11px] text-slate-500">Valid till {formatIndianDate(q.valid_until)}</p>}
+                      {q.valid_until && <p className="text-[11px] text-slate-500">{tr("Valid till")}{' '}{formatIndianDate(q.valid_until)}</p>}
                     </td>
                     <td className="py-3 px-4">
                       {(q.items_json || []).map((it, i) => (
@@ -182,7 +187,7 @@ function QuotationsContent({ activeShop }) {
                             : 'bg-slate-100 text-slate-600'
                         }`}
                       >
-                        {q.status}
+                        {tr(q.status)}
                       </span>
                     </td>
                     <td className="py-3 px-4 text-right">
@@ -194,8 +199,7 @@ function QuotationsContent({ activeShop }) {
                             setSelectedUnits({});
                           }}
                           className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 cursor-pointer"
-                        >
-                          Convert to Bill <ArrowRight className="w-3 h-3" />
+                        >{tr("Convert to Bill")}<ArrowRight className="w-3 h-3" />
                         </button>
                       )}
                     </td>
@@ -217,8 +221,7 @@ function QuotationsContent({ activeShop }) {
           >
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-                <FileText className="w-4 h-4 text-[#0F3D91]" /> New Cycle Quotation
-              </h3>
+                <FileText className="w-4 h-4 text-[#0F3D91]" />{tr("New Cycle Quotation")}</h3>
               <button type="button" onClick={() => setCreateOpen(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
@@ -226,20 +229,20 @@ function QuotationsContent({ activeShop }) {
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Customer (Optional)</label>
+                <label className="block font-semibold text-slate-700 mb-1">{tr("Customer (Optional)")}</label>
                 <select
                   value={qForm.customer_id}
                   onChange={(e) => setQForm({ ...qForm, customer_id: e.target.value })}
                   className="w-full rounded-lg border border-slate-300 px-2.5 py-2"
                 >
-                  <option value="">Walk-in Customer</option>
+                  <option value="">{tr("Walk-in Customer")}</option>
                   {customers.map((c) => (
                     <option key={c.id} value={c.id}>{c.full_name} ({c.mobile})</option>
                   ))}
                 </select>
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Valid Until</label>
+                <label className="block font-semibold text-slate-700 mb-1">{tr("Valid Until")}</label>
                 <input
                   type="date"
                   value={qForm.valid_until}
@@ -250,7 +253,7 @@ function QuotationsContent({ activeShop }) {
             </div>
 
             <div className="space-y-2">
-              <label className="block font-semibold text-slate-700">Cycle Variant &amp; Quoted Price</label>
+              <label className="block font-semibold text-slate-700">{tr("Cycle Variant & Quoted Price")}</label>
               {qForm.items.map((it, idx) => (
                 <div key={idx} className="grid grid-cols-12 gap-2">
                   <select
@@ -274,7 +277,7 @@ function QuotationsContent({ activeShop }) {
                     }}
                     className="col-span-7 rounded-lg border border-slate-300 px-2 py-1.5"
                   >
-                    <option value="">Select Variant</option>
+                    <option value="">{tr("Select Variant")}</option>
                     {variants.map((v) => (
                       <option key={v.id} value={v.id}>
                         {v.model_name} — {v.sku_code || v.sku} ({v.color})
@@ -292,7 +295,7 @@ function QuotationsContent({ activeShop }) {
                       }))
                     }
                     className="col-span-3 rounded-lg border border-slate-300 px-2 py-1.5"
-                    placeholder="Price ₹"
+                    placeholder={tr("Price ₹")}
                   />
                   <input
                     type="number"
@@ -305,7 +308,7 @@ function QuotationsContent({ activeShop }) {
                       }))
                     }
                     className="col-span-2 rounded-lg border border-slate-300 px-2 py-1.5"
-                    placeholder="GST %"
+                    placeholder={tr("GST %")}
                   />
                 </div>
               ))}
@@ -315,17 +318,13 @@ function QuotationsContent({ activeShop }) {
               rows={2}
               value={qForm.notes}
               onChange={(e) => setQForm({ ...qForm, notes: e.target.value })}
-              placeholder="Quotation notes..."
+              placeholder={tr("Quotation notes...")}
               className="w-full rounded-lg border border-slate-300 px-3 py-2"
             />
 
             <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setCreateOpen(false)} className="rounded-lg border border-slate-300 px-3 py-1.5 font-semibold cursor-pointer">
-                Cancel
-              </button>
-              <button type="submit" className="rounded-lg bg-[#0F3D91] px-4 py-1.5 font-semibold text-white cursor-pointer">
-                Save Quotation
-              </button>
+              <button type="button" onClick={() => setCreateOpen(false)} className="rounded-lg border border-slate-300 px-3 py-1.5 font-semibold cursor-pointer">{tr("Cancel")}</button>
+              <button type="submit" className="rounded-lg bg-[#0F3D91] px-4 py-1.5 font-semibold text-white cursor-pointer">{tr("Save Quotation")}</button>
             </div>
           </form>
         </div>
@@ -340,9 +339,7 @@ function QuotationsContent({ activeShop }) {
             className="bg-white rounded-2xl border border-slate-200 max-w-lg w-full p-5 space-y-4 text-xs shadow-2xl"
           >
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-              <h3 className="text-sm font-bold text-slate-900">
-                Convert {convertModal.quotation_no} to Live Invoice
-              </h3>
+              <h3 className="text-sm font-bold text-slate-900">{tr("Convert")}{convertModal.quotation_no}{tr("to Live Invoice")}</h3>
               <button type="button" onClick={() => setConvertModal(null)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
@@ -364,7 +361,7 @@ function QuotationsContent({ activeShop }) {
                       onChange={(e) => setSelectedUnits({ ...selectedUnits, [idx]: e.target.value })}
                       className="w-full rounded-lg border border-slate-300 px-2.5 py-2 font-mono"
                     >
-                      <option value="">Assign Available Frame Number *</option>
+                      <option value="">{tr("Assign Available Frame Number *")}</option>
                       {matchingUnits.map((u) => (
                         <option key={u.id} value={u.id}>
                           {u.frame_number} ({u.model_name} • {u.color})
@@ -377,15 +374,13 @@ function QuotationsContent({ activeShop }) {
             </div>
 
             <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setConvertModal(null)} className="rounded-lg border border-slate-300 px-3 py-1.5 font-semibold cursor-pointer">
-                Cancel
-              </button>
+              <button type="button" onClick={() => setConvertModal(null)} className="rounded-lg border border-slate-300 px-3 py-1.5 font-semibold cursor-pointer">{tr("Cancel")}</button>
               <button
                 type="submit"
                 disabled={converting}
                 className="rounded-lg bg-emerald-600 px-4 py-1.5 font-semibold text-white hover:bg-emerald-700 cursor-pointer"
               >
-                {converting ? 'Converting...' : 'Confirm & Generate Invoice'}
+                {converting ? tr("Converting...") : tr("Confirm & Generate Invoice")}
               </button>
             </div>
           </form>

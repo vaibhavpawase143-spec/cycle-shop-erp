@@ -18,6 +18,8 @@ import {
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
+import { useLanguage } from '../i18n/LanguageContext';
+import { POS_STRINGS } from '../i18n/posStrings';
 import { formatINR } from '../utils/formatters';
 import { buildSmsInvoiceUrl, buildWhatsAppInvoiceUrl, parseScannedUnitCode } from '../utils/barcodeAndWhatsapp';
 import InvoicePrintModal from '../components/sales/InvoicePrintModal';
@@ -44,6 +46,8 @@ function createEmptyManualRow(billingMode = 'GST') {
 
 function PosBillingContent({ activeShop }) {
   const navigate = useNavigate();
+  const { language } = useLanguage();
+  const t = POS_STRINGS[language] || POS_STRINGS.en;
   const [searchParams, setSearchParams] = useSearchParams();
   const shopId = activeShop?.id || '';
   const formRef = useRef(null);
@@ -668,7 +672,7 @@ function PosBillingContent({ activeShop }) {
       window.dispatchEvent(new Event('cyclepro:data-updated'));
       loadBillingContext(invoiceType);
     } catch (err) {
-      setError(err.response?.data?.error || 'Failed to save invoice');
+      setError(err.response?.data?.error || (language === 'mr' ? 'पावती जतन करता आली नाही' : 'Failed to save invoice'));
     } finally {
       setSubmitting(false);
     }
@@ -686,9 +690,9 @@ function PosBillingContent({ activeShop }) {
             <ArrowLeft className="w-4 h-4" />
           </Link>
           <div>
-            <h2 className="text-base font-bold text-slate-900">POS &amp; Cycle Billing ({invoiceNo})</h2>
+            <h2 className="text-base font-bold text-slate-900">{t.title} ({invoiceNo})</h2>
             <p className="text-xs text-slate-500">
-              Type Brand/Model to auto-fill &bull; Use &uarr;/&darr; + Enter to select &amp; jump to next field
+              {t.subtitle}
             </p>
           </div>
         </div>
@@ -714,9 +718,9 @@ function PosBillingContent({ activeShop }) {
             onChange={(e) => setBillingMode(e.target.value)}
             className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold"
           >
-            <option value="GST">GST Tax Invoice</option>
-            <option value="COMPOSITION">Composition Bill</option>
-            <option value="NON_GST">Non-GST Bill</option>
+            <option value="GST">{t.gstInvoice}</option>
+            <option value="COMPOSITION">{t.compositionBill}</option>
+            <option value="NON_GST">{t.nonGstBill}</option>
           </select>
 
           {invoiceTemplates.length > 0 ? (
@@ -741,9 +745,9 @@ function PosBillingContent({ activeShop }) {
               onChange={(e) => setPaperSize(e.target.value)}
               className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold"
             >
-              <option value="A4">Print: A4 Invoice</option>
-              <option value="A5">Print: A5 Invoice</option>
-              <option value="THERMAL_80MM">Print: 80mm Thermal</option>
+              <option value="A4">{t.printA4}</option>
+              <option value="A5">{t.printA5}</option>
+              <option value="THERMAL_80MM">{t.printThermal}</option>
             </select>
           )}
         </div>
@@ -837,12 +841,12 @@ function PosBillingContent({ activeShop }) {
           {/* Customer Details */}
           <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-bold text-slate-800">Customer Details</span>
+              <span className="font-bold text-slate-800">{t.customerDetails}</span>
               <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 font-semibold">
                 {[
-                  { id: 'walkin', label: 'Walk-in' },
-                  { id: 'existing', label: 'Search Existing' },
-                  { id: 'new', label: '+ Quick New Customer' },
+                  { id: 'walkin', label: t.walkIn },
+                  { id: 'existing', label: t.existingCustomer },
+                  { id: 'new', label: t.newCustomer },
                 ].map((m) => (
                   <button
                     key={m.id}
@@ -880,7 +884,7 @@ function PosBillingContent({ activeShop }) {
                       }
                     }
                   }}
-                  placeholder="Type Customer Name or Mobile & press Enter to select..."
+                  placeholder={t.customerSearch}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2"
                 />
                 {customerOptions.length > 0 && (
@@ -939,7 +943,7 @@ function PosBillingContent({ activeShop }) {
                   onKeyDown={handleGenericEnterJump}
                   value={newCustomer.full_name}
                   onChange={(e) => setNewCustomer({ ...newCustomer, full_name: e.target.value })}
-                  placeholder="Full Name *"
+                  placeholder={t.fullName}
                   className="rounded-lg border border-slate-300 px-2.5 py-2"
                 />
                 <input
@@ -948,7 +952,7 @@ function PosBillingContent({ activeShop }) {
                   onKeyDown={handleGenericEnterJump}
                   value={newCustomer.mobile}
                   onChange={(e) => setNewCustomer({ ...newCustomer, mobile: e.target.value })}
-                  placeholder="10-digit Mobile *"
+                  placeholder={t.mobile}
                   className="rounded-lg border border-slate-300 px-2.5 py-2"
                 />
                 <input
@@ -956,7 +960,7 @@ function PosBillingContent({ activeShop }) {
                   onKeyDown={handleGenericEnterJump}
                   value={newCustomer.city}
                   onChange={(e) => setNewCustomer({ ...newCustomer, city: e.target.value })}
-                  placeholder="City / Village"
+                  placeholder={t.cityVillage}
                   className="rounded-lg border border-slate-300 px-2.5 py-2"
                 />
                 <input
@@ -964,7 +968,7 @@ function PosBillingContent({ activeShop }) {
                   onKeyDown={handleGenericEnterJump}
                   value={newCustomer.gstin}
                   onChange={(e) => setNewCustomer({ ...newCustomer, gstin: e.target.value.toUpperCase() })}
-                  placeholder="Customer GSTIN (B2B)"
+                  placeholder={t.customerGstin}
                   className="rounded-lg border border-slate-300 px-2.5 py-2 font-mono uppercase"
                 />
               </div>
@@ -977,7 +981,7 @@ function PosBillingContent({ activeShop }) {
               <div className="flex items-center gap-2 font-bold text-slate-800">
                 <Bike className="w-4 h-4 text-[#0F3D91]" />
                 <span>
-                  Billing Cart ({activeRows.length} {activeRows.length === 1 ? 'Cycle' : 'Cycles'} &bull; PCS)
+                  {t.billingCart} ({activeRows.length} {activeRows.length === 1 ? 'Cycle' : 'Cycles'} &bull; PCS)
                 </span>
               </div>
 
@@ -992,7 +996,7 @@ function PosBillingContent({ activeShop }) {
                   }`}
                 >
                   <PackageSearch className="w-3.5 h-3.5" />
-                  Select From Stock ({availableUnits.length})
+                  {t.selectStock} ({availableUnits.length})
                 </button>
                 <button
                   type="button"
@@ -1000,7 +1004,7 @@ function PosBillingContent({ activeShop }) {
                   className="inline-flex items-center gap-1 rounded-lg bg-[#0F3D91] px-3 py-1.5 font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  Add Cycle Row
+                  {t.addCycle}
                 </button>
               </div>
             </div>
@@ -1018,7 +1022,7 @@ function PosBillingContent({ activeShop }) {
                         if (availableUnits.length > 0) addUnitToCart(availableUnits[0]);
                       }
                     }}
-                    placeholder="Search available stock by Frame No, Model, Brand, or Battery No..."
+                    placeholder={t.stockSearch}
                     className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 py-1.5 text-xs focus:border-[#0F3D91] focus:outline-none"
                   />
                 </div>
@@ -1059,11 +1063,11 @@ function PosBillingContent({ activeShop }) {
               <table className="w-full text-left">
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase text-[10px]">
                   <tr>
-                    <th className="py-2.5 px-3">Cycle Details (Brand / Model / Frame No.)</th>
-                    <th className="py-2.5 px-2">Price (₹)</th>
-                    <th className="py-2.5 px-2">Disc (₹)</th>
-                    <th className="py-2.5 px-2">GST %</th>
-                    <th className="py-2.5 px-3 text-right">Line Total</th>
+                    <th className="py-2.5 px-3">{t.cycleDetails}</th>
+                    <th className="py-2.5 px-2">{t.price}</th>
+                    <th className="py-2.5 px-2">{t.discount}</th>
+                    <th className="py-2.5 px-2">{t.gst}</th>
+                    <th className="py-2.5 px-3 text-right">{t.lineTotal}</th>
                     <th className="py-2.5 px-2" />
                   </tr>
                 </thead>
@@ -1146,7 +1150,7 @@ function PosBillingContent({ activeShop }) {
                                     setActiveDropdown({ rowIdx: idx, field: 'brand', highlightIdx: 0, hasNavigated: false });
                                   }}
                                   onKeyDown={(e) => handleRowAutocompleteKeyDown(e, 'brand')}
-                                  placeholder="Brand (e.g. Hero)"
+                                  placeholder={t.brandExample}
                                   className="rounded border border-slate-300 px-2 py-1.5 text-xs"
                                 />
                                 <input
@@ -1167,7 +1171,7 @@ function PosBillingContent({ activeShop }) {
                                     setActiveDropdown({ rowIdx: idx, field: 'model', highlightIdx: 0, hasNavigated: false });
                                   }}
                                   onKeyDown={(e) => handleRowAutocompleteKeyDown(e, 'model')}
-                                  placeholder={row.brand_name ? `${row.brand_name} Model...` : 'Model (e.g. Sprint 26T)'}
+                                  placeholder={row.brand_name ? `${row.brand_name} ${language === 'mr' ? 'मॉडेल...' : 'Model...'}` : t.modelExample}
                                   className="rounded border border-slate-300 px-2 py-1.5 text-xs font-medium"
                                 />
                               </div>
@@ -1272,7 +1276,7 @@ function PosBillingContent({ activeShop }) {
                                     setActiveDropdown({ rowIdx: idx, field: 'frame', highlightIdx: 0, hasNavigated: false });
                                   }}
                                   onKeyDown={(e) => handleRowAutocompleteKeyDown(e, 'frame')}
-                                  placeholder="Frame No. (Auto)"
+                                  placeholder={t.frameAuto}
                                   className="flex-1 min-w-[120px] rounded border border-slate-300 px-2 py-1 text-[11px] font-mono uppercase"
                                 />
                                 <input
@@ -1280,7 +1284,7 @@ function PosBillingContent({ activeShop }) {
                                   onKeyDown={handleGenericEnterJump}
                                   value={row.size}
                                   onChange={(e) => updateCartRow(idx, { size: e.target.value })}
-                                  placeholder="26T"
+                                  placeholder={t.sizeExample}
                                   className="w-16 rounded border border-slate-300 px-2 py-1 text-[11px]"
                                 />
                                 <button
@@ -1296,7 +1300,7 @@ function PosBillingContent({ activeShop }) {
                                       ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
                                       : 'border-slate-300 text-slate-600'
                                   }`}
-                                  title="Toggle E-Cycle (HSN 87116010)"
+                                  title={t.toggleECycle}
                                 >
                                   <Zap className="w-3 h-3" />
                                   {row.is_electric ? 'E-Cycle' : 'Cycle'}
@@ -1309,7 +1313,7 @@ function PosBillingContent({ activeShop }) {
                                     onKeyDown={handleGenericEnterJump}
                                     value={row.battery_no}
                                     onChange={(e) => updateCartRow(idx, { battery_no: e.target.value })}
-                                    placeholder="Battery Serial (Opt.)"
+                                    placeholder={t.batteryOptional}
                                     className="rounded border border-slate-300 px-2 py-1 text-[11px] font-mono"
                                   />
                                   <input
@@ -1317,7 +1321,7 @@ function PosBillingContent({ activeShop }) {
                                     onKeyDown={handleGenericEnterJump}
                                     value={row.motor_no}
                                     onChange={(e) => updateCartRow(idx, { motor_no: e.target.value })}
-                                    placeholder="Motor Serial (Opt.)"
+                                    placeholder={t.motorOptional}
                                     className="rounded border border-slate-300 px-2 py-1 text-[11px] font-mono"
                                   />
                                 </div>
@@ -1406,22 +1410,22 @@ function PosBillingContent({ activeShop }) {
           <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
             <h3 className="font-bold text-slate-900 flex items-center gap-1.5">
               <CreditCard className="w-4 h-4 text-[#0F3D91]" />
-              Bill Summary &amp; Split Payment
+              {t.billSummary}
             </h3>
 
             <div className="space-y-2 border-b border-slate-200 pb-3">
               <div className="flex justify-between">
-                <span className="text-slate-600">Subtotal:</span>
+                <span className="text-slate-600">{t.subtotal}:</span>
                 <span className="font-semibold tabular-nums">{formatINR(subtotal, { decimals: 2 })}</span>
               </div>
               {itemDiscounts > 0 && (
                 <div className="flex justify-between text-emerald-700">
-                  <span>Item Discounts:</span>
+                  <span>{t.itemDiscounts}:</span>
                   <span className="tabular-nums">-{formatINR(itemDiscounts, { decimals: 2 })}</span>
                 </div>
               )}
               <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-600">Bill Discount:</span>
+                <span className="text-slate-600">{t.billDiscount}:</span>
                 <div className="flex gap-1">
                   <select
                     value={discountType}
@@ -1445,7 +1449,7 @@ function PosBillingContent({ activeShop }) {
                 </div>
               </div>
               <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-600">Fitting / Delivery (+):</span>
+                <span className="text-slate-600">{t.fittingDelivery}</span>
                 <input
                   type="number"
                   min={0}
@@ -1468,7 +1472,7 @@ function PosBillingContent({ activeShop }) {
               )}
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
-                  <span className="text-slate-600">Round Off:</span>
+                  <span className="text-slate-600">{t.roundOff}:</span>
                   <button
                     type="button"
                     onClick={() => {
@@ -1492,7 +1496,7 @@ function PosBillingContent({ activeShop }) {
                 />
               </div>
               <div className="flex justify-between text-base font-extrabold text-slate-900 pt-2 border-t border-slate-200">
-                <span>Grand Total:</span>
+                <span>{t.grandTotal}:</span>
                 <span className="tabular-nums">{formatINR(grandTotal, { decimals: 2 })}</span>
               </div>
             </div>
@@ -1500,7 +1504,7 @@ function PosBillingContent({ activeShop }) {
             {/* Split Payments */}
             <div className="space-y-2.5">
               <div className="flex items-center justify-between">
-                <span className="font-bold text-slate-700">Payment Split</span>
+                <span className="font-bold text-slate-700">{t.paymentSplit}</span>
                 <button
                   type="button"
                   onClick={() =>
@@ -1514,12 +1518,12 @@ function PosBillingContent({ activeShop }) {
                   }
                   className="text-[11px] font-semibold text-[#0F3D91] hover:underline cursor-pointer"
                 >
-                  Fill Full Cash
+                  {t.fillCash}
                 </button>
               </div>
 
               <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-600">Cash (₹):</span>
+                <span className="text-slate-600">{t.cash}:</span>
                 <input
                   type="number"
                   min={0}
@@ -1535,7 +1539,7 @@ function PosBillingContent({ activeShop }) {
 
               <div className="space-y-1">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-slate-600">UPI (₹):</span>
+                  <span className="text-slate-600">{t.upi}:</span>
                   <input
                     type="number"
                     min={0}
@@ -1563,7 +1567,7 @@ function PosBillingContent({ activeShop }) {
 
               <div className="space-y-1">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-slate-600">Bank Transfer (₹):</span>
+                  <span className="text-slate-600">{t.bank}:</span>
                   <input
                     type="number"
                     min={0}
@@ -1591,7 +1595,7 @@ function PosBillingContent({ activeShop }) {
 
               {Number(selectedCustomer?.advance_balance || 0) > 0 && (
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-emerald-700">Adjust Advance (₹):</span>
+                  <span className="text-emerald-700">{t.adjustAdvance}:</span>
                   <input
                     type="number"
                     min={0}
@@ -1609,7 +1613,7 @@ function PosBillingContent({ activeShop }) {
 
               <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5 flex justify-between font-bold">
                 <span className={creditUdhar > 0 ? 'text-red-700' : 'text-emerald-700'}>
-                  {creditUdhar > 0 ? 'Credit / Udhar Balance:' : 'Fully Settled'}
+                  {creditUdhar > 0 ? t.creditBalance : t.fullySettled}
                 </span>
                 <span className={`tabular-nums ${creditUdhar > 0 ? 'text-red-700' : 'text-emerald-700'}`}>
                   {formatINR(creditUdhar, { decimals: 2 })}
@@ -1663,7 +1667,7 @@ function PosBillingContent({ activeShop }) {
                     const { data } = await apiClient.post('/sales/estimations', estPayload);
                     setCreatedEstimate(data.estimation);
                   } catch (err) {
-                    setError(err.response?.data?.error || 'Failed to save estimation');
+                    setError(err.response?.data?.error || (language === 'mr' ? 'अंदाजपत्रक जतन करता आले नाही' : 'Failed to save estimation'));
                   } finally {
                     setSubmitting(false);
                   }

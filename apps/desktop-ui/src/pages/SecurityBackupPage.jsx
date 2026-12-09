@@ -15,6 +15,8 @@ import {
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
+import { useLanguage } from '../i18n/LanguageContext';
+import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
 
 const TABS = [
   { id: 'backup', label: 'Backup & Health' },
@@ -24,6 +26,9 @@ const TABS = [
 ];
 
 function SecurityBackupContent() {
+  const { language } = useLanguage();
+  const s = REMAINING_STRINGS[language].security;
+  const tr = (value, replacements) => remainingText(s, value, replacements);
   const [activeTab, setActiveTab] = useState('backup');
   const [status, setStatus] = useState(null);
   const [autoStatus, setAutoStatus] = useState(null);
@@ -83,7 +88,7 @@ function SecurityBackupContent() {
         setRestoreForm((prev) => ({ ...prev, backup_id: list[0].id }));
       }
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to load security & backup data');
+      notify('error', err.response?.data?.error || tr("Failed to load security & backup data"));
     }
   }
 
@@ -101,10 +106,13 @@ function SecurityBackupContent() {
       await loadAll();
       notify(
         'success',
-        `AES-256-GCM encrypted backup created: ${data.backup.file_name} (Cloud: ${data.backup.cloud_upload_status}).`
+        tr('AES-256-GCM encrypted backup created: {{file}} (Cloud: {{status}}).', {
+          file: data.backup.file_name,
+          status: data.backup.cloud_upload_status,
+        })
       );
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Backup creation failed');
+      notify('error', err.response?.data?.error || tr("Backup creation failed"));
     } finally {
       setRunningBackup(false);
     }
@@ -134,10 +142,13 @@ function SecurityBackupContent() {
       await loadAll();
       notify(
         'success',
-        `Google Drive linked (${data.config.linked_email} → ${data.config.drive_folder_name}).`
+        tr('Google Drive linked ({{email}} → {{folder}}).', {
+          email: data.config.linked_email,
+          folder: data.config.drive_folder_name,
+        })
       );
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to link Google Drive');
+      notify('error', err.response?.data?.error || tr("Failed to link Google Drive"));
     }
   }
 
@@ -145,9 +156,9 @@ function SecurityBackupContent() {
     try {
       await apiClient.post('/security/gdrive/disconnect');
       await loadAll();
-      notify('success', 'Google Drive disconnected.');
+      notify('success', tr("Google Drive disconnected."));
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to disconnect Google Drive');
+      notify('error', err.response?.data?.error || tr("Failed to disconnect Google Drive"));
     }
   }
 
@@ -157,10 +168,12 @@ function SecurityBackupContent() {
       await loadAll();
       notify(
         'success',
-        `Auto-Backup on Software Close turned ${nextVal ? 'ON' : 'OFF'}.`
+        tr('Auto-Backup on Software Close turned {{status}}.', {
+          status: tr(nextVal ? 'ON' : 'OFF'),
+        })
       );
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to update Auto-Backup setting');
+      notify('error', err.response?.data?.error || tr("Failed to update Auto-Backup setting"));
     }
   }
 
@@ -168,9 +181,12 @@ function SecurityBackupContent() {
     try {
       const { data } = await apiClient.post('/security/gdrive/retry-pending');
       await loadAll();
-      notify('success', `Uploaded ${data.uploaded_count} pending backup(s) to Google Drive.`);
+      notify(
+        'success',
+        tr('Uploaded {{count}} pending backup(s) to Google Drive.', { count: data.uploaded_count })
+      );
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to sync pending backups');
+      notify('error', err.response?.data?.error || tr("Failed to sync pending backups"));
     }
   }
 
@@ -181,10 +197,13 @@ function SecurityBackupContent() {
       await loadAll();
       notify(
         'success',
-        `DR Verification PASSED for ${data.backup.file_name} (SHA-256 checksum & AES-256 decryption verified).`
+        tr(
+          'DR Verification {{status}} for {{file}} (SHA-256 checksum & AES-256 decryption verified).',
+          { status: tr('PASSED'), file: data.backup.file_name }
+        )
       );
     } catch (err) {
-      notify('error', err.response?.data?.error || 'DR Verification failed');
+      notify('error', err.response?.data?.error || tr("DR Verification failed"));
     }
   }
 
@@ -200,7 +219,7 @@ function SecurityBackupContent() {
       });
       setRestorePreview(data);
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to preview backup snapshot');
+      notify('error', err.response?.data?.error || tr("Failed to preview backup snapshot"));
     }
   }
 
@@ -214,10 +233,13 @@ function SecurityBackupContent() {
       await loadAll();
       notify(
         'success',
-        `Restore executed (${data.restore_mode}): ${data.restored_records} record(s) restored.`
+        tr('Restore executed ({{mode}}): {{count}} record(s) restored.', {
+          mode: data.restore_mode,
+          count: data.restored_records,
+        })
       );
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Restore failed');
+      notify('error', err.response?.data?.error || tr("Restore failed"));
     }
   }
 
@@ -225,10 +247,8 @@ function SecurityBackupContent() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-bold text-slate-900">Backup, Restore &amp; Data Security</h2>
-          <p className="text-sm text-slate-500">
-            AES-256-GCM encrypted local snapshots, Google Drive cloud backup, Monthly DR verification &amp; tamper-proof audit trail.
-          </p>
+          <h2 className="text-2xl font-bold text-slate-900">{s.title}</h2>
+          <p className="text-sm text-slate-500">{tr("AES-256-GCM encrypted local snapshots, Google Drive cloud backup, Monthly DR verification & tamper-proof audit trail.")}</p>
         </div>
 
         <button
@@ -238,7 +258,7 @@ function SecurityBackupContent() {
           className="inline-flex items-center gap-2 rounded-lg bg-[#0F3D91] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#0c3176] disabled:opacity-60 cursor-pointer"
         >
           <DatabaseBackup className="w-4 h-4" />
-          {runningBackup ? 'Encrypting Backup...' : 'Backup Now (AES-256)'}
+          {runningBackup ? tr("Encrypting Backup...") : tr("Backup Now (AES-256)")}
         </button>
       </div>
 
@@ -272,7 +292,7 @@ function SecurityBackupContent() {
                 : 'border-transparent text-slate-500 hover:text-slate-800'
             }`}
           >
-            {tab.label}
+            {tr(tab.label)}
           </button>
         ))}
       </div>
@@ -285,36 +305,32 @@ function SecurityBackupContent() {
             <div className="bg-slate-50 rounded-xl border border-slate-200 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
               <div className="flex flex-wrap items-center gap-2.5">
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 font-semibold text-emerald-700">
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  Auto-Update: {autoStatus.auto_updater?.manifest_configured ? 'Active' : 'Not Configured'} (v
+                  <CheckCircle2 className="w-3.5 h-3.5" />{tr("Auto-Update:")}{autoStatus.auto_updater?.manifest_configured ? tr("Active") : tr("Not Configured")} (v
                   {autoStatus.current_version || '1.0.0'})
                 </span>
                 {autoStatus.auto_updater?.staged_version && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 border border-blue-200 px-2.5 py-1 font-semibold text-blue-700">
-                    v{autoStatus.auto_updater.staged_version} Ready on Restart
-                  </span>
+                    v{autoStatus.auto_updater.staged_version}{tr("Ready on Restart")}</span>
                 )}
                 {autoStatus.shop_account_type === 'REGISTERED' && autoStatus.license_status === 'ACTIVE' ? (
                   <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 border border-indigo-200 px-3 py-1 font-semibold text-indigo-700">
                     <Cloud className="w-3.5 h-3.5" />
                     {autoStatus.vps_backup?.vps_configured
-                      ? 'Oracle VPS Auto-Backup: Active'
-                      : 'Oracle VPS Auto-Backup: Not Configured'}
+                      ? tr("Oracle VPS Auto-Backup: Active")
+                      : tr("Oracle VPS Auto-Backup: Not Configured")}
                     {autoStatus.vps_backup?.vps_configured && autoStatus.vps_backup?.last_auto_backup_at
-                      ? ` • Last Auto-Synced ${new Date(autoStatus.vps_backup.last_auto_backup_at).toLocaleString()}`
+                      ? tr(' • Last Auto-Synced {{date}}', {
+                          date: new Date(autoStatus.vps_backup.last_auto_backup_at).toLocaleString(),
+                        })
                       : autoStatus.vps_backup?.vps_configured
-                        ? ' • Automatic (Every 6h & Close)'
+                        ? tr(" • Automatic (Every 6h & Close)")
                         : ''}
                   </span>
                 ) : (
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 border border-amber-200 px-3 py-1 font-semibold text-amber-800">
-                    Local Auto-Backup Only (Free Trial)
-                  </span>
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 border border-amber-200 px-3 py-1 font-semibold text-amber-800">{tr("Local Auto-Backup Only (Free Trial)")}</span>
                 )}
               </div>
-              <span className="text-[11px] text-slate-500">
-                DB Migrations: {autoStatus.applied_migrations_count || 0} applied automatically
-              </span>
+              <span className="text-[11px] text-slate-500">{tr("DB Migrations:")}{autoStatus.applied_migrations_count || 0}{tr("applied automatically")}</span>
             </div>
           )}
 
@@ -329,27 +345,19 @@ function SecurityBackupContent() {
                 {gdrive.is_connected ? <Cloud className="w-5 h-5" /> : <CloudOff className="w-5 h-5" />}
               </div>
               <div>
-                <h3 className="text-sm font-bold text-slate-900">
-                  Google Drive Cloud Backup{' '}
+                <h3 className="text-sm font-bold text-slate-900">{tr("Google Drive Cloud Backup")}{' '}
                   {gdrive.is_connected ? (
-                    <span className="ml-1 rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] text-emerald-700">
-                      Connected
-                    </span>
+                    <span className="ml-1 rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] text-emerald-700">{tr("Connected")}</span>
                   ) : (
-                    <span className="ml-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-600">
-                      Not Linked
-                    </span>
+                    <span className="ml-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-600">{tr("Not Linked")}</span>
                   )}
                 </h3>
                 {gdrive.is_connected ? (
-                  <p className="text-xs text-slate-600 mt-0.5">
-                    Account: <strong>{gdrive.linked_email}</strong> &bull; Folder:{' '}
+                  <p className="text-xs text-slate-600 mt-0.5">{tr("Account:")}<strong>{gdrive.linked_email}</strong> &bull; Folder:{' '}
                     <span className="font-mono">{gdrive.drive_folder_name}</span>
                   </p>
                 ) : (
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Link your Google Drive to automatically mirror AES-256 encrypted backups on software close.
-                  </p>
+                  <p className="text-xs text-slate-500 mt-0.5">{tr("Link your Google Drive to automatically mirror AES-256 encrypted backups on software close.")}</p>
                 )}
               </div>
             </div>
@@ -360,9 +368,7 @@ function SecurityBackupContent() {
                   type="checkbox"
                   checked={Boolean(gdrive.auto_backup_on_close)}
                   onChange={(e) => handleToggleAutoClose(e.target.checked)}
-                />
-                Auto-Backup on Software Close
-              </label>
+                />{tr("Auto-Backup on Software Close")}</label>
 
               {gdrive.is_connected ? (
                 <>
@@ -371,18 +377,14 @@ function SecurityBackupContent() {
                       type="button"
                       onClick={handleRetryPendingUploads}
                       className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
-                    >
-                      Sync Pending ({gdrive.pending_upload_count}) to Drive
-                    </button>
+                    >{tr("Sync Pending (")}{gdrive.pending_upload_count}{tr(") to Drive")}</button>
                   )}
                   <button
                     type="button"
                     onClick={handleDisconnectDrive}
                     className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 cursor-pointer"
                   >
-                    <Unlink className="w-3.5 h-3.5" />
-                    Disconnect
-                  </button>
+                    <Unlink className="w-3.5 h-3.5" />{tr("Disconnect")}</button>
                 </>
               ) : (
                 <button
@@ -390,51 +392,46 @@ function SecurityBackupContent() {
                   onClick={handleLinkGoogleDrive}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
                 >
-                  <Cloud className="w-4 h-4" />
-                  Link Google Drive
-                </button>
+                  <Cloud className="w-4 h-4" />{tr("Link Google Drive")}</button>
               )}
             </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
             <div className="bg-white rounded-xl border border-slate-200 p-4">
-              <p className="text-xs font-medium text-slate-500 uppercase">Last Local Backup</p>
+              <p className="text-xs font-medium text-slate-500 uppercase">{tr("Last Local Backup")}</p>
               <p className="text-sm font-bold text-slate-900 mt-1">
                 {status?.latest_local_backup
                   ? new Date(status.latest_local_backup.created_at).toLocaleString()
-                  : 'No backups yet'}
+                  : tr("No backups yet")}
               </p>
             </div>
             <div className="bg-white rounded-xl border border-slate-200 p-4">
-              <p className="text-xs font-medium text-slate-500 uppercase">Encryption</p>
+              <p className="text-xs font-medium text-slate-500 uppercase">{tr("Encryption")}</p>
               <p className="text-sm font-bold text-emerald-700 mt-1 flex items-center gap-1">
                 <Lock className="w-4 h-4" />
-                {status?.encryption_algo || 'AES-256-GCM'} Active
-              </p>
+                {status?.encryption_algo || 'AES-256-GCM'}{tr("Active")}</p>
             </div>
             <div className="bg-white rounded-xl border border-slate-200 p-4">
-              <p className="text-xs font-medium text-slate-500 uppercase">Retention Policy</p>
+              <p className="text-xs font-medium text-slate-500 uppercase">{tr("Retention Policy")}</p>
               <p className="text-sm font-bold text-slate-900 mt-1">
-                {status?.retention_days || 30} Days (Auto + Manual)
-              </p>
+                {status?.retention_days || 30}{tr("Days (Auto + Manual)")}</p>
             </div>
             <div className="bg-white rounded-xl border border-slate-200 p-4">
-              <p className="text-xs font-medium text-slate-500 uppercase">Last Monthly DR Test</p>
+              <p className="text-xs font-medium text-slate-500 uppercase">{tr("Last Monthly DR Test")}</p>
               <p className="text-sm font-bold text-[#0F3D91] mt-1">
                 {status?.last_dr_test
                   ? `${status.last_dr_test.dr_test_status} (${new Date(
                       status.last_dr_test.dr_tested_at
                     ).toLocaleDateString()})`
-                  : 'UNTESTED'}
+                  : tr("UNTESTED")}
               </p>
             </div>
           </div>
 
           <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 text-xs text-[#0F3D91] flex items-center justify-between">
             <span>
-              <strong>Sync Queue Order:</strong> {status?.pending_sync_count || 0} pending offline record(s) queued before next cloud snapshot.
-            </span>
+              <strong>{tr("Sync Queue Order:")}</strong> {status?.pending_sync_count || 0}{tr("pending offline record(s) queued before next cloud snapshot.")}</span>
             <HardDrive className="w-4 h-4 shrink-0" />
           </div>
 
@@ -442,18 +439,16 @@ function SecurityBackupContent() {
             <table className="w-full text-xs text-left">
               <thead className="bg-slate-50 border-b border-slate-200 uppercase text-slate-500">
                 <tr>
-                  <th className="px-4 py-3">Backup File &amp; Trigger</th>
-                  <th className="px-4 py-3">Local Status</th>
-                  <th className="px-4 py-3">Google Drive Status</th>
-                  <th className="px-4 py-3">DR Status</th>
+                  <th className="px-4 py-3">{tr("Backup File & Trigger")}</th>
+                  <th className="px-4 py-3">{tr("Local Status")}</th>
+                  <th className="px-4 py-3">{tr("Google Drive Status")}</th>
+                  <th className="px-4 py-3">{tr("DR Status")}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {backups.length === 0 ? (
                   <tr>
-                    <td colSpan={4} className="px-4 py-6 text-center text-slate-500">
-                      Click &quot;Backup Now (AES-256)&quot; to create your first encrypted snapshot.
-                    </td>
+                    <td colSpan={4} className="px-4 py-6 text-center text-slate-500">{tr("Click \"Backup Now (AES-256)\" to create your first encrypted snapshot.")}</td>
                   </tr>
                 ) : (
                   backups.map((b) => (
@@ -461,27 +456,20 @@ function SecurityBackupContent() {
                       <td className="px-4 py-3">
                         <p className="font-mono font-bold text-slate-900">{b.file_name}</p>
                         <p className="text-slate-500">
-                          {new Date(b.created_at).toLocaleString()} &bull; {b.trigger_source || 'MANUAL'}
+                          {new Date(b.created_at).toLocaleString()} &bull; {b.trigger_source || tr("MANUAL")}
                         </p>
                       </td>
                       <td className="px-4 py-3">
-                        <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 font-semibold text-emerald-700">
-                          LOCAL VERIFIED ({(Number(b.file_size_bytes) / 1024).toFixed(1)} KB)
+                        <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 font-semibold text-emerald-700">{tr("LOCAL VERIFIED (")}{(Number(b.file_size_bytes) / 1024).toFixed(1)} KB)
                         </span>
                       </td>
                       <td className="px-4 py-3">
                         {b.cloud_upload_status === 'UPLOADED' ? (
-                          <span className="rounded-full bg-blue-50 border border-blue-200 px-2.5 py-0.5 font-semibold text-[#0F3D91]">
-                            GOOGLE DRIVE UPLOADED
-                          </span>
+                          <span className="rounded-full bg-blue-50 border border-blue-200 px-2.5 py-0.5 font-semibold text-[#0F3D91]">{tr("GOOGLE DRIVE UPLOADED")}</span>
                         ) : b.cloud_upload_status === 'PENDING_UPLOAD' ? (
-                          <span className="rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 font-semibold text-amber-800">
-                            PENDING UPLOAD
-                          </span>
+                          <span className="rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 font-semibold text-amber-800">{tr("PENDING UPLOAD")}</span>
                         ) : (
-                          <span className="rounded-full bg-slate-100 px-2.5 py-0.5 font-semibold text-slate-600">
-                            NOT LINKED
-                          </span>
+                          <span className="rounded-full bg-slate-100 px-2.5 py-0.5 font-semibold text-slate-600">{tr("NOT LINKED")}</span>
                         )}
                       </td>
                       <td className="px-4 py-3">
@@ -510,19 +498,18 @@ function SecurityBackupContent() {
           <div className="flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
             <span>
-              <strong>Safety Warning:</strong> Always preview a backup snapshot before executing a Selective or PITR restore. All restore actions are logged in the tamper-proof audit trail.
-            </span>
+              <strong>{tr("Safety Warning:")}</strong>{tr("Always preview a backup snapshot before executing a Selective or PITR restore. All restore actions are logged in the tamper-proof audit trail.")}</span>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Select Backup Snapshot</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Select Backup Snapshot")}</label>
               <select
                 value={restoreForm.backup_id}
                 onChange={(e) => setRestoreForm({ ...restoreForm, backup_id: e.target.value })}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
               >
-                <option value="">Select backup file</option>
+                <option value="">{tr("Select backup file")}</option>
                 {backups.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.file_name} ({b.dr_test_status})
@@ -531,14 +518,14 @@ function SecurityBackupContent() {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Restore Mode</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Restore Mode")}</label>
               <select
                 value={restoreForm.restore_mode}
                 onChange={(e) => setRestoreForm({ ...restoreForm, restore_mode: e.target.value })}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
               >
-                <option value="SELECTIVE">Selective Module Restore</option>
-                <option value="PITR">PITR / Full Snapshot Restore</option>
+                <option value="SELECTIVE">{tr("Selective Module Restore")}</option>
+                <option value="PITR">{tr("PITR / Full Snapshot Restore")}</option>
               </select>
             </div>
           </div>
@@ -568,21 +555,18 @@ function SecurityBackupContent() {
               type="button"
               onClick={handleRestorePreview}
               className="rounded-lg border border-[#0F3D91] px-4 py-2 text-xs font-semibold text-[#0F3D91] hover:bg-blue-50 cursor-pointer"
-            >
-              Preview Snapshot
-            </button>
+            >{tr("Preview Snapshot")}</button>
           </div>
 
           {restorePreview && (
             <form onSubmit={handleExecuteRestore} className="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-3 text-xs">
-              <p className="font-bold text-slate-900">
-                Snapshot Preview: {restorePreview.backup_file} ({restorePreview.restore_mode})
+              <p className="font-bold text-slate-900">{tr("Snapshot Preview:")}{restorePreview.backup_file} ({restorePreview.restore_mode})
               </p>
               <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
                 {Object.entries(restorePreview.table_counts || {}).map(([tbl, cnt]) => (
                   <div key={tbl} className="bg-white rounded border border-slate-200 p-2">
                     <span className="text-slate-500 block">{tbl}</span>
-                    <span className="font-bold text-slate-900">{cnt} rows</span>
+                    <span className="font-bold text-slate-900">{cnt}{' '}{tr("rows")}</span>
                   </div>
                 ))}
               </div>
@@ -598,9 +582,7 @@ function SecurityBackupContent() {
                 <button
                   type="submit"
                   className="rounded-lg bg-red-600 px-4 py-1.5 text-xs font-semibold text-white cursor-pointer"
-                >
-                  Execute Restore
-                </button>
+                >{tr("Execute Restore")}</button>
               </div>
             </form>
           )}
@@ -610,18 +592,17 @@ function SecurityBackupContent() {
       {/* TAB 3: Monthly DR Testing */}
       {activeTab === 'dr' && (
         <div className="bg-white rounded-xl border border-slate-200 p-6 space-y-4">
-          <h3 className="text-sm font-bold text-slate-900">Monthly Disaster Recovery (DR) Verification</h3>
-          <p className="text-xs text-slate-500">
-            Decrypts the selected AES-256-GCM backup file and validates its SHA-256 checksum to guarantee zero silent corruption.
-          </p>
+          <h3 className="text-sm font-bold text-slate-900">{tr("Monthly Disaster Recovery (DR) Verification")}</h3>
+          <p className="text-xs text-slate-500">{tr("Decrypts the selected AES-256-GCM backup file and validates its SHA-256 checksum to guarantee zero silent corruption.")}</p>
           <div className="divide-y divide-slate-100">
             {backups.map((b) => (
               <div key={b.id} className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
                 <div>
                   <p className="font-mono font-bold text-slate-900">{b.file_name}</p>
-                  <p className="text-slate-500">
-                    Status: {b.dr_test_status}{' '}
-                    {b.dr_tested_at ? `• Tested ${new Date(b.dr_tested_at).toLocaleString()}` : ''}
+                  <p className="text-slate-500">{tr("Status:")}{b.dr_test_status}{' '}
+                    {b.dr_tested_at
+                      ? tr('• Tested {{date}}', { date: new Date(b.dr_tested_at).toLocaleString() })
+                      : ''}
                   </p>
                 </div>
                 <button
@@ -629,9 +610,7 @@ function SecurityBackupContent() {
                   onClick={() => handleVerifyDr(b.id)}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-3.5 py-1.5 font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
                 >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  Run DR Verification Test
-                </button>
+                  <RefreshCw className="w-3.5 h-3.5" />{tr("Run DR Verification Test")}</button>
               </div>
             ))}
           </div>
@@ -643,24 +622,20 @@ function SecurityBackupContent() {
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 text-xs font-semibold text-emerald-800">
-              <ShieldCheck className="w-3.5 h-3.5" />
-              Append-Only Enforced: UPDATE / DELETE Locked at PostgreSQL Trigger
-            </span>
+              <ShieldCheck className="w-3.5 h-3.5" />{tr("Append-Only Enforced: UPDATE / DELETE Locked at PostgreSQL Trigger")}</span>
             <div className="flex gap-2">
               <input
                 type="text"
                 value={auditFilter.module_name}
                 onChange={(e) => setAuditFilter({ ...auditFilter, module_name: e.target.value })}
-                placeholder="Filter module..."
+                placeholder={tr("Filter module...")}
                 className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
               />
               <button
                 type="button"
                 onClick={loadAll}
                 className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
-              >
-                Filter
-              </button>
+              >{tr("Filter")}</button>
             </div>
           </div>
 
@@ -668,10 +643,10 @@ function SecurityBackupContent() {
             <table className="w-full text-xs text-left">
               <thead className="bg-slate-50 border-b border-slate-200 uppercase text-slate-500">
                 <tr>
-                  <th className="px-4 py-3">Timestamp</th>
-                  <th className="px-4 py-3">User</th>
-                  <th className="px-4 py-3">Module &amp; Action</th>
-                  <th className="px-4 py-3">Payload / Diff</th>
+                  <th className="px-4 py-3">{tr("Timestamp")}</th>
+                  <th className="px-4 py-3">{tr("User")}</th>
+                  <th className="px-4 py-3">{tr("Module & Action")}</th>
+                  <th className="px-4 py-3">{tr("Payload / Diff")}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -706,7 +681,7 @@ function SecurityBackupContent() {
             className="bg-white rounded-xl max-w-md w-full p-6 space-y-4 shadow-xl"
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-lg font-bold text-slate-900">Link Google Drive Account</h3>
+              <h3 className="text-lg font-bold text-slate-900">{tr("Link Google Drive Account")}</h3>
               <button
                 type="button"
                 onClick={() => setLinkModalOpen(false)}
@@ -715,15 +690,14 @@ function SecurityBackupContent() {
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <p className="text-xs text-slate-500">
-              Enter your Gmail address to link your shop&apos;s Google Drive backup folder (<code>CyclePro_Backups_...</code>).
+            <p className="text-xs text-slate-500">{tr("Enter your Gmail address to link your shop's Google Drive backup folder (")}<code>{tr("CyclePro_Backups_...")}</code>).
             </p>
             <input
               type="email"
               required
               value={linkEmail}
               onChange={(e) => setLinkEmail(e.target.value)}
-              placeholder="e.g. patilcycles@gmail.com"
+              placeholder={tr("e.g. patilcycles@gmail.com")}
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
             />
             <div className="flex justify-end gap-2">
@@ -731,15 +705,11 @@ function SecurityBackupContent() {
                 type="button"
                 onClick={() => setLinkModalOpen(false)}
                 className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 cursor-pointer"
-              >
-                Cancel
-              </button>
+              >{tr("Cancel")}</button>
               <button
                 type="submit"
                 className="rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white cursor-pointer"
-              >
-                Connect Google Drive
-              </button>
+              >{tr("Connect Google Drive")}</button>
             </div>
           </form>
         </div>
