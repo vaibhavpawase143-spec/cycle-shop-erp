@@ -663,6 +663,7 @@ function PosBillingContent({ activeShop }) {
       setAdditionalCharges('');
       setRoundOff('');
       setAdvanceAdjusted('');
+      window.dispatchEvent(new Event('cyclepro:data-updated'));
       loadBillingContext(invoiceType);
     } catch (err) {
       setError(err.response?.data?.error || 'Failed to save invoice');

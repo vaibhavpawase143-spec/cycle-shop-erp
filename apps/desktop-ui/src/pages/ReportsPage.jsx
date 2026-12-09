@@ -95,6 +95,27 @@ function ReportsContent({ profile }) {
     loadCatalogAndTemplates();
   }, []);
 
+  // Auto-refresh active report when window regains focus, filters change, or data-updated fires
+  useEffect(() => {
+    function autoRefresh() {
+      if (activeCat && activeReport) {
+        runReport(activeCat, activeReport);
+      }
+    }
+    window.addEventListener('focus', autoRefresh);
+    window.addEventListener('cyclepro:data-updated', autoRefresh);
+    return () => {
+      window.removeEventListener('focus', autoRefresh);
+      window.removeEventListener('cyclepro:data-updated', autoRefresh);
+    };
+  }, [activeCat, activeReport, fromDate, toDate, firmId, scope]);
+
+  useEffect(() => {
+    if (activeCat && activeReport) {
+      runReport(activeCat, activeReport);
+    }
+  }, [fromDate, toDate, firmId, scope]);
+
   function handlePresetChange(nextPreset) {
     setPreset(nextPreset);
     if (nextPreset !== 'CUSTOM') {

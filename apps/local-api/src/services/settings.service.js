@@ -383,12 +383,14 @@ async function getShopSettingsAndProfile({ shopId, userId }) {
     const access = await getUserAccessContext(client, userId);
     const settings = await ensureShopSettings(client, shopId);
 
-    const [hasLegalName, hasWhatsapp, hasDistrict, hasLogoUrl, hasGstStatus] = await Promise.all([
+    const [hasLegalName, hasWhatsapp, hasDistrict, hasLogoUrl, hasGstStatus, hasPan, hasAadhar] = await Promise.all([
       columnExists(client, 'shops', 'legal_name'),
       columnExists(client, 'shops', 'whatsapp_no'),
       columnExists(client, 'shops', 'district'),
       columnExists(client, 'shops', 'logo_url'),
       columnExists(client, 'shops', 'gst_status'),
+      columnExists(client, 'shops', 'pan_number'),
+      columnExists(client, 'shops', 'aadhar_number'),
     ]);
 
     const shopRes = await client.query(
@@ -401,6 +403,8 @@ async function getShopSettingsAndProfile({ shopId, userId }) {
               state, state_code, pincode,
               ${hasGstStatus ? 'gst_status' : "'Regular'::varchar AS gst_status"},
               gstin,
+              ${hasPan ? 'pan_number' : 'NULL::varchar AS pan_number'},
+              ${hasAadhar ? 'aadhar_number' : 'NULL::varchar AS aadhar_number'},
               ${hasLogoUrl ? 'logo_url' : 'NULL::text AS logo_url'}
        FROM shops
        WHERE id = $1
@@ -515,6 +519,15 @@ async function updateShopProfile({ shopId, userId, payload, ipAddress, deviceId 
     throw createHttpError('Invalid 15-character GSTIN format', 400);
   }
 
+  const panNumber = payload.pan_number ? String(payload.pan_number).trim().toUpperCase() : null;
+  if (panNumber && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(panNumber)) {
+    throw createHttpError('Invalid 10-character PAN format (expected e.g. ABCDE1234F)', 400);
+  }
+  const aadharNumber = payload.aadhar_number ? String(payload.aadhar_number).replace(/\s+/g, '') : null;
+  if (aadharNumber && !/^\d{12}$/.test(aadharNumber)) {
+    throw createHttpError('Invalid 12-digit Aadhar number format', 400);
+  }
+
   const state = String(payload.state || 'Maharashtra').trim();
   const stateCode = payload.state_code || INDIAN_STATE_CODES[state] || '27';
 
@@ -543,12 +556,14 @@ async function updateShopProfile({ shopId, userId, payload, ipAddress, deviceId 
            gst_status = $12,
            gstin = $13,
            logo_url = $14,
+           pan_number = $15,
+           aadhar_number = $16,
            updated_at = NOW(),
            sync_status = 'PENDING'
-       WHERE id = $15
+       WHERE id = $17
        RETURNING id, name, name AS shop_name, code, code AS shop_code,
                  legal_name, phone, whatsapp_no, email, address, city, district,
-                 state, state_code, pincode, gst_status, gstin, logo_url`,
+                 state, state_code, pincode, gst_status, gstin, pan_number, aadhar_number, logo_url`,
       [
         shopName,
         String(payload.legal_name || shopName).trim(),
@@ -564,6 +579,8 @@ async function updateShopProfile({ shopId, userId, payload, ipAddress, deviceId 
         gstStatus,
         gstin,
         payload.logo_url || null,
+        panNumber,
+        aadharNumber,
         shopId,
       ]
     );

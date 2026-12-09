@@ -16,6 +16,8 @@ const {
   updateLeaveStatus,
   listSalaries,
   paySalary,
+  getStaffPayroll,
+  recordStaffPayment,
   listDevices,
   forceLogoutDevice,
   requestOwnershipTransfer,
@@ -32,8 +34,13 @@ router.put('/roles/:id', updateRole);
 
 // Attendance
 router.get('/attendance', getAttendance);
+router.post('/attendance', markManualAttendance);
 router.post('/attendance/check-in', selfCheckInOut);
 router.post('/attendance/manual', markManualAttendance);
+
+// Payroll & Advances
+router.get('/payroll', getStaffPayroll);
+router.post('/payments', recordStaffPayment);
 
 // Leaves
 router.get('/leaves', listLeaves);

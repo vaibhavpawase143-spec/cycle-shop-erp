@@ -368,6 +368,9 @@ async function createModel(req, res) {
     target_audience = null,
     condition_type = 'New',
     description = '',
+    variant_size = null,
+    variant_color = null,
+    gear_type = null,
   } = req.body || {};
 
   const cleanName = String(name || '').trim();
@@ -391,13 +394,15 @@ async function createModel(req, res) {
            id, shop_id, company_id, brand_id, category_id, name,
            is_e_cycle, is_electric, hsn_code, gst_rate, warranty_months, unit_uqc,
            gear_spec, brake_spec, frame_material, suspension_spec, wheel_type,
-           cycle_type, usage_type, age_group, target_audience, condition_type, description, is_active
+           cycle_type, usage_type, age_group, target_audience, condition_type, description,
+           variant_size, variant_color, gear_type, is_active
          )
          VALUES (
            $1, $2, $3, $4, $5, $6,
            $7, $7, $8, $9, $10, 'PCS',
            $11, $12, $13, $14, $15,
-           $16, $17, $18, $19, $20, $21, TRUE
+           $16, $17, $18, $19, $20, $21,
+           $22, $23, $24, TRUE
          )
          RETURNING *`,
         [
@@ -422,6 +427,9 @@ async function createModel(req, res) {
           target_audience || null,
           condition_type || 'New',
           String(description || '').trim() || null,
+          variant_size ? String(variant_size).trim() : null,
+          variant_color ? String(variant_color).trim() : null,
+          gear_type ? String(gear_type).trim() : null,
         ]
       );
       await enqueueSync(client, shopId, 'cycle_models', id, 'INSERT', r.rows[0]);
@@ -471,8 +479,11 @@ async function updateModel(req, res) {
              age_group = COALESCE($14, age_group),
              condition_type = COALESCE($15, condition_type),
              is_active = COALESCE($16, is_active),
+             variant_size = COALESCE($17, variant_size),
+             variant_color = COALESCE($18, variant_color),
+             gear_type = COALESCE($19, gear_type),
              updated_at = NOW()
-         WHERE id = $17 AND shop_id = $18
+         WHERE id = $20 AND shop_id = $21
          RETURNING *`,
         [
           body.company_id || null,
@@ -491,6 +502,9 @@ async function updateModel(req, res) {
           body.age_group !== undefined ? body.age_group : null,
           body.condition_type !== undefined ? body.condition_type : null,
           typeof body.is_active === 'boolean' ? body.is_active : null,
+          body.variant_size !== undefined ? body.variant_size : null,
+          body.variant_color !== undefined ? body.variant_color : null,
+          body.gear_type !== undefined ? body.gear_type : null,
           id,
           shopId,
         ]

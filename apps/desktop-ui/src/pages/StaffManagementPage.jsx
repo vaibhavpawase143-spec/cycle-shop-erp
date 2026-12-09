@@ -18,6 +18,7 @@ const TABS = [
   { id: 'directory', label: 'Staff Directory' },
   { id: 'roles', label: 'Roles & Permissions' },
   { id: 'attendance', label: 'Daily Attendance' },
+  { id: 'payroll', label: 'Attendance & Payroll' },
   { id: 'leaves', label: 'Leave Requests' },
   { id: 'salaries', label: 'Monthly Salary & Slips' },
 ];
@@ -57,6 +58,54 @@ function StaffManagementContent({ profile, activeShop }) {
   const [rolePerms, setRolePerms] = useState({});
   const [savingRole, setSavingRole] = useState(false);
   const [newRoleName, setNewRoleName] = useState('');
+
+  // Attendance & Payroll (Batch 2)
+  const [payrollMonth, setPayrollMonth] = useState(new Date().toISOString().slice(0, 7));
+  const [payrollDate, setPayrollDate] = useState(new Date().toISOString().slice(0, 10));
+  const [payrollRows, setPayrollRows] = useState([]);
+  const [payrollPayments, setPayrollPayments] = useState([]);
+  const [dailyAttMap, setDailyAttMap] = useState({});
+  const [salaryEdits, setSalaryEdits] = useState({});
+  const [payrollPayForm, setPayrollPayForm] = useState({
+    user_id: '',
+    payment_type: 'ADVANCE',
+    amount: '',
+    payment_mode: 'CASH',
+    notes: '',
+  });
+
+  async function loadPayrollAndAttendance(monthVal = payrollMonth, dateVal = payrollDate) {
+    try {
+      const [prRes, attRes] = await Promise.all([
+        apiClient.get('/staff/payroll', { params: { month: monthVal } }),
+        apiClient.get('/staff/attendance', { params: { date: dateVal } }),
+      ]);
+      const rows = prRes.data.payroll || [];
+      setPayrollRows(rows);
+      setPayrollPayments(prRes.data.payments || []);
+      const salMap = {};
+      rows.forEach((r) => {
+        salMap[r.user_id] = String(r.base_salary || 0);
+      });
+      setSalaryEdits(salMap);
+      if (!payrollPayForm.user_id && rows.length > 0) {
+        setPayrollPayForm((p) => ({ ...p, user_id: rows[0].user_id }));
+      }
+      const attMap = {};
+      (attRes.data.records || []).forEach((r) => {
+        if (r.status) attMap[r.user_id] = r.status;
+      });
+      setDailyAttMap(attMap);
+    } catch {
+      // ignore
+    }
+  }
+
+  useEffect(() => {
+    if (activeTab === 'payroll') {
+      loadPayrollAndAttendance(payrollMonth, payrollDate);
+    }
+  }, [activeTab, payrollMonth, payrollDate]);
 
   // Attendance
   const [attDate, setAttDate] = useState(new Date().toISOString().slice(0, 10));
@@ -1206,6 +1255,230 @@ function StaffManagementContent({ profile, activeShop }) {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* TAB: Attendance & Payroll (Batch 2) */}
+      {activeTab === 'payroll' && (
+        <div className="space-y-5">
+          <div className="flex flex-wrap items-end justify-between gap-4 bg-white rounded-xl border border-slate-200 p-4 text-xs">
+            <div className="flex flex-wrap items-end gap-3">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Payroll Month</label>
+                <input
+                  type="month"
+                  value={payrollMonth}
+                  onChange={(e) => setPayrollMonth(e.target.value)}
+                  className="rounded-lg border border-slate-300 px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Mark Attendance Date</label>
+                <input
+                  type="date"
+                  value={payrollDate}
+                  onChange={(e) => setPayrollDate(e.target.value)}
+                  className="rounded-lg border border-slate-300 px-3 py-2"
+                />
+              </div>
+            </div>
+
+            <form
+              className="flex flex-wrap items-end gap-2"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                try {
+                  await apiClient.post('/staff/payments', {
+                    ...payrollPayForm,
+                    amount: Number(payrollPayForm.amount),
+                    salary_month: payrollMonth,
+                  });
+                  setPayrollPayForm((p) => ({ ...p, amount: '', notes: '' }));
+                  await loadPayrollAndAttendance(payrollMonth, payrollDate);
+                  notify('success', `${payrollPayForm.payment_type} payment recorded.`);
+                } catch (err) {
+                  notify('error', err.response?.data?.error || 'Failed to record payment');
+                }
+              }}
+            >
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Staff Member</label>
+                <select
+                  value={payrollPayForm.user_id}
+                  onChange={(e) => setPayrollPayForm({ ...payrollPayForm, user_id: e.target.value })}
+                  className="rounded-lg border border-slate-300 px-2.5 py-2 bg-white"
+                >
+                  {payrollRows.map((r) => (
+                    <option key={r.user_id} value={r.user_id}>{r.full_name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Type</label>
+                <select
+                  value={payrollPayForm.payment_type}
+                  onChange={(e) => setPayrollPayForm({ ...payrollPayForm, payment_type: e.target.value })}
+                  className="rounded-lg border border-slate-300 px-2.5 py-2 bg-white"
+                >
+                  <option value="ADVANCE">Advance</option>
+                  <option value="SALARY">Salary</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Mode</label>
+                <select
+                  value={payrollPayForm.payment_mode}
+                  onChange={(e) => setPayrollPayForm({ ...payrollPayForm, payment_mode: e.target.value })}
+                  className="rounded-lg border border-slate-300 px-2.5 py-2 bg-white"
+                >
+                  <option value="CASH">Cash</option>
+                  <option value="UPI">UPI</option>
+                  <option value="BANK">Bank</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Amount (₹)</label>
+                <input
+                  type="number"
+                  required
+                  min="1"
+                  value={payrollPayForm.amount}
+                  onChange={(e) => setPayrollPayForm({ ...payrollPayForm, amount: e.target.value })}
+                  placeholder="2000"
+                  className="w-24 rounded-lg border border-slate-300 px-2.5 py-2"
+                />
+              </div>
+              <button
+                type="submit"
+                className="rounded-lg bg-[#0F3D91] px-4 py-2 font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
+              >
+                Record Payment
+              </button>
+            </form>
+          </div>
+
+          <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase">
+                <tr>
+                  <th className="px-4 py-3">Staff</th>
+                  <th className="px-4 py-3">Base Salary (₹/mo)</th>
+                  <th className="px-4 py-3">Mark ({payrollDate})</th>
+                  <th className="px-4 py-3">Present / Half</th>
+                  <th className="px-4 py-3 text-right">Earned</th>
+                  <th className="px-4 py-3 text-right">Advance</th>
+                  <th className="px-4 py-3 text-right">Paid</th>
+                  <th className="px-4 py-3 text-right">Remaining</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {payrollRows.map((r) => (
+                  <tr key={r.user_id}>
+                    <td className="px-4 py-3">
+                      <p className="font-bold text-slate-900">{r.full_name}</p>
+                      <p className="text-[11px] text-slate-500">{r.role_name}</p>
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="flex items-center gap-1">
+                        <input
+                          type="number"
+                          value={salaryEdits[r.user_id] ?? r.base_salary}
+                          onChange={(e) => setSalaryEdits({ ...salaryEdits, [r.user_id]: e.target.value })}
+                          className="w-24 rounded border border-slate-300 px-2 py-1 text-xs"
+                        />
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await apiClient.put(`/staff/${r.user_id}`, {
+                                monthly_salary: Number(salaryEdits[r.user_id] || 0),
+                              });
+                              await loadPayrollAndAttendance(payrollMonth, payrollDate);
+                              notify('success', `Salary updated for ${r.full_name}.`);
+                            } catch (err) {
+                              notify('error', err.response?.data?.error || 'Failed to update salary');
+                            }
+                          }}
+                          className="rounded border border-slate-300 px-2 py-1 text-[11px] font-semibold hover:bg-slate-50 cursor-pointer"
+                        >
+                          Save
+                        </button>
+                      </div>
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="flex items-center gap-1">
+                        {['PRESENT', 'HALF_DAY', 'ABSENT'].map((st) => (
+                          <button
+                            key={st}
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await apiClient.post('/staff/attendance', {
+                                  user_id: r.user_id,
+                                  attendance_date: payrollDate,
+                                  status: st,
+                                });
+                                await loadPayrollAndAttendance(payrollMonth, payrollDate);
+                                notify('success', `${r.full_name} marked ${st} for ${payrollDate}.`);
+                              } catch (err) {
+                                notify('error', err.response?.data?.error || 'Failed to mark attendance');
+                              }
+                            }}
+                            className={`rounded px-2 py-1 text-[10px] font-bold cursor-pointer ${
+                              dailyAttMap[r.user_id] === st
+                                ? st === 'PRESENT'
+                                  ? 'bg-emerald-600 text-white'
+                                  : st === 'HALF_DAY'
+                                    ? 'bg-amber-500 text-white'
+                                    : 'bg-red-600 text-white'
+                                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                            }`}
+                          >
+                            {st === 'HALF_DAY' ? 'Half' : st === 'PRESENT' ? 'P' : 'A'}
+                          </button>
+                        ))}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 font-medium">
+                      {r.present_days} P / {r.half_days} H
+                    </td>
+                    <td className="px-4 py-3 text-right font-semibold">
+                      ₹{Number(r.earned_salary).toLocaleString('en-IN')}
+                    </td>
+                    <td className="px-4 py-3 text-right text-amber-700 font-semibold">
+                      ₹{Number(r.total_advance).toLocaleString('en-IN')}
+                    </td>
+                    <td className="px-4 py-3 text-right text-emerald-700 font-semibold">
+                      ₹{Number(r.salary_paid).toLocaleString('en-IN')}
+                    </td>
+                    <td className="px-4 py-3 text-right font-bold text-[#0F3D91]">
+                      ₹{Number(r.remaining_balance).toLocaleString('en-IN')}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {payrollPayments.length > 0 && (
+            <div className="bg-white rounded-xl border border-slate-200 p-4">
+              <p className="text-xs font-bold uppercase text-slate-600 mb-2">
+                Advances &amp; Salary Payments ({payrollMonth})
+              </p>
+              <div className="divide-y divide-slate-100 text-xs">
+                {payrollPayments.map((p) => (
+                  <div key={p.id} className="py-2 flex items-center justify-between">
+                    <span>
+                      <strong>{p.staff_name}</strong> &bull; {p.payment_type} via {p.payment_mode}
+                    </span>
+                    <span className="font-bold text-slate-900">
+                      ₹{Number(p.amount).toLocaleString('en-IN')} ({new Date(p.payment_date).toLocaleDateString()})
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 

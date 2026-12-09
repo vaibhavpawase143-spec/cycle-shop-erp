@@ -251,6 +251,58 @@ async function saveTemplate(req, res) {
   }
 }
 
+async function updateInvoice(req, res) {
+  try {
+    const { id } = req.params;
+    if (!UUID_REGEX.test(id)) {
+      return res.status(400).json({ error: 'Invalid invoice id' });
+    }
+    const meta = getRequestMeta(req);
+    const data = await salesService.updateSalesInvoice({
+      shopId: req.user.shop_id,
+      userId: req.user.user_id,
+      invoiceId: id,
+      payload: req.body || {},
+      ...meta,
+    });
+    if (!data) {
+      return res.status(404).json({ error: 'Sales invoice not found' });
+    }
+    return res.json(data);
+  } catch (err) {
+    return handleError(res, err, 'Failed to update sales invoice');
+  }
+}
+
+async function deleteInvoice(req, res) {
+  try {
+    const { id } = req.params;
+    if (!UUID_REGEX.test(id)) {
+      return res.status(400).json({ error: 'Invalid invoice id' });
+    }
+    const { confirm_step_1, confirm_step_2, reason } = req.body || {};
+    if (confirm_step_1 !== true || confirm_step_2 !== true || !String(reason || '').trim()) {
+      return res.status(400).json({
+        error: 'Dual confirmation (confirm_step_1, confirm_step_2) and reason are required to delete an invoice',
+      });
+    }
+    const meta = getRequestMeta(req);
+    const data = await salesService.deleteSalesInvoice({
+      shopId: req.user.shop_id,
+      userId: req.user.user_id,
+      invoiceId: id,
+      reason: String(reason).trim(),
+      ...meta,
+    });
+    if (!data) {
+      return res.status(404).json({ error: 'Sales invoice not found' });
+    }
+    return res.json(data);
+  } catch (err) {
+    return handleError(res, err, 'Failed to delete sales invoice');
+  }
+}
+
 module.exports = {
   getNextNumber,
   searchAvailableUnits,
@@ -258,6 +310,8 @@ module.exports = {
   createInvoice,
   listInvoices,
   getInvoiceById,
+  updateInvoice,
+  deleteInvoice,
   cancelInvoice,
   listQuotations,
   createQuotation,
