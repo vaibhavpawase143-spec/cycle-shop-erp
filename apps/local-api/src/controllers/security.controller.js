@@ -478,9 +478,11 @@ async function autoCloseBackup(req, res) {
     setImmediate(() => {
       try {
         const { runAutoVpsBackupForShop } = require('../services/vpsBackupSync.service');
-        runAutoVpsBackupForShop(shopId, 'AUTO_ON_CLOSE', backupLog).catch(() => {});
-      } catch {
-        // non-fatal
+        runAutoVpsBackupForShop(shopId, 'AUTO_ON_CLOSE', backupLog).catch((err) => {
+          console.warn('[security] Auto-close VPS backup failed:', err.message);
+        });
+      } catch (err) {
+        console.warn('[security] Could not start auto-close VPS backup:', err.message);
       }
     });
     return res.status(201).json({ backup: backupLog });

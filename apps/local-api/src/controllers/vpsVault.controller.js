@@ -32,17 +32,22 @@ function cleanupOldVaultEncFiles(shopDir, retentionDays) {
 
 async function syncVaultBackup(req, res) {
   const { shop_id: shopId } = req.user;
-  const { encrypted_base64, checksum_hash = '' } = req.body || {};
+  const isBinaryUpload = Buffer.isBuffer(req.body);
+  const { encrypted_base64 } = isBinaryUpload ? {} : req.body || {};
+  const checksum_hash = isBinaryUpload
+    ? String(req.get('X-Backup-Checksum') || '')
+    : String(req.body?.checksum_hash || '');
 
-  if (!encrypted_base64 || typeof encrypted_base64 !== 'string') {
+  if (!isBinaryUpload && (!encrypted_base64 || typeof encrypted_base64 !== 'string')) {
     return res.status(400).json({ error: 'encrypted_base64 backup payload is required' });
   }
 
-  let fileBuf;
-  try {
+  let fileBuf = req.body;
+  if (!isBinaryUpload) {
+    if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encrypted_base64)) {
+      return res.status(400).json({ error: 'Invalid base64 backup payload' });
+    }
     fileBuf = Buffer.from(encrypted_base64, 'base64');
-  } catch {
-    return res.status(400).json({ error: 'Invalid base64 backup payload' });
   }
   if (!fileBuf || fileBuf.length === 0) {
     return res.status(400).json({ error: 'Backup payload cannot be empty' });
@@ -167,12 +172,17 @@ async function getSuperAdminVaultSummary(_req, res) {
 
       let encSizeBytes = 0;
       let encModifiedAt = null;
+      let infoSizeBytes = 0;
+      if (fs.existsSync(infoPath)) {
+        infoSizeBytes = fs.statSync(infoPath).size;
+      }
       if (fs.existsSync(encPath)) {
         const stat = fs.statSync(encPath);
         encSizeBytes = stat.size;
         encModifiedAt = stat.mtime.toISOString();
       }
-      totalVaultBytes += encSizeBytes;
+      const folderSizeBytes = encSizeBytes + infoSizeBytes;
+      totalVaultBytes += folderSizeBytes;
 
       folders.push({
         folder_name: entry.name,
@@ -185,6 +195,7 @@ async function getSuperAdminVaultSummary(_req, res) {
         license_expires_at: shopInfo.license_expires_at || null,
         last_backup_at: shopInfo.last_backup_at || encModifiedAt,
         backup_size_bytes: shopInfo.backup_size_bytes || encSizeBytes,
+        folder_size_bytes: folderSizeBytes,
       });
     }
 

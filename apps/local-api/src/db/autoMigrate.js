@@ -1,30 +1,19 @@
 const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');
 const pool = require('../db/pool');
-const { getBackupsDir } = require('../config/paths');
+const { createEncryptedDatabaseSnapshot } = require('./safetyBackup');
 
 const ADVISORY_LOCK_KEY = 88420911;
-
-function getEncryptionKey() {
-  const secret =
-    process.env.BACKUP_ENCRYPTION_KEY ||
-    process.env.JWT_SECRET ||
-    'cyclepro_local_backup_aes256_key_2026';
-  return crypto.createHash('sha256').update(secret).digest();
-}
-
-function encryptAes256Gcm(plaintext) {
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', getEncryptionKey(), iv);
-  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
-  const authTag = cipher.getAuthTag();
-  return Buffer.concat([Buffer.from('CPENC1', 'utf8'), iv, authTag, encrypted]);
-}
 
 function getMigrationsDir() {
   if (process.env.CYCLEPRO_MIGRATIONS_DIR) {
     return path.resolve(process.env.CYCLEPRO_MIGRATIONS_DIR);
+  }
+  const packagedMigrationsDir = process.resourcesPath
+    ? path.join(process.resourcesPath, 'database')
+    : null;
+  if (packagedMigrationsDir && fs.existsSync(packagedMigrationsDir)) {
+    return packagedMigrationsDir;
   }
   return path.resolve(__dirname, '../../../../database');
 }
@@ -43,32 +32,10 @@ function listNumericMigrationFiles(dir) {
 }
 
 async function createPreMigrationSafetyBackup(client, pendingFiles) {
-  try {
-    const backupsDir = getBackupsDir();
-    fs.mkdirSync(backupsDir, { recursive: true });
-    const tablesRes = await client.query(
-      `SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename`
-    );
-    let shops = [];
-    if (tablesRes.rows.some((r) => r.tablename === 'shops')) {
-      const sRes = await client.query(`SELECT id, name, code, account_type FROM shops`);
-      shops = sRes.rows;
-    }
-    const payload = JSON.stringify({
-      type: 'PRE_MIGRATION_SAFETY_BACKUP',
-      created_at: new Date().toISOString(),
-      pending_migrations: pendingFiles,
-      tables: tablesRes.rows.map((r) => r.tablename),
-      shops,
-    });
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const outPath = path.join(backupsDir, `pre_migration_${stamp}.enc`);
-    fs.writeFileSync(outPath, encryptAes256Gcm(payload));
-    return outPath;
-  } catch (err) {
-    console.warn('[autoMigrate] Pre-migration safety backup warning:', err.message);
-    return null;
-  }
+  return createEncryptedDatabaseSnapshot(client, {
+    type: 'PRE_MIGRATION_SAFETY_BACKUP',
+    metadata: { pending_migrations: pendingFiles },
+  });
 }
 
 async function bootstrapExistingDatabaseIfNeeded(client, files) {

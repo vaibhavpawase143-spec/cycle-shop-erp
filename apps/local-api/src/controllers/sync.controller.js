@@ -226,9 +226,11 @@ async function runSync(req, res) {
     setImmediate(() => {
       try {
         const { notifyOnlineReconnect } = require('../services/vpsBackupSync.service');
-        notifyOnlineReconnect().catch(() => {});
-      } catch {
-        // non-fatal
+        notifyOnlineReconnect().catch((err) => {
+          console.warn('[sync] VPS backup reconnect retry failed:', err.message);
+        });
+      } catch (err) {
+        console.warn('[sync] Could not start VPS backup reconnect retry:', err.message);
       }
     });
     return res.json(result);

@@ -61,6 +61,7 @@ app.use('/api/security', securityRoutes);
 app.use('/api/sync', syncRoutes);
 app.use('/api/licenses', licensesRoutes);
 app.use('/api/super-admin', superAdminRoutes);
+app.use('/api/vps-vault', express.raw({ type: 'application/octet-stream', limit: '512mb' }));
 app.use('/api/vps-vault', vpsVaultRoutes);
 
 app.get('/api/system/auto-status', authenticateJwt, async (req, res) => {

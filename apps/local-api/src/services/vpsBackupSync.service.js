@@ -1,8 +1,10 @@
 const fs = require('fs');
+const path = require('path');
 const jwt = require('jsonwebtoken');
 const pool = require('../db/pool');
 const { withShopRls } = require('../middleware/authRls');
 const { performEncryptedBackupAndCloudUpload } = require('../controllers/security.controller');
+const { getDataDir } = require('../config/paths');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'cyclepro_dev_secret_change_in_prod';
 
@@ -12,14 +14,43 @@ const vpsSyncState = {
   last_trigger: null,
   last_error: null,
   pending_offline_backup: false,
+  pending_shop_ids: [],
 };
 
 let vpsSchedulerStarted = false;
+let reconnectCheckTimer = null;
+const STATE_FILE = path.join(getDataDir(), 'vps-backup-state.json');
+
+function persistVpsSyncState() {
+  const temporaryPath = `${STATE_FILE}.${process.pid}.tmp`;
+  fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true });
+  fs.writeFileSync(temporaryPath, JSON.stringify(vpsSyncState), { flag: 'w' });
+  fs.renameSync(temporaryPath, STATE_FILE);
+}
+
+function restoreVpsSyncState() {
+  if (!fs.existsSync(STATE_FILE)) return;
+  try {
+    const savedState = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+    Object.assign(vpsSyncState, savedState);
+  } catch (err) {
+    console.warn('[vpsBackupSync] Could not restore background backup state:', err.message);
+  }
+}
+
+function markShopBackupPending(shopId, pending) {
+  const pendingShopIds = new Set(vpsSyncState.pending_shop_ids || []);
+  if (pending) pendingShopIds.add(shopId);
+  else pendingShopIds.delete(shopId);
+  vpsSyncState.pending_shop_ids = [...pendingShopIds];
+  vpsSyncState.pending_offline_backup = vpsSyncState.pending_shop_ids.length > 0;
+}
 
 async function runAutoVpsBackupForShop(shopId, triggerReason = 'SCHEDULED_6H', existingBackupFile = null) {
   const vpsApiUrl = String(process.env.VPS_API_URL || '').trim().replace(/\/+$/, '');
   if (!vpsApiUrl) {
     vpsSyncState.last_auto_backup_status = 'NOT_CONFIGURED';
+    persistVpsSyncState();
     return { skipped: true, reason: 'VPS_API_URL unset' };
   }
 
@@ -51,6 +82,8 @@ async function runAutoVpsBackupForShop(shopId, triggerReason = 'SCHEDULED_6H', e
       (eligibility.expiry_date && new Date(eligibility.expiry_date).getTime() <= Date.now())
     ) {
       vpsSyncState.last_auto_backup_status = 'LOCAL_ONLY_TRIAL_OR_UNLICENSED';
+      markShopBackupPending(shopId, false);
+      persistVpsSyncState();
       return { skipped: true, reason: 'Shop is not REGISTERED + ACTIVE licensed' };
     }
 
@@ -83,13 +116,11 @@ async function runAutoVpsBackupForShop(shopId, triggerReason = 'SCHEDULED_6H', e
     const res = await fetch(`${vpsApiUrl}/api/vps-vault/sync`, {
       method: 'POST',
       headers: {
-        'Content-Type': 'application/json',
+        'Content-Type': 'application/octet-stream',
         Authorization: `Bearer ${serviceToken}`,
+        'X-Backup-Checksum': backupFile.checksum_hash || '',
       },
-      body: JSON.stringify({
-        encrypted_base64: encBuffer.toString('base64'),
-        checksum_hash: backupFile.checksum_hash || '',
-      }),
+      body: encBuffer,
       signal: AbortSignal.timeout(30000),
     });
 
@@ -103,13 +134,15 @@ async function runAutoVpsBackupForShop(shopId, triggerReason = 'SCHEDULED_6H', e
     vpsSyncState.last_auto_backup_status = 'SYNCED';
     vpsSyncState.last_trigger = triggerReason;
     vpsSyncState.last_error = null;
-    vpsSyncState.pending_offline_backup = false;
+    markShopBackupPending(shopId, false);
+    persistVpsSyncState();
     return { ok: true, ...data };
   } catch (err) {
-    vpsSyncState.pending_offline_backup = true;
+    markShopBackupPending(shopId, true);
     vpsSyncState.last_auto_backup_status = 'OFFLINE_PENDING';
     vpsSyncState.last_trigger = triggerReason;
     vpsSyncState.last_error = err.message;
+    persistVpsSyncState();
     return { ok: false, error: err.message };
   }
 }
@@ -141,17 +174,43 @@ async function notifyOnlineReconnect() {
   await syncAllEligibleShopsVpsBackup('ONLINE_RECONNECT');
 }
 
+async function retryPendingBackupWhenOnline() {
+  if (!vpsSyncState.pending_offline_backup) return;
+  const vpsApiUrl = String(process.env.VPS_API_URL || '').trim().replace(/\/+$/, '');
+  if (!vpsApiUrl) return;
+
+  try {
+    const response = await fetch(`${vpsApiUrl}/health`, {
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) return;
+    await syncAllEligibleShopsVpsBackup('ONLINE_RECONNECT');
+  } catch {
+    // Keep the pending flag until the configured VPS is reachable again.
+  }
+}
+
 function startVpsBackupScheduler() {
   if (vpsSchedulerStarted) return;
   vpsSchedulerStarted = true;
+  restoreVpsSyncState();
 
   const hours = Math.max(1, Number(process.env.VPS_AUTO_BACKUP_INTERVAL_HOURS || 6));
   const intervalMs = hours * 60 * 60 * 1000;
 
   const timer = setInterval(() => {
-    syncAllEligibleShopsVpsBackup('SCHEDULED_6H').catch(() => {});
+    syncAllEligibleShopsVpsBackup(`SCHEDULED_${hours}H`).catch((err) => {
+      console.warn('[vpsBackupSync] Scheduled backup failed:', err.message);
+    });
   }, intervalMs);
   if (typeof timer.unref === 'function') timer.unref();
+
+  reconnectCheckTimer = setInterval(() => {
+    retryPendingBackupWhenOnline().catch((err) => {
+      console.warn('[vpsBackupSync] Reconnect check warning:', err.message);
+    });
+  }, 15000);
+  if (typeof reconnectCheckTimer.unref === 'function') reconnectCheckTimer.unref();
 }
 
 function getVpsSyncStatus() {

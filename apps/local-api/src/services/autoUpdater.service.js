@@ -3,7 +3,8 @@ const path = require('path');
 const crypto = require('crypto');
 const pool = require('../db/pool');
 const { withShopRls } = require('../middleware/authRls');
-const { getBackupsDir, getUpdatesDir } = require('../config/paths');
+const { getUpdatesDir } = require('../config/paths');
+const { createEncryptedDatabaseSnapshot } = require('../db/safetyBackup');
 
 const CURRENT_VERSION = process.env.APP_VERSION || '1.0.0';
 const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000; // 4 hours
@@ -19,6 +20,33 @@ const updaterState = {
 };
 
 let schedulerStarted = false;
+let checkInProgress = false;
+
+function persistUpdaterState() {
+  const updatesDir = getUpdatesDir();
+  fs.mkdirSync(updatesDir, { recursive: true });
+  const statePath = path.join(updatesDir, 'auto-updater-state.json');
+  const temporaryPath = `${statePath}.${process.pid}.tmp`;
+  fs.writeFileSync(temporaryPath, JSON.stringify(updaterState), { flag: 'w' });
+  fs.renameSync(temporaryPath, statePath);
+}
+
+function restoreUpdaterState() {
+  const statePath = path.join(getUpdatesDir(), 'auto-updater-state.json');
+  if (!fs.existsSync(statePath)) return;
+  try {
+    Object.assign(updaterState, JSON.parse(fs.readFileSync(statePath, 'utf8')));
+    updaterState.current_version = CURRENT_VERSION;
+    if (updaterState.staged_version && !isNewerVersion(updaterState.staged_version, CURRENT_VERSION)) {
+      updaterState.staged_version = null;
+      updaterState.staged_at = null;
+    }
+  } catch (err) {
+    console.warn('[autoUpdater] Could not restore background update state:', err.message);
+  }
+}
+
+restoreUpdaterState();
 
 function isNewerVersion(remoteVer, currentVer) {
   const rParts = String(remoteVer || '0.0.0')
@@ -38,75 +66,61 @@ function isNewerVersion(remoteVer, currentVer) {
   return false;
 }
 
-function encryptPreUpdateSnapshot(payload) {
-  const secret =
-    process.env.BACKUP_ENCRYPTION_KEY ||
-    process.env.JWT_SECRET ||
-    'cyclepro_local_backup_aes256_key_2026';
-  const key = crypto.createHash('sha256').update(secret).digest();
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  const enc = Buffer.concat([cipher.update(payload, 'utf8'), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  return Buffer.concat([Buffer.from('CPENC1', 'utf8'), iv, tag, enc]);
-}
-
 async function createPreUpdateSafetyBackup(nextVersion) {
-  const backupsDir = getBackupsDir();
-  fs.mkdirSync(backupsDir, { recursive: true });
-  const shopsRes = await pool.query(`SELECT id, name, code, account_type FROM shops`);
-  const payload = JSON.stringify({
-    type: 'PRE_AUTO_UPDATE_BACKUP',
-    from_version: CURRENT_VERSION,
-    to_version: nextVersion,
-    created_at: new Date().toISOString(),
-    shops: shopsRes.rows,
-  });
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const outPath = path.join(backupsDir, `pre_update_v${nextVersion}_${stamp}.enc`);
-  fs.writeFileSync(outPath, encryptPreUpdateSnapshot(payload));
-  return outPath;
+  const client = await pool.connect();
+  try {
+    return await createEncryptedDatabaseSnapshot(client, {
+      type: 'PRE_AUTO_UPDATE_BACKUP',
+      metadata: { from_version: CURRENT_VERSION, to_version: nextVersion },
+    });
+  } finally {
+    client.release();
+  }
 }
 
 async function recordAutoUpdateAuditLog(nextVersion, bundlePath) {
-  try {
-    const shopsRes = await pool.query(`SELECT id FROM shops WHERE status = 'ACTIVE' LIMIT 20`);
-    for (const s of shopsRes.rows) {
-      await withShopRls(s.id, async (client) => {
-        await client.query(
-          `INSERT INTO audit_logs (
-             id, shop_id, user_id, user_name_snapshot, module_name, action_type,
-             record_id, new_value_json, ip_address
-           )
-           VALUES ($1, $2, NULL, 'System Auto-Updater', 'SYSTEM', 'AUTO_UPDATE_STAGED', $1, $3::jsonb, '127.0.0.1')`,
-          [
-            crypto.randomUUID(),
-            s.id,
-            JSON.stringify({
-              from_version: CURRENT_VERSION,
-              staged_version: nextVersion,
-              bundle_path: bundlePath,
-            }),
-          ]
-        );
-      });
-    }
-  } catch (err) {
-    console.warn('[autoUpdater] Audit log warning:', err.message);
+  const shopsRes = await pool.query(`SELECT id FROM shops WHERE status = 'ACTIVE' LIMIT 20`);
+  for (const s of shopsRes.rows) {
+    await withShopRls(s.id, async (client) => {
+      await client.query(
+        `INSERT INTO audit_logs (
+           id, shop_id, user_id, user_name_snapshot, module_name, action_type,
+           record_id, new_value_json, ip_address
+         )
+         VALUES ($1, $2, NULL, 'System Auto-Updater', 'SYSTEM', 'AUTO_UPDATE_STAGED', $1, $3::jsonb, '127.0.0.1')`,
+        [
+          crypto.randomUUID(),
+          s.id,
+          JSON.stringify({
+            from_version: CURRENT_VERSION,
+            staged_version: nextVersion,
+            bundle_path: bundlePath,
+          }),
+        ]
+      );
+    });
   }
 }
 
 async function checkForBackgroundUpdate() {
+  if (checkInProgress) return getAutoUpdaterStatus();
+  checkInProgress = true;
   const manifestUrl = String(process.env.UPDATE_MANIFEST_URL || '').trim();
   updaterState.last_check_at = new Date().toISOString();
   updaterState.last_error = null;
 
   if (!manifestUrl) {
     updaterState.last_check_status = 'NOT_CONFIGURED';
+    checkInProgress = false;
+    persistUpdaterState();
     return getAutoUpdaterStatus();
   }
 
   try {
+    const manifestAddress = new URL(manifestUrl);
+    if (manifestAddress.protocol !== 'https:') {
+      throw new Error('Update manifest URL must use HTTPS');
+    }
     const res = await fetch(manifestUrl, { signal: AbortSignal.timeout(10000) });
     if (!res.ok) {
       updaterState.last_check_status = 'MANIFEST_UNAVAILABLE';
@@ -116,7 +130,12 @@ async function checkForBackgroundUpdate() {
     const remoteVersion = String(manifest.version || '').trim();
     const downloadUrl = String(manifest.download_url || '').trim();
 
-    if (!remoteVersion || !isNewerVersion(remoteVersion, CURRENT_VERSION)) {
+    if (!/^\d+\.\d+\.\d+$/.test(remoteVersion)) {
+      updaterState.last_check_status = 'MANIFEST_INVALID_VERSION';
+      return getAutoUpdaterStatus();
+    }
+
+    if (!isNewerVersion(remoteVersion, CURRENT_VERSION)) {
       updaterState.last_check_status = 'UP_TO_DATE';
       return getAutoUpdaterStatus();
     }
@@ -131,10 +150,23 @@ async function checkForBackgroundUpdate() {
       return getAutoUpdaterStatus();
     }
 
+    const downloadAddress = new URL(downloadUrl);
+    if (
+      downloadAddress.protocol !== 'https:' ||
+      !downloadAddress.pathname.toLowerCase().endsWith('.exe')
+    ) {
+      updaterState.last_check_status = 'MANIFEST_INVALID_DOWNLOAD_URL';
+      return getAutoUpdaterStatus();
+    }
+
+    const expectedSha256 = String(manifest.sha256 || '').toLowerCase();
+    if (!/^[a-f0-9]{64}$/.test(expectedSha256)) {
+      updaterState.last_check_status = 'MANIFEST_MISSING_CHECKSUM';
+      return getAutoUpdaterStatus();
+    }
+
     const updatesDir = getUpdatesDir();
     fs.mkdirSync(updatesDir, { recursive: true });
-
-    await createPreUpdateSafetyBackup(remoteVersion);
 
     const dlRes = await fetch(downloadUrl, { signal: AbortSignal.timeout(60000) });
     if (!dlRes.ok) {
@@ -143,34 +175,56 @@ async function checkForBackgroundUpdate() {
     }
     const arrayBuf = await dlRes.arrayBuffer();
     const bundleBuf = Buffer.from(arrayBuf);
-    const bundleFile = path.join(updatesDir, `cyclepro-update-${remoteVersion}.bundle`);
-    fs.writeFileSync(bundleFile, bundleBuf);
+    if (bundleBuf.length > 512 * 1024 * 1024) {
+      updaterState.last_check_status = 'DOWNLOAD_TOO_LARGE';
+      return getAutoUpdaterStatus();
+    }
+    const actualSha256 = crypto.createHash('sha256').update(bundleBuf).digest('hex');
+    if (actualSha256 !== expectedSha256) {
+      updaterState.last_check_status = 'CHECKSUM_MISMATCH';
+      throw new Error('Downloaded update checksum does not match the manifest');
+    }
+
+    await createPreUpdateSafetyBackup(remoteVersion);
+
+    const bundleFile = path.join(updatesDir, `cyclepro-update-${remoteVersion}.exe`);
+    const temporaryBundle = `${bundleFile}.${process.pid}.tmp`;
+    fs.writeFileSync(temporaryBundle, bundleBuf, { flag: 'w' });
+    fs.renameSync(temporaryBundle, bundleFile);
 
     const stagedAt = new Date().toISOString();
-    fs.writeFileSync(
-      path.join(updatesDir, 'staged.json'),
-      JSON.stringify(
-        {
-          version: remoteVersion,
-          bundle_file: bundleFile,
-          release_notes: manifest.release_notes || '',
-          staged_at: stagedAt,
-        },
-        null,
-        2
-      )
-    );
+    const stagedPath = path.join(updatesDir, 'staged.json');
+    const stagedTmpPath = `${stagedPath}.${process.pid}.tmp`;
+    fs.writeFileSync(stagedTmpPath, JSON.stringify({
+      version: remoteVersion,
+      bundle_file: bundleFile,
+      sha256: actualSha256,
+      release_notes: manifest.release_notes || '',
+      staged_at: stagedAt,
+    }, null, 2));
+    fs.renameSync(stagedTmpPath, stagedPath);
 
-    await recordAutoUpdateAuditLog(remoteVersion, bundleFile);
+    try {
+      await recordAutoUpdateAuditLog(remoteVersion, bundleFile);
+    } catch (err) {
+      fs.unlinkSync(stagedPath);
+      fs.unlinkSync(bundleFile);
+      throw err;
+    }
 
     updaterState.staged_version = remoteVersion;
     updaterState.staged_at = stagedAt;
     updaterState.last_check_status = 'UPDATE_STAGED';
     return getAutoUpdaterStatus();
   } catch (err) {
-    updaterState.last_check_status = 'OFFLINE_SKIPPED';
+    if (updaterState.last_check_status !== 'CHECKSUM_MISMATCH') {
+      updaterState.last_check_status = 'OFFLINE_SKIPPED';
+    }
     updaterState.last_error = err.message;
     return getAutoUpdaterStatus();
+  } finally {
+    checkInProgress = false;
+    persistUpdaterState();
   }
 }
 
@@ -179,12 +233,16 @@ function startAutoUpdaterScheduler() {
   schedulerStarted = true;
 
   const startupTimer = setTimeout(() => {
-    checkForBackgroundUpdate().catch(() => {});
+    checkForBackgroundUpdate().catch((err) => {
+      console.error('[autoUpdater] Startup check failed:', err);
+    });
   }, STARTUP_DELAY_MS);
   if (typeof startupTimer.unref === 'function') startupTimer.unref();
 
   const recurringTimer = setInterval(() => {
-    checkForBackgroundUpdate().catch(() => {});
+    checkForBackgroundUpdate().catch((err) => {
+      console.error('[autoUpdater] Scheduled check failed:', err);
+    });
   }, CHECK_INTERVAL_MS);
   if (typeof recurringTimer.unref === 'function') recurringTimer.unref();
 }

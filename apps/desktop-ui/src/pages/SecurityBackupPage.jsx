@@ -286,7 +286,8 @@ function SecurityBackupContent() {
               <div className="flex flex-wrap items-center gap-2.5">
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 font-semibold text-emerald-700">
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  Auto-Update: Active (v{autoStatus.current_version || '1.0.0'})
+                  Auto-Update: {autoStatus.auto_updater?.manifest_configured ? 'Active' : 'Not Configured'} (v
+                  {autoStatus.current_version || '1.0.0'})
                 </span>
                 {autoStatus.auto_updater?.staged_version && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 border border-blue-200 px-2.5 py-1 font-semibold text-blue-700">
@@ -296,10 +297,14 @@ function SecurityBackupContent() {
                 {autoStatus.shop_account_type === 'REGISTERED' && autoStatus.license_status === 'ACTIVE' ? (
                   <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 border border-indigo-200 px-3 py-1 font-semibold text-indigo-700">
                     <Cloud className="w-3.5 h-3.5" />
-                    Oracle VPS Auto-Backup: Active
-                    {autoStatus.vps_backup?.last_auto_backup_at
+                    {autoStatus.vps_backup?.vps_configured
+                      ? 'Oracle VPS Auto-Backup: Active'
+                      : 'Oracle VPS Auto-Backup: Not Configured'}
+                    {autoStatus.vps_backup?.vps_configured && autoStatus.vps_backup?.last_auto_backup_at
                       ? ` • Last Auto-Synced ${new Date(autoStatus.vps_backup.last_auto_backup_at).toLocaleString()}`
-                      : ' • Automatic (Every 6h & Close)'}
+                      : autoStatus.vps_backup?.vps_configured
+                        ? ' • Automatic (Every 6h & Close)'
+                        : ''}
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 border border-amber-200 px-3 py-1 font-semibold text-amber-800">
