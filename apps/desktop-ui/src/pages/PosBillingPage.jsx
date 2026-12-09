@@ -357,6 +357,7 @@ function PosBillingContent({ activeShop }) {
             className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold"
           >
             <option value="A4">Print: A4 Invoice</option>
+            <option value="A5">Print: A5 Half-Page</option>
             <option value="80MM">Print: 80mm Thermal</option>
             <option value="58MM">Print: 58mm Thermal</option>
           </select>
