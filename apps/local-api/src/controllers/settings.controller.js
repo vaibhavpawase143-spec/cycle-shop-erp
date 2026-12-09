@@ -119,6 +119,7 @@ async function setDefaultInvoiceTemplate(req, res) {
       shopId: req.user.shop_id,
       userId: getUserId(req),
       templateId: req.params.id,
+      firmId: req.body?.firm_id !== undefined ? req.body.firm_id : undefined,
       ...meta,
     });
     if (!data) {

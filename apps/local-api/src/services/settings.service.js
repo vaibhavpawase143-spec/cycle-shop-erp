@@ -3,6 +3,11 @@ const { execFile } = require('child_process');
 const { withShopRls } = require('../middleware/authRls');
 const { recordAuditLog, enqueueSync } = require('../utils/auditLogger');
 const { getExistingTables, columnExists, getUserAccessContext } = require('../utils/schemaHelpers');
+const {
+  DEFAULT_PRESET_TEMPLATES,
+  normalizeTemplatePayload,
+  hydrateTemplateRow,
+} = require('../utils/invoiceTemplateConfig');
 
 const GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
 
@@ -593,55 +598,143 @@ async function updateShopProfile({ shopId, userId, payload, ipAddress, deviceId 
 // Invoice Templates CRUD (/api/settings/invoice-templates)
 // ============================================================================
 
+async function ensureDefaultPresetsForShop(client, shopId) {
+  const existingCountRes = await client.query(
+    `SELECT COUNT(*)::int AS cnt FROM invoice_templates WHERE shop_id = $1`,
+    [shopId]
+  );
+  if ((existingCountRes.rows[0]?.cnt || 0) > 0) return;
+
+  for (const preset of DEFAULT_PRESET_TEMPLATES) {
+    const normalized = normalizeTemplatePayload(preset);
+    await client.query(
+      `INSERT INTO invoice_templates (
+         id, shop_id, firm_id, template_name, paper_size, layout_style,
+         logo_config_json, visible_fields_json, header_footer_json,
+         terms_and_conditions, config_json, is_default, sync_status
+       )
+       VALUES ($1, $2, NULL, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9, $10::jsonb, $11, 'PENDING')`,
+      [
+        crypto.randomUUID(),
+        shopId,
+        normalized.template_name,
+        normalized.paper_size,
+        normalized.layout_style,
+        JSON.stringify(normalized.logo_config_json),
+        JSON.stringify(normalized.visible_fields_json),
+        JSON.stringify(normalized.header_footer_json),
+        normalized.terms_and_conditions,
+        JSON.stringify(normalized.config_json),
+        Boolean(preset.is_default),
+      ]
+    );
+  }
+}
+
+async function resolveShopFirmId(client, shopId, rawFirmId) {
+  if (!rawFirmId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(rawFirmId))) {
+    return null;
+  }
+  const fRes = await client.query(
+    `SELECT f.id
+     FROM firms f
+     JOIN shop_firm_map sfm ON sfm.firm_id = f.id
+     WHERE f.id = $1 AND sfm.shop_id = $2
+     LIMIT 1`,
+    [rawFirmId, shopId]
+  );
+  return fRes.rows[0]?.id || null;
+}
+
 async function listInvoiceTemplates({ shopId }) {
   return withShopRls(shopId, async (client) => {
-    const res = await client.query(
-      `SELECT * FROM invoice_templates WHERE shop_id = $1 ORDER BY is_default DESC, created_at ASC`,
-      [shopId]
-    );
-    return { templates: res.rows };
+    await ensureDefaultPresetsForShop(client, shopId);
+
+    const [tplRes, firmsRes, shopRes] = await Promise.all([
+      client.query(
+        `SELECT it.*, f.legal_name AS firm_legal_name, f.trade_name AS firm_trade_name, f.gstin AS firm_gstin
+         FROM invoice_templates it
+         LEFT JOIN firms f ON f.id = it.firm_id
+         WHERE it.shop_id = $1
+         ORDER BY it.is_default DESC, (it.firm_id IS NULL) DESC, it.created_at ASC`,
+        [shopId]
+      ),
+      client.query(
+        `SELECT f.id, f.legal_name, f.trade_name, f.gst_registration_type, f.gstin, f.pan,
+                f.address, f.state, f.state_code, f.bank_name, f.account_no, f.ifsc_code,
+                f.upi_id, f.jurisdiction_city, sfm.is_default AS is_shop_default
+         FROM shop_firm_map sfm
+         JOIN firms f ON f.id = sfm.firm_id
+         WHERE sfm.shop_id = $1 AND f.is_active = TRUE
+         ORDER BY sfm.is_default DESC, f.created_at ASC`,
+        [shopId]
+      ),
+      client.query(
+        `SELECT id, name, legal_name, phone, whatsapp_no, email, address, city, district,
+                state, state_code, pincode, gst_status, gstin, logo_url
+         FROM shops WHERE id = $1 LIMIT 1`,
+        [shopId]
+      ),
+    ]);
+
+    return {
+      templates: tplRes.rows.map(hydrateTemplateRow),
+      firms: firmsRes.rows,
+      shop_profile: shopRes.rows[0] || null,
+    };
   });
 }
 
 async function createInvoiceTemplate({ shopId, userId, payload, ipAddress, deviceId }) {
-  const templateName = String(payload.template_name || '').trim();
-  if (!templateName) {
+  const norm = normalizeTemplatePayload(payload);
+  if (!norm.template_name) {
     throw createHttpError('template_name is required', 400);
   }
-  const paperSize = ['A4', '80MM', '58MM'].includes(String(payload.paper_size || 'A4').toUpperCase())
-    ? String(payload.paper_size || 'A4').toUpperCase()
-    : 'A4';
 
   return withShopRls(shopId, async (client) => {
     await requireSettingsPermission(client, userId);
 
-    if (payload.is_default) {
-      await client.query(`UPDATE invoice_templates SET is_default = FALSE WHERE shop_id = $1`, [shopId]);
+    const validFirmId = await resolveShopFirmId(client, shopId, norm.firm_id);
+    if (norm.is_default) {
+      if (validFirmId) {
+        await client.query(
+          `UPDATE invoice_templates SET is_default = FALSE WHERE shop_id = $1 AND firm_id = $2`,
+          [shopId, validFirmId]
+        );
+      } else {
+        await client.query(
+          `UPDATE invoice_templates SET is_default = FALSE WHERE shop_id = $1`,
+          [shopId]
+        );
+      }
     }
 
     const id = crypto.randomUUID();
     const ins = await client.query(
       `INSERT INTO invoice_templates (
-         id, shop_id, template_name, paper_size,
+         id, shop_id, firm_id, template_name, paper_size, layout_style,
          logo_config_json, visible_fields_json, header_footer_json,
-         terms_and_conditions, is_default, sync_status
+         terms_and_conditions, config_json, is_default, sync_status
        )
-       VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8, $9, 'PENDING')
+       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9::jsonb, $10, $11::jsonb, $12, 'PENDING')
        RETURNING *`,
       [
         id,
         shopId,
-        templateName,
-        paperSize,
-        JSON.stringify(payload.logo_config_json || {}),
-        JSON.stringify(payload.visible_fields_json || {}),
-        JSON.stringify(payload.header_footer_json || {}),
-        payload.terms_and_conditions || '',
-        Boolean(payload.is_default),
+        validFirmId,
+        norm.template_name,
+        norm.paper_size,
+        norm.layout_style,
+        JSON.stringify(norm.logo_config_json),
+        JSON.stringify(norm.visible_fields_json),
+        JSON.stringify(norm.header_footer_json),
+        norm.terms_and_conditions,
+        JSON.stringify(norm.config_json),
+        Boolean(norm.is_default),
       ]
     );
 
-    const template = ins.rows[0];
+    const template = hydrateTemplateRow(ins.rows[0]);
     await enqueueSync(client, {
       shopId,
       entityType: 'invoice_templates',
@@ -665,13 +758,10 @@ async function createInvoiceTemplate({ shopId, userId, payload, ipAddress, devic
 }
 
 async function updateInvoiceTemplate({ shopId, userId, templateId, payload, ipAddress, deviceId }) {
-  const templateName = String(payload.template_name || '').trim();
-  if (!templateName) {
+  const norm = normalizeTemplatePayload(payload);
+  if (!norm.template_name) {
     throw createHttpError('template_name is required', 400);
   }
-  const paperSize = ['A4', '80MM', '58MM'].includes(String(payload.paper_size || 'A4').toUpperCase())
-    ? String(payload.paper_size || 'A4').toUpperCase()
-    : 'A4';
 
   return withShopRls(shopId, async (client) => {
     await requireSettingsPermission(client, userId);
@@ -682,37 +772,58 @@ async function updateInvoiceTemplate({ shopId, userId, templateId, payload, ipAd
     );
     if (existing.rows.length === 0) return null;
 
-    if (payload.is_default) {
-      await client.query(`UPDATE invoice_templates SET is_default = FALSE WHERE shop_id = $1`, [shopId]);
+    const validFirmId =
+      payload.firm_id !== undefined
+        ? await resolveShopFirmId(client, shopId, norm.firm_id)
+        : existing.rows[0].firm_id;
+
+    if (norm.is_default) {
+      if (validFirmId) {
+        await client.query(
+          `UPDATE invoice_templates SET is_default = FALSE WHERE shop_id = $1 AND firm_id = $2`,
+          [shopId, validFirmId]
+        );
+      } else {
+        await client.query(
+          `UPDATE invoice_templates SET is_default = FALSE WHERE shop_id = $1`,
+          [shopId]
+        );
+      }
     }
 
     const upd = await client.query(
       `UPDATE invoice_templates
-       SET template_name = $1,
-           paper_size = $2,
-           logo_config_json = $3::jsonb,
-           visible_fields_json = $4::jsonb,
-           header_footer_json = $5::jsonb,
-           terms_and_conditions = $6,
-           is_default = COALESCE($7, is_default),
+       SET firm_id = $1,
+           template_name = $2,
+           paper_size = $3,
+           layout_style = $4,
+           logo_config_json = $5::jsonb,
+           visible_fields_json = $6::jsonb,
+           header_footer_json = $7::jsonb,
+           terms_and_conditions = $8,
+           config_json = $9::jsonb,
+           is_default = COALESCE($10, is_default),
            updated_at = NOW(),
            sync_status = 'PENDING'
-       WHERE id = $8 AND shop_id = $9
+       WHERE id = $11 AND shop_id = $12
        RETURNING *`,
       [
-        templateName,
-        paperSize,
-        JSON.stringify(payload.logo_config_json || {}),
-        JSON.stringify(payload.visible_fields_json || {}),
-        JSON.stringify(payload.header_footer_json || {}),
-        payload.terms_and_conditions || '',
-        typeof payload.is_default === 'boolean' ? payload.is_default : null,
+        validFirmId,
+        norm.template_name,
+        norm.paper_size,
+        norm.layout_style,
+        JSON.stringify(norm.logo_config_json),
+        JSON.stringify(norm.visible_fields_json),
+        JSON.stringify(norm.header_footer_json),
+        norm.terms_and_conditions,
+        JSON.stringify(norm.config_json),
+        typeof norm.is_default === 'boolean' ? norm.is_default : null,
         templateId,
         shopId,
       ]
     );
 
-    const updated = upd.rows[0];
+    const updated = hydrateTemplateRow(upd.rows[0]);
     await enqueueSync(client, {
       shopId,
       entityType: 'invoice_templates',
@@ -736,7 +847,7 @@ async function updateInvoiceTemplate({ shopId, userId, templateId, payload, ipAd
   });
 }
 
-async function setDefaultInvoiceTemplate({ shopId, userId, templateId, ipAddress, deviceId }) {
+async function setDefaultInvoiceTemplate({ shopId, userId, templateId, firmId = undefined, ipAddress, deviceId }) {
   return withShopRls(shopId, async (client) => {
     await requireSettingsPermission(client, userId);
 
@@ -746,28 +857,50 @@ async function setDefaultInvoiceTemplate({ shopId, userId, templateId, ipAddress
     );
     if (existing.rows.length === 0) return null;
 
-    await client.query(`UPDATE invoice_templates SET is_default = FALSE WHERE shop_id = $1`, [shopId]);
+    const targetFirmId =
+      firmId !== undefined ? await resolveShopFirmId(client, shopId, firmId) : existing.rows[0].firm_id;
+
+    if (targetFirmId) {
+      await client.query(
+        `UPDATE invoice_templates SET is_default = FALSE WHERE shop_id = $1 AND firm_id = $2`,
+        [shopId, targetFirmId]
+      );
+    } else {
+      await client.query(`UPDATE invoice_templates SET is_default = FALSE WHERE shop_id = $1`, [shopId]);
+    }
+
     const upd = await client.query(
       `UPDATE invoice_templates
-       SET is_default = TRUE, updated_at = NOW(), sync_status = 'PENDING'
+       SET is_default = TRUE,
+           firm_id = $3,
+           updated_at = NOW(),
+           sync_status = 'PENDING'
        WHERE id = $1 AND shop_id = $2
        RETURNING *`,
-      [templateId, shopId]
+      [templateId, shopId, targetFirmId]
     );
 
+    const updated = hydrateTemplateRow(upd.rows[0]);
+    await enqueueSync(client, {
+      shopId,
+      entityType: 'invoice_templates',
+      entityId: updated.id,
+      operation: 'UPDATE',
+      payload: updated,
+    });
     await recordAuditLog(client, {
       shopId,
       userId,
       moduleName: 'SETTINGS',
       actionType: 'SET_DEFAULT_INVOICE_TEMPLATE',
       recordId: templateId,
-      oldValue: { is_default: existing.rows[0].is_default },
-      newValue: { is_default: true },
+      oldValue: { is_default: existing.rows[0].is_default, firm_id: existing.rows[0].firm_id },
+      newValue: { is_default: true, firm_id: targetFirmId },
       ipAddress,
       deviceId,
     });
 
-    return { template: upd.rows[0] };
+    return { template: updated };
   });
 }
 

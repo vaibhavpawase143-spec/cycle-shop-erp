@@ -166,3 +166,70 @@
   background-color: #1e293b;
   color: #94a3b8;
 }
+
+/* Keep printable invoice sheet crisp white-paper even in dark UI mode */
+:root[data-theme="dark"] [data-invoice-sheet="true"] {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+}
+
+/* Clean browser / Electron window.print() output showing only the active invoice sheet */
+@media print {
+  html,
+  body {
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  body * {
+    visibility: hidden !important;
+  }
+
+  .no-print,
+  .no-print * {
+    display: none !important;
+    visibility: hidden !important;
+  }
+
+  [data-invoice-print-root="true"],
+  [data-invoice-print-root="true"] * {
+    visibility: visible !important;
+  }
+
+  .print-modal-backdrop {
+    position: static !important;
+    inset: auto !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    display: block !important;
+    overflow: visible !important;
+    max-height: none !important;
+    width: auto !important;
+    height: auto !important;
+  }
+
+  .print-modal-shell,
+  .print-modal-scroll {
+    position: static !important;
+    border: none !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    max-width: none !important;
+    max-height: none !important;
+    width: auto !important;
+    height: auto !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+
+  [data-invoice-print-root="true"] {
+    position: static !important;
+    margin: 0 auto !important;
+    box-shadow: none !important;
+    transform: none !important;
+  }
+}

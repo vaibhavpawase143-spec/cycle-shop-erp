@@ -6,6 +6,7 @@ import {
   Bike,
   CheckCircle2,
   CreditCard,
+  Eye,
   PackageSearch,
   Plus,
   Printer,
@@ -46,6 +47,10 @@ function PosBillingContent({ activeShop }) {
   const [invoiceType, setInvoiceType] = useState('RETAIL');
   const [billingMode, setBillingMode] = useState('GST');
   const [paperSize, setPaperSize] = useState('A4');
+  const [invoiceTemplates, setInvoiceTemplates] = useState([]);
+  const [selectedTemplateId, setSelectedTemplateId] = useState('');
+  const [shopProfileData, setShopProfileData] = useState(null);
+  const [firmData, setFirmData] = useState(null);
   const [invoiceNo, setInvoiceNo] = useState('');
   const [shopState, setShopState] = useState('Maharashtra');
   const [accounts, setAccounts] = useState([]);
@@ -97,15 +102,17 @@ function PosBillingContent({ activeShop }) {
   const [error, setError] = useState('');
   const [createdInvoice, setCreatedInvoice] = useState(null);
   const [printOpen, setPrintOpen] = useState(false);
+  const [draftPreviewOpen, setDraftPreviewOpen] = useState(false);
 
   const loadBillingContext = useCallback(
     async (type = invoiceType) => {
       if (!shopId) return;
       try {
-        const [nextRes, varRes, brandRes] = await Promise.all([
+        const [nextRes, varRes, brandRes, tplRes] = await Promise.all([
           apiClient.get('/sales/next-number', { params: { type } }),
           apiClient.get('/masters/variants').catch(() => ({ data: { variants: [] } })),
           apiClient.get('/masters/brands').catch(() => ({ data: { brands: [] } })),
+          apiClient.get('/settings/invoice-templates').catch(() => ({ data: { templates: [] } })),
         ]);
         const data = nextRes.data;
         setInvoiceNo(data.next_number || '');
@@ -115,6 +122,15 @@ function PosBillingContent({ activeShop }) {
         setAccounts(data.accounts || []);
         setCatalogVariants((varRes.data?.variants || []).filter((v) => v.is_active !== false));
         setMasterBrands((brandRes.data?.brands || []).filter((b) => b.is_active !== false));
+        const tplList = tplRes.data?.templates || [];
+        setInvoiceTemplates(tplList);
+        if (tplRes.data?.shop_profile) setShopProfileData(tplRes.data.shop_profile);
+        if (tplRes.data?.firms?.[0]) setFirmData(tplRes.data.firms[0]);
+        if (tplList.length > 0 && !selectedTemplateId) {
+          const defTpl = tplList.find((t) => t.is_default) || tplList[0];
+          setSelectedTemplateId(defTpl.id);
+          setPaperSize(defTpl.paper_size || 'A4');
+        }
         const upiAcc = (data.accounts || []).find((a) => a.account_type === 'UPI');
         const bankAcc = (data.accounts || []).find((a) => a.account_type === 'BANK');
         setSplitPayments((sp) => ({
@@ -645,15 +661,33 @@ function PosBillingContent({ activeShop }) {
             <option value="NON_GST">Non-GST Bill</option>
           </select>
 
-          <select
-            value={paperSize}
-            onChange={(e) => setPaperSize(e.target.value)}
-            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold"
-          >
-            <option value="A4">Print: A4 Invoice</option>
-            <option value="80MM">Print: 80mm Thermal</option>
-            <option value="58MM">Print: 58mm Thermal</option>
-          </select>
+          {invoiceTemplates.length > 0 ? (
+            <select
+              value={selectedTemplateId}
+              onChange={(e) => {
+                setSelectedTemplateId(e.target.value);
+                const found = invoiceTemplates.find((t) => t.id === e.target.value);
+                if (found?.paper_size) setPaperSize(found.paper_size);
+              }}
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold"
+            >
+              {invoiceTemplates.map((t) => (
+                <option key={t.id} value={t.id}>
+                  Print: {t.template_name} ({t.paper_size}){t.is_default ? ' ★' : ''}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <select
+              value={paperSize}
+              onChange={(e) => setPaperSize(e.target.value)}
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold"
+            >
+              <option value="A4">Print: A4 Invoice</option>
+              <option value="A5">Print: A5 Invoice</option>
+              <option value="THERMAL_80MM">Print: 80mm Thermal</option>
+            </select>
+          )}
         </div>
       </div>
 
@@ -1479,14 +1513,24 @@ function PosBillingContent({ activeShop }) {
               </div>
             </div>
 
-            <button
-              type="submit"
-              data-pos-nav="true"
-              disabled={submitting || activeRows.length === 0}
-              className="w-full rounded-xl bg-[#0F3D91] py-2.5 text-sm font-bold text-white hover:bg-[#0c3176] disabled:opacity-50 cursor-pointer"
-            >
-              {submitting ? 'Generating Bill...' : 'Complete Sale & Print Invoice'}
-            </button>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <button
+                type="button"
+                disabled={activeRows.length === 0}
+                onClick={() => setDraftPreviewOpen(true)}
+                className="sm:col-span-1 inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#0F3D91] text-[#0F3D91] py-2.5 text-xs font-bold hover:bg-blue-50 disabled:opacity-40 cursor-pointer"
+              >
+                <Eye className="w-4 h-4" /> Preview
+              </button>
+              <button
+                type="submit"
+                data-pos-nav="true"
+                disabled={submitting || activeRows.length === 0}
+                className="sm:col-span-2 w-full rounded-xl bg-[#0F3D91] py-2.5 text-sm font-bold text-white hover:bg-[#0c3176] disabled:opacity-50 cursor-pointer"
+              >
+                {submitting ? 'Generating Bill...' : 'Complete Sale & Print Invoice'}
+              </button>
+            </div>
           </div>
         </div>
       </form>
@@ -1496,6 +1540,117 @@ function PosBillingContent({ activeShop }) {
         onClose={() => setPrintOpen(false)}
         invoice={createdInvoice}
         paperSizeOverride={paperSize}
+        initialTemplateId={selectedTemplateId || null}
+      />
+
+      <InvoicePrintModal
+        open={draftPreviewOpen}
+        onClose={() => setDraftPreviewOpen(false)}
+        isDraftPreview
+        paperSizeOverride={paperSize}
+        initialTemplateId={selectedTemplateId || null}
+        invoice={
+          draftPreviewOpen
+            ? {
+                invoice_no: invoiceNo || 'DRAFT-PREVIEW',
+                invoice_type: invoiceType,
+                billing_mode: billingMode,
+                invoice_date: new Date().toISOString(),
+                payment_status: creditUdhar > 0 ? (paidNow > 0 ? 'PARTIAL' : 'UNPAID') : 'PAID',
+                customer_name:
+                  customerMode === 'existing'
+                    ? selectedCustomer?.full_name || 'Customer'
+                    : customerMode === 'new'
+                    ? newCustomer.full_name || 'New Customer'
+                    : 'Walk-in Customer',
+                customer_mobile:
+                  customerMode === 'existing'
+                    ? selectedCustomer?.mobile || ''
+                    : customerMode === 'new'
+                    ? newCustomer.mobile || ''
+                    : '',
+                customer_address: selectedCustomer?.address || '',
+                customer_city:
+                  customerMode === 'existing'
+                    ? selectedCustomer?.city || ''
+                    : customerMode === 'new'
+                    ? newCustomer.city || ''
+                    : '',
+                customer_state: targetState,
+                customer_gstin:
+                  customerMode === 'existing'
+                    ? selectedCustomer?.gstin || ''
+                    : customerMode === 'new'
+                    ? newCustomer.gstin || ''
+                    : '',
+                customer_current_balance: Number(selectedCustomer?.current_balance || 0),
+                shop_name: activeShop?.name || shopProfileData?.name || 'CyclePro Showroom',
+                shop_legal_name: shopProfileData?.legal_name || activeShop?.name || '',
+                shop_address: firmData?.address || shopProfileData?.address || '',
+                shop_city: shopProfileData?.city || '',
+                shop_state: shopState,
+                shop_state_code: firmData?.state_code || shopProfileData?.state_code || '',
+                shop_pincode: shopProfileData?.pincode || '',
+                shop_phone: shopProfileData?.phone || '',
+                shop_whatsapp_no: shopProfileData?.whatsapp_no || '',
+                shop_email: shopProfileData?.email || '',
+                shop_logo_url: shopProfileData?.logo_url || '',
+                firm_legal_name: firmData?.legal_name || shopProfileData?.legal_name || activeShop?.name || '',
+                firm_gstin: firmData?.gstin || shopProfileData?.gstin || '',
+                firm_pan: firmData?.pan || '',
+                firm_state: firmData?.state || shopState,
+                firm_state_code: firmData?.state_code || '',
+                firm_bank_name: firmData?.bank_name || '',
+                firm_account_no: firmData?.account_no || '',
+                firm_ifsc_code: firmData?.ifsc_code || '',
+                firm_upi_id: firmData?.upi_id || '',
+                firm_jurisdiction_city: firmData?.jurisdiction_city || '',
+                subtotal,
+                discount_amount: itemDiscounts + billDisc,
+                additional_charges: extraCharges,
+                taxable_amount: taxableAmount,
+                cgst_amount: cgstAmt,
+                sgst_amount: sgstAmt,
+                igst_amount: igstAmt,
+                round_off: Number(roundOff) || 0,
+                grand_total: grandTotal,
+                paid_amount: paidNow,
+                balance_amount: creditUdhar,
+                payments: [
+                  Number(splitPayments.cash_amount) > 0 && { id: 'dc', payment_mode: 'CASH', amount: Number(splitPayments.cash_amount) },
+                  Number(splitPayments.upi_amount) > 0 && { id: 'du', payment_mode: 'UPI', amount: Number(splitPayments.upi_amount) },
+                  Number(splitPayments.bank_amount) > 0 && { id: 'db', payment_mode: 'BANK', amount: Number(splitPayments.bank_amount) },
+                ].filter(Boolean),
+                items: activeRows.map((c, rIdx) => {
+                  const sp = Math.max(0, Number(c.selling_price) || 0);
+                  const idisc = Math.min(sp, Math.max(0, Number(c.item_discount) || 0));
+                  const net = sp - idisc;
+                  const gstPct = billingMode === 'GST' ? Math.max(0, Number(c.gst_rate) || 0) : 0;
+                  const gstAmt = (net * gstPct) / 100;
+                  return {
+                    id: c.row_key || rIdx,
+                    brand_name: c.brand_name || 'Showroom Cycle',
+                    model_name: c.model_name || 'Complete Bicycle',
+                    size: c.size || '26T',
+                    color: c.color || '',
+                    hsn_code: c.hsn_code || '87120010',
+                    frame_number_snapshot: c.frame_number || 'AUTO-GENERATED',
+                    e_cycle_serials_json:
+                      c.is_electric || c.battery_no || c.motor_no
+                        ? { battery_no: c.battery_no || null, motor_no: c.motor_no || null }
+                        : null,
+                    mrp: sp,
+                    qty: 1,
+                    selling_price: sp,
+                    item_discount: idisc,
+                    gst_rate: gstPct,
+                    gst_amount: gstAmt,
+                    line_total: net + gstAmt,
+                  };
+                }),
+              }
+            : null
+        }
       />
     </div>
   );
