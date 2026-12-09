@@ -252,7 +252,13 @@ async function searchAvailableUnits({ shopId, userId, q = '' }) {
   return withShopRls(shopId, async (client) => {
     const access = await getUserAccessContext(client, userId);
     const canSeeCost = access.canViewPurchasePrice || access.isOwner;
-    const cleanQ = String(q || '').trim();
+    let cleanQ = String(q || '').trim();
+    if (/^CP\|/i.test(cleanQ)) {
+      const parts = cleanQ.split('|');
+      if (parts.length >= 3) {
+        cleanQ = parts.slice(2).join('|').trim();
+      }
+    }
     const params = [shopId];
     let filterClause = '';
 

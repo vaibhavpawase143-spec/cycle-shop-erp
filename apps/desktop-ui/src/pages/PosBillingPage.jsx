@@ -19,7 +19,7 @@ import {
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
 import { formatINR } from '../utils/formatters';
-import { buildSmsInvoiceUrl, buildWhatsAppInvoiceUrl } from '../utils/barcodeAndWhatsapp';
+import { buildSmsInvoiceUrl, buildWhatsAppInvoiceUrl, parseScannedUnitCode } from '../utils/barcodeAndWhatsapp';
 import InvoicePrintModal from '../components/sales/InvoicePrintModal';
 
 function createEmptyManualRow(billingMode = 'GST') {
@@ -479,7 +479,7 @@ function PosBillingContent({ activeShop }) {
   async function handleBarcodeEnter(e) {
     if (e.key !== 'Enter') return;
     e.preventDefault();
-    const q = frameQuery.trim().toUpperCase();
+    const q = parseScannedUnitCode(frameQuery);
     if (!q) return;
 
     let exact = availableUnits.find((u) => u.frame_number.toUpperCase() === q);

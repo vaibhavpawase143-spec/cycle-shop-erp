@@ -156,3 +156,28 @@ export function buildSmsInvoiceUrl(invoice, shopNameFallback = 'CyclePro Showroo
   const encoded = encodeURIComponent(plainText);
   return phonePrefix ? `sms:+${phonePrefix}?body=${encoded}` : `sms:?body=${encoded}`;
 }
+
+/**
+ * Builds the canonical CyclePro QR code payload for a physical cycle unit.
+ */
+export function buildUnitQrPayload(shopCode, frameNumber) {
+  const cleanShop = String(shopCode || 'SHOP').trim().toUpperCase();
+  const cleanFrame = String(frameNumber || '').trim().toUpperCase();
+  return `CP|${cleanShop}|${cleanFrame}`;
+}
+
+/**
+ * Extracts the raw frame number from either a CyclePro QR payload (`CP|<shop_code>|<frame_number>`)
+ * or a plain barcode/frame string.
+ */
+export function parseScannedUnitCode(rawInput) {
+  const trimmed = String(rawInput || '').trim();
+  if (!trimmed) return '';
+  if (/^CP\|/i.test(trimmed)) {
+    const parts = trimmed.split('|');
+    if (parts.length >= 3) {
+      return parts.slice(2).join('|').trim().toUpperCase();
+    }
+  }
+  return trimmed.toUpperCase();
+}

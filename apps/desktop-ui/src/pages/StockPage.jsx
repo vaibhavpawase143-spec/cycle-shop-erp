@@ -4,7 +4,9 @@ import {
   Barcode,
   CheckCircle2,
   Download,
+  Layers,
   Plus,
+  QrCode,
   Search,
   SlidersHorizontal,
   Upload,
@@ -14,6 +16,8 @@ import {
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
 import BarcodeLabelModal from '../components/stock/BarcodeLabelModal';
+import BulkStockModal from '../components/stock/BulkStockModal';
+import BulkQrPrintModal from '../components/stock/BulkQrPrintModal';
 
 const TABS = [
   { id: 'available', label: 'Available Stock' },
@@ -27,6 +31,9 @@ function StockContent({ activeShop }) {
   const [activeTab, setActiveTab] = useState('available');
   const [feedback, setFeedback] = useState({ type: '', text: '' });
   const [labelUnit, setLabelUnit] = useState(null);
+  const [bulkStockOpen, setBulkStockOpen] = useState(false);
+  const [bulkQrUnits, setBulkQrUnits] = useState([]);
+  const [selectedUnitIds, setSelectedUnitIds] = useState([]);
 
   // Available Stock & KPIs
   const [canViewCost, setCanViewCost] = useState(false);
@@ -338,7 +345,15 @@ function StockContent({ activeShop }) {
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setBulkStockOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#0F3D91] bg-blue-50 px-3.5 py-2 text-xs font-semibold text-[#0F3D91] hover:bg-blue-100 cursor-pointer"
+          >
+            <Layers className="w-4 h-4" />
+            Bulk Add Cycles
+          </button>
           <button
             type="button"
             onClick={() => setAdjustModalOpen(true)}
@@ -519,12 +534,46 @@ function StockContent({ activeShop }) {
             >
               Filter
             </button>
+            {selectedUnitIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const picked = units.filter((u) => selectedUnitIds.includes(u.id));
+                  setBulkQrUnits(picked);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+              >
+                <QrCode className="w-4 h-4" />
+                Print Bulk QR ({selectedUnitIds.length})
+              </button>
+            )}
           </form>
 
           <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
             <table className="w-full text-sm text-left">
               <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
                 <tr>
+                  <th className="px-3 py-3 w-10">
+                    <input
+                      type="checkbox"
+                      aria-label="Select all available units"
+                      checked={
+                        units.some((u) => u.status === 'AVAILABLE') &&
+                        units
+                          .filter((u) => u.status === 'AVAILABLE')
+                          .every((u) => selectedUnitIds.includes(u.id))
+                      }
+                      onChange={(e) => {
+                        if (e.target.checked) {
+                          setSelectedUnitIds(
+                            units.filter((u) => u.status === 'AVAILABLE').map((u) => u.id)
+                          );
+                        } else {
+                          setSelectedUnitIds([]);
+                        }
+                      }}
+                    />
+                  </th>
                   <th className="px-4 py-3">Frame No &amp; E-Cycle Serials</th>
                   <th className="px-4 py-3">Cycle Variant</th>
                   <th className="px-4 py-3">Age</th>
@@ -541,6 +590,25 @@ function StockContent({ activeShop }) {
                     onClick={() => openUnitDrawer(u)}
                     className="hover:bg-slate-50 cursor-pointer"
                   >
+                    <td
+                      className="px-3 py-3"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {u.status === 'AVAILABLE' && (
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ${u.frame_number}`}
+                          checked={selectedUnitIds.includes(u.id)}
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setSelectedUnitIds((prev) => [...prev, u.id]);
+                            } else {
+                              setSelectedUnitIds((prev) => prev.filter((id) => id !== u.id));
+                            }
+                          }}
+                        />
+                      )}
+                    </td>
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-1.5 font-mono font-bold text-[#0F3D91]">
                         {u.frame_number}
@@ -1201,7 +1269,31 @@ function StockContent({ activeShop }) {
         open={Boolean(labelUnit)}
         onClose={() => setLabelUnit(null)}
         unit={labelUnit}
-        shopName={activeShop?.name || 'CyclePro Showroom'}
+        shopName={activeShop?.name || activeShop?.shop_name || 'CyclePro Showroom'}
+      />
+      <BulkStockModal
+        isOpen={bulkStockOpen}
+        onClose={() => setBulkStockOpen(false)}
+        activeShop={{
+          shop_name: activeShop?.shop_name || activeShop?.name || 'CyclePro Showroom',
+          shop_code: activeShop?.shop_code || activeShop?.code || '',
+        }}
+        onSuccess={async (data, printAfterSave) => {
+          setBulkStockOpen(false);
+          await loadStockData();
+          notify('success', `Added ${data.created_count} cycle unit(s) to stock.`);
+          if (printAfterSave && Array.isArray(data.units) && data.units.length > 0) {
+            setBulkQrUnits(data.units);
+          }
+        }}
+      />
+      <BulkQrPrintModal
+        units={bulkQrUnits}
+        activeShop={{
+          shop_name: activeShop?.shop_name || activeShop?.name || 'CyclePro Showroom',
+          shop_code: activeShop?.shop_code || activeShop?.code || '',
+        }}
+        onClose={() => setBulkQrUnits([])}
       />
     </div>
   );

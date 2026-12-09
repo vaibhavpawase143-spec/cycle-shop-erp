@@ -5,6 +5,7 @@ const {
   listUnits,
   updateUnit,
   addOpeningStock,
+  bulkAddStock,
   listAdjustments,
   adjustStock,
   reconcileStock,
@@ -23,6 +24,7 @@ router.patch('/units/:id', updateUnit);
 router.get('/units/:id/replacements', listUnitReplacements);
 router.post('/units/:id/replace-part', replaceEcyclePart);
 router.post('/opening', addOpeningStock);
+router.post('/bulk-add', bulkAddStock);
 router.get('/adjustments', listAdjustments);
 router.post('/adjust', adjustStock);
 router.post('/reconcile', reconcileStock);

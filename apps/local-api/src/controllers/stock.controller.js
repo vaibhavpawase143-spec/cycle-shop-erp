@@ -130,9 +130,21 @@ async function getAvailableStock(req, res) {
 // 2. Physical Cycle Units Search & Update
 // ----------------------------------------------------------------------------
 
+function extractFrameFromQrOrRaw(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  if (/^CP\|/i.test(trimmed)) {
+    const parts = trimmed.split('|');
+    if (parts.length >= 3) {
+      return parts.slice(2).join('|').trim();
+    }
+  }
+  return trimmed;
+}
+
 async function listUnits(req, res) {
   const { shop_id: shopId } = req.user;
-  const search = String(req.query.search || '').trim();
+  const search = extractFrameFromQrOrRaw(req.query.search || '');
   const status = String(req.query.status || '').trim();
   const variantId = String(req.query.variant_id || '').trim() || null;
   const ageing = String(req.query.ageing || '').trim();
@@ -721,11 +733,265 @@ async function replaceEcyclePart(req, res) {
   }
 }
 
+async function bulkAddStock(req, res) {
+  const { shop_id: shopId, firm_id: tokenFirmId, user_id: userId, full_name: userName } = req.user;
+  const {
+    model_id: rawModelId,
+    variant_id: rawVariantId,
+    firm_id: requestedFirmId,
+    purchase_price = 0,
+    selling_price = 0,
+    mrp = 0,
+    hsn_code,
+    units: rawUnits,
+  } = req.body || {};
+
+  if (!Array.isArray(rawUnits) || rawUnits.length === 0) {
+    return res.status(400).json({ error: 'At least 1 cycle unit is required for bulk entry.' });
+  }
+  if (rawUnits.length > 200) {
+    return res.status(400).json({ error: 'Maximum 200 cycle units can be added per batch.' });
+  }
+  if (!rawModelId && !rawVariantId) {
+    return res.status(400).json({ error: 'model_id or variant_id is required.' });
+  }
+
+  const normalizedUnits = rawUnits.map((u, idx) => ({
+    index: idx,
+    frame_number: String(u?.frame_number || '').trim().toUpperCase(),
+    battery_serial: String(u?.battery_serial || u?.battery_no || '').trim() || null,
+    motor_serial: String(u?.motor_serial || u?.motor_no || '').trim() || null,
+    charger_serial: String(u?.charger_serial || u?.charger_no || '').trim() || null,
+    color: String(u?.color || '').trim() || null,
+  }));
+
+  const emptyIndex = normalizedUnits.findIndex((u) => !u.frame_number);
+  if (emptyIndex !== -1) {
+    return res.status(400).json({ error: `Row ${emptyIndex + 1} is missing a Frame Number.` });
+  }
+
+  const seenFrames = new Set();
+  const payloadDuplicates = [];
+  for (const u of normalizedUnits) {
+    if (seenFrames.has(u.frame_number)) {
+      if (!payloadDuplicates.includes(u.frame_number)) payloadDuplicates.push(u.frame_number);
+    } else {
+      seenFrames.add(u.frame_number);
+    }
+  }
+  if (payloadDuplicates.length > 0) {
+    return res.status(409).json({
+      error: `Duplicate frame number(s) in batch: ${payloadDuplicates.join(', ')}`,
+      duplicate_frames: payloadDuplicates,
+    });
+  }
+
+  const purPrice = Number(purchase_price) || 0;
+  const sellPrice = Number(selling_price) || 0;
+  const mrpVal = Number(mrp) || sellPrice;
+
+  try {
+    const result = await withShopRls(shopId, async (client) => {
+      const shopRes = await client.query(`SELECT code AS shop_code, name AS shop_name FROM shops WHERE id = $1`, [shopId]);
+      const shopRow = shopRes.rows[0] || {};
+      const firmId = requestedFirmId || (await resolveDefaultFirmId(client, shopId, tokenFirmId));
+
+      let modelId = rawModelId || null;
+      let baseVariantId = rawVariantId || null;
+
+      if (baseVariantId && !modelId) {
+        const vr = await client.query(
+          `SELECT id, model_id FROM cycle_variants WHERE id = $1 AND shop_id = $2`,
+          [baseVariantId, shopId]
+        );
+        if (!vr.rows.length) {
+          const err = new Error('Selected cycle variant not found');
+          err.statusCode = 404;
+          throw err;
+        }
+        modelId = vr.rows[0].model_id;
+      }
+
+      const modelRes = await client.query(
+        `SELECT cm.id, cm.name, cm.is_electric, cm.hsn_code, cm.variant_size, cm.variant_color,
+                b.name AS brand_name
+         FROM cycle_models cm
+         JOIN brands b ON b.id = cm.brand_id
+         WHERE cm.id = $1 AND cm.shop_id = $2`,
+        [modelId, shopId]
+      );
+      if (!modelRes.rows.length) {
+        const err = new Error('Selected cycle model not found');
+        err.statusCode = 404;
+        throw err;
+      }
+      const model = modelRes.rows[0];
+      const finalHsn = String(hsn_code || model.hsn_code || '87120010').trim();
+
+      const allFrames = normalizedUnits.map((u) => u.frame_number);
+      const existingRes = await client.query(
+        `SELECT UPPER(frame_number) AS frame_number
+         FROM cycle_units
+         WHERE shop_id = $1 AND UPPER(frame_number) = ANY($2::text[])`,
+        [shopId, allFrames]
+      );
+      if (existingRes.rows.length > 0) {
+        const existingFrames = existingRes.rows.map((r) => r.frame_number);
+        const err = new Error(`Frame number(s) already exist in stock: ${existingFrames.join(', ')}`);
+        err.statusCode = 409;
+        err.duplicate_frames = existingFrames;
+        throw err;
+      }
+
+      const variantCache = new Map();
+      async function resolveVariantForColor(rowColor) {
+        const desiredColor = rowColor || model.variant_color || 'Standard';
+        const cacheKey = `${baseVariantId || 'MODEL'}::${desiredColor.toUpperCase()}`;
+        if (variantCache.has(cacheKey)) return variantCache.get(cacheKey);
+
+        if (baseVariantId && !rowColor) {
+          variantCache.set(cacheKey, baseVariantId);
+          return baseVariantId;
+        }
+
+        const existingVar = await client.query(
+          `SELECT id FROM cycle_variants
+           WHERE shop_id = $1 AND model_id = $2
+             AND LOWER(COALESCE(color, '')) = LOWER($3)
+           ORDER BY created_at ASC LIMIT 1`,
+          [shopId, modelId, desiredColor]
+        );
+        if (existingVar.rows.length > 0) {
+          variantCache.set(cacheKey, existingVar.rows[0].id);
+          return existingVar.rows[0].id;
+        }
+
+        if (!rowColor) {
+          const anyVar = await client.query(
+            `SELECT id FROM cycle_variants WHERE shop_id = $1 AND model_id = $2 ORDER BY created_at ASC LIMIT 1`,
+            [shopId, modelId]
+          );
+          if (anyVar.rows.length > 0) {
+            variantCache.set(cacheKey, anyVar.rows[0].id);
+            return anyVar.rows[0].id;
+          }
+        }
+
+        const newVarId = crypto.randomUUID();
+        const sizeVal = model.variant_size || 'STD';
+        const skuVal = `BULK-${String(model.name || 'CYC').replace(/[^A-Z0-9]/gi, '').slice(0, 6).toUpperCase()}-${newVarId.slice(0, 4).toUpperCase()}`;
+        await client.query(
+          `INSERT INTO cycle_variants (
+             id, shop_id, model_id, sku_code, sku, size, wheel_size, color,
+             default_purchase_price, default_selling_price, mrp
+           )
+           VALUES ($1, $2, $3, $4, $4, $5, $5, $6, $7, $8, $9)`,
+          [newVarId, shopId, modelId, skuVal, sizeVal, desiredColor, purPrice, sellPrice, mrpVal]
+        );
+        variantCache.set(cacheKey, newVarId);
+        return newVarId;
+      }
+
+      const insertedUnits = [];
+      for (const u of normalizedUnits) {
+        const resolvedVariantId = await resolveVariantForColor(u.color);
+        const unitId = crypto.randomUUID();
+        const ins = await client.query(
+          `INSERT INTO cycle_units (
+             id, shop_id, firm_id, variant_id, frame_number, hsn_code,
+             battery_no, charger_no, motor_no,
+             battery_serial, charger_serial, motor_serial,
+             purchase_price, gst_amount, transport_cost, fitting_cost,
+             lock_bell_cost, accessories_cost, mrp, selling_price,
+             condition, status, notes
+           )
+           VALUES (
+             $1, $2, $3, $4, $5, $6,
+             $7, $8, $9,
+             $7, $8, $9,
+             $10, 0, 0, 0,
+             0, 0, $11, $12,
+             'NEW', 'AVAILABLE', 'Bulk stock entry'
+           )
+           RETURNING *`,
+          [
+            unitId,
+            shopId,
+            firmId,
+            resolvedVariantId,
+            u.frame_number,
+            finalHsn,
+            u.battery_serial,
+            u.charger_serial,
+            u.motor_serial,
+            purPrice,
+            mrpVal,
+            sellPrice,
+          ]
+        );
+        const row = ins.rows[0];
+        await enqueueSync(client, shopId, 'cycle_units', unitId, 'INSERT', row);
+        insertedUnits.push({
+          ...row,
+          model_name: model.name,
+          brand_name: model.brand_name,
+          size: model.variant_size || 'STD',
+          color: u.color || model.variant_color || 'Standard',
+          is_electric: model.is_electric,
+          shop_code: shopRow.shop_code || '',
+          shop_name: shopRow.shop_name || '',
+        });
+      }
+
+      await client.query(
+        `INSERT INTO audit_logs (
+           id, shop_id, user_id, user_name_snapshot, module_name, action_type,
+           record_id, old_value_json, new_value_json, ip_address
+         )
+         VALUES ($1, $2, $3, $4, 'STOCK', 'BULK_STOCK_ADDED', $5, NULL, $6, $7)`,
+        [
+          crypto.randomUUID(),
+          shopId,
+          userId || null,
+          userName || 'Owner',
+          insertedUnits[0]?.id || modelId,
+          JSON.stringify({
+            model_id: modelId,
+            model_name: model.name,
+            created_count: insertedUnits.length,
+            frame_numbers: allFrames,
+          }),
+          req.ip || '127.0.0.1',
+        ]
+      );
+
+      const showCost = await canViewCost(client, req.user);
+      return {
+        created_count: insertedUnits.length,
+        shop_code: shopRow.shop_code || '',
+        units: showCost ? insertedUnits : insertedUnits.map(maskUnitCosts),
+      };
+    });
+
+    return res.status(201).json(result);
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({
+        error: err.message,
+        ...(err.duplicate_frames ? { duplicate_frames: err.duplicate_frames } : {}),
+      });
+    }
+    console.error('bulkAddStock error:', err);
+    return res.status(500).json({ error: 'Failed to add bulk cycle stock' });
+  }
+}
+
 module.exports = {
   getAvailableStock,
   listUnits,
   updateUnit,
   addOpeningStock,
+  bulkAddStock,
   listAdjustments,
   adjustStock,
   reconcileStock,
