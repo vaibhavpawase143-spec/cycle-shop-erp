@@ -158,10 +158,13 @@ async function getLedgerSummary({ shopId }) {
 
     let supplierPayable = 0;
     if (tables.suppliers) {
-      const hasOpenCol = await columnExists(client, 'suppliers', 'opening_balance');
+      const [hasOpenCol, hasBalType] = await Promise.all([
+        columnExists(client, 'suppliers', 'opening_balance'),
+        columnExists(client, 'suppliers', 'balance_type'),
+      ]);
       if (hasOpenCol) {
         const sRes = await client.query(
-          `SELECT COALESCE(SUM(CASE WHEN balance_type = 'PAYABLE' THEN opening_balance ELSE -opening_balance END), 0) AS net_open
+          `SELECT COALESCE(SUM(${hasBalType ? "CASE WHEN balance_type = 'PAYABLE' THEN opening_balance ELSE -opening_balance END" : 'opening_balance'}), 0) AS net_open
            FROM suppliers WHERE shop_id = $1 AND is_active = TRUE`,
           [shopId]
         );
@@ -196,9 +199,35 @@ async function getLedgerSummary({ shopId }) {
       todayExpenses = toNumber(eRes.rows[0]?.today_exp);
     }
 
+    let cashCollected = 0;
+    let upiCollected = 0;
+    let cardCollected = 0;
+    let bankCollected = 0;
+    if (tables.payments) {
+      const colRes = await client.query(
+        `SELECT
+           COALESCE(SUM(CASE WHEN payment_mode = 'CASH' THEN amount ELSE 0 END), 0) AS cash_collected,
+           COALESCE(SUM(CASE WHEN payment_mode = 'UPI' THEN amount ELSE 0 END), 0) AS upi_collected,
+           COALESCE(SUM(CASE WHEN payment_mode = 'CARD' THEN amount ELSE 0 END), 0) AS card_collected,
+           COALESCE(SUM(CASE WHEN payment_mode IN ('BANK_TRANSFER', 'BANK', 'CHEQUE') THEN amount ELSE 0 END), 0) AS bank_collected
+         FROM payments
+         WHERE shop_id = $1 AND party_type = 'CUSTOMER'`,
+        [shopId]
+      );
+      cashCollected = toNumber(colRes.rows[0]?.cash_collected);
+      upiCollected = toNumber(colRes.rows[0]?.upi_collected);
+      cardCollected = toNumber(colRes.rows[0]?.card_collected);
+      bankCollected = toNumber(colRes.rows[0]?.bank_collected);
+    }
+
     return {
       cash_in_hand: cashInHand,
       bank_upi_balance: bankUpiBalance,
+      cash_collected: cashCollected,
+      upi_collected: upiCollected,
+      card_collected: cardCollected,
+      bank_collected: bankCollected,
+      total_collected: toNumber(cashCollected + upiCollected + cardCollected + bankCollected),
       total_customer_receivable: customerReceivable,
       total_supplier_payable: Math.max(0, supplierPayable),
       today_expenses: todayExpenses,

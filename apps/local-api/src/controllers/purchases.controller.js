@@ -492,15 +492,19 @@ async function createPurchase(req, res) {
           const unitRes = await client.query(
             `INSERT INTO cycle_units (
                id, shop_id, firm_id, variant_id, purchase_id, purchase_item_id,
-               frame_number, battery_no, charger_no, motor_no,
+               frame_number, hsn_code,
+               battery_no, charger_no, motor_no,
+               battery_serial, charger_serial, motor_serial,
                purchase_price, gst_amount, transport_cost, fitting_cost, lock_bell_cost,
                mrp, selling_price, status
              )
              VALUES (
                $1, $2, $3, $4, $5, $6,
-               $7, $8, $9, $10,
-               $11, $12, $13, $14, $15,
-               $16, $17, 'AVAILABLE'
+               $7, $8,
+               $9, $10, $11,
+               $9, $10, $11,
+               $12, $13, $14, $15, $16,
+               $17, $18, 'AVAILABLE'
              )
              RETURNING *`,
             [
@@ -511,9 +515,10 @@ async function createPurchase(req, res) {
               purchaseId,
               itemId,
               String(u.frame_number).trim().toUpperCase(),
-              String(u.battery_no || '').trim() || null,
-              String(u.charger_no || '').trim() || null,
-              String(u.motor_no || '').trim() || null,
+              String(u.hsn_code || line.hsn_code || '87120010').trim(),
+              String(u.battery_no || u.battery_serial || '').trim() || null,
+              String(u.charger_no || u.charger_serial || '').trim() || null,
+              String(u.motor_no || u.motor_serial || '').trim() || null,
               line.discountedUnitPrice.toFixed(2),
               perUnitGst.toFixed(2),
               line.transportPerUnit,

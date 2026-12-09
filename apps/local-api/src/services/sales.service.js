@@ -977,7 +977,11 @@ async function listSalesInvoices({
     const payAggRes = await client.query(
       `SELECT
          COALESCE(SUM(CASE WHEN payment_mode = 'CASH' THEN amount ELSE 0 END), 0) AS cash_collected,
-         COALESCE(SUM(CASE WHEN payment_mode IN ('UPI', 'BANK_TRANSFER', 'CARD', 'CHEQUE') THEN amount ELSE 0 END), 0) AS upi_bank_collected
+         COALESCE(SUM(CASE WHEN payment_mode = 'UPI' THEN amount ELSE 0 END), 0) AS upi_collected,
+         COALESCE(SUM(CASE WHEN payment_mode = 'CARD' THEN amount ELSE 0 END), 0) AS card_collected,
+         COALESCE(SUM(CASE WHEN payment_mode IN ('BANK_TRANSFER', 'BANK', 'CHEQUE') THEN amount ELSE 0 END), 0) AS bank_collected,
+         COALESCE(SUM(CASE WHEN payment_mode IN ('UPI', 'BANK_TRANSFER', 'BANK', 'CARD', 'CHEQUE') THEN amount ELSE 0 END), 0) AS upi_bank_collected,
+         COALESCE(SUM(amount), 0) AS total_collected
        FROM payments
        WHERE shop_id = $1 AND party_type = 'CUSTOMER' AND sales_invoice_id IS NOT NULL`,
       [shopId]
@@ -1000,7 +1004,11 @@ async function listSalesInvoices({
         invoices_count: kpiRes.rows[0]?.invoices_count || 0,
         total_sales: toNumber(kpiRes.rows[0]?.total_sales),
         cash_collected: toNumber(payAggRes.rows[0]?.cash_collected),
+        upi_collected: toNumber(payAggRes.rows[0]?.upi_collected),
+        card_collected: toNumber(payAggRes.rows[0]?.card_collected),
+        bank_collected: toNumber(payAggRes.rows[0]?.bank_collected),
         upi_bank_collected: toNumber(payAggRes.rows[0]?.upi_bank_collected),
+        total_collected: toNumber(payAggRes.rows[0]?.total_collected),
         new_credit_udhar: toNumber(kpiRes.rows[0]?.new_credit_udhar),
         returns_count: retAggRes.rows[0]?.returns_count || 0,
       },
@@ -1720,6 +1728,194 @@ async function saveTemplate({ shopId, userId, payload, ipAddress, deviceId }) {
   });
 }
 
+async function updateSalesInvoice({ shopId, userId, invoiceId, payload = {}, ipAddress, deviceId }) {
+  return withShopRls(shopId, async (client) => {
+    const invRes = await client.query(
+      `SELECT * FROM sales_invoices WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
+      [invoiceId, shopId]
+    );
+    if (invRes.rows.length === 0) return null;
+    const inv = invRes.rows[0];
+    if (['CANCELLED', 'RETURNED'].includes(inv.status)) {
+      const err = new Error(`Cannot update a ${inv.status} invoice`);
+      err.statusCode = 409;
+      throw err;
+    }
+
+    const oldBalance = toNumber(inv.balance_amount);
+    const nextCustomerId = payload.customer_id || inv.customer_id;
+    const nextDiscount =
+      payload.discount_amount !== undefined ? Math.max(0, toNumber(payload.discount_amount)) : toNumber(inv.discount_amount);
+    const nextNotes = payload.notes !== undefined ? String(payload.notes || '').trim() || null : inv.notes;
+
+    const subtotal = toNumber(inv.subtotal);
+    const gstTotal = toNumber(inv.gst_amount || inv.cgst_amount + inv.sgst_amount + inv.igst_amount);
+    const addCharges = toNumber(inv.additional_charges);
+    const roundOff = toNumber(inv.round_off);
+    const nextGrandTotal = Math.max(0, toNumber(subtotal - nextDiscount + gstTotal + addCharges + roundOff));
+
+    let cashPaid = 0;
+    let upiPaid = 0;
+    let bankPaid = 0;
+    let cardPaid = 0;
+    let paymentsReplaced = false;
+
+    if (payload.payment_splits) {
+      cashPaid = Math.max(0, toNumber(payload.payment_splits.cash_amount));
+      upiPaid = Math.max(0, toNumber(payload.payment_splits.upi_amount));
+      bankPaid = Math.max(0, toNumber(payload.payment_splits.bank_amount));
+      cardPaid = Math.max(0, toNumber(payload.payment_splits.card_amount));
+      paymentsReplaced = true;
+    }
+
+    const advAdj = toNumber(inv.advance_adjusted);
+    const nextPaidAmount = paymentsReplaced
+      ? toNumber(cashPaid + upiPaid + bankPaid + cardPaid + advAdj)
+      : toNumber(inv.paid_amount);
+    if (nextPaidAmount > nextGrandTotal + 0.01) {
+      const err = new Error('Total paid amount cannot exceed updated grand total');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const nextBalance = Math.max(0, toNumber(nextGrandTotal - nextPaidAmount));
+    const nextPayStatus = nextBalance <= 0.01 ? 'PAID' : nextPaidAmount > 0 ? 'PARTIAL' : 'UNPAID';
+
+    if (paymentsReplaced) {
+      const oldPays = await client.query(
+        `SELECT * FROM payments WHERE shop_id = $1 AND sales_invoice_id = $2`,
+        [shopId, invoiceId]
+      );
+      for (const p of oldPays.rows) {
+        await client.query(`UPDATE accounts SET current_balance = current_balance - $1, updated_at = NOW() WHERE id = $2`, [p.amount, p.account_id]);
+      }
+      await client.query(`DELETE FROM payments WHERE shop_id = $1 AND sales_invoice_id = $2`, [shopId, invoiceId]);
+
+      const accs = await client.query(`SELECT id, account_type FROM accounts WHERE shop_id = $1 AND is_active = TRUE`, [shopId]);
+      const cashAcc = accs.rows.find((a) => a.account_type === 'CASH')?.id || accs.rows[0]?.id;
+      const bankAcc = accs.rows.find((a) => ['UPI', 'BANK'].includes(a.account_type))?.id || cashAcc;
+
+      const legs = [
+        { mode: 'CASH', amount: cashPaid, accountId: cashAcc },
+        { mode: 'UPI', amount: upiPaid, accountId: bankAcc },
+        { mode: 'BANK_TRANSFER', amount: bankPaid, accountId: bankAcc },
+        { mode: 'CARD', amount: cardPaid, accountId: bankAcc },
+      ].filter((l) => l.amount > 0 && l.accountId);
+
+      for (const leg of legs) {
+        const payId = crypto.randomUUID();
+        await client.query(
+          `INSERT INTO payments (
+             id, shop_id, firm_id, party_type, customer_id, sales_invoice_id, account_id,
+             payment_no, payment_date, payment_mode, amount, notes, created_by
+           )
+           VALUES ($1, $2, $3, 'CUSTOMER', $4, $5, $6, $7, CURRENT_DATE, $8, $9, $10, $11)`,
+          [payId, shopId, inv.firm_id, nextCustomerId, invoiceId, leg.accountId, `PAY-${payId.slice(0, 8).toUpperCase()}`, leg.mode, leg.amount, `Updated bill ${inv.invoice_no}`, userId]
+        );
+        await client.query(`UPDATE accounts SET current_balance = current_balance + $1, updated_at = NOW() WHERE id = $2`, [leg.amount, leg.accountId]);
+      }
+    }
+
+    const hasCustBal = await columnExists(client, 'customers', 'current_balance');
+    if (hasCustBal) {
+      if (nextCustomerId === inv.customer_id) {
+        const delta = toNumber(nextBalance - oldBalance);
+        if (delta !== 0) {
+          await client.query(
+            `UPDATE customers SET current_balance = GREATEST(current_balance + $1, 0), updated_at = NOW() WHERE id = $2 AND shop_id = $3`,
+            [delta, nextCustomerId, shopId]
+          );
+        }
+      } else {
+        await client.query(
+          `UPDATE customers SET current_balance = GREATEST(current_balance - $1, 0), updated_at = NOW() WHERE id = $2 AND shop_id = $3`,
+          [oldBalance, inv.customer_id, shopId]
+        );
+        await client.query(
+          `UPDATE customers SET current_balance = current_balance + $1, updated_at = NOW() WHERE id = $2 AND shop_id = $3`,
+          [nextBalance, nextCustomerId, shopId]
+        );
+      }
+    }
+
+    const updInv = await client.query(
+      `UPDATE sales_invoices
+       SET customer_id = $1,
+           discount_amount = $2,
+           grand_total = $3,
+           total_amount = $3,
+           paid_amount = $4,
+           balance_amount = $5,
+           payment_status = $6,
+           notes = $7,
+           updated_at = NOW(),
+           sync_status = 'PENDING'
+       WHERE id = $8 AND shop_id = $9
+       RETURNING *`,
+      [
+        nextCustomerId,
+        nextDiscount,
+        nextGrandTotal,
+        nextPaidAmount,
+        nextBalance,
+        nextPayStatus,
+        nextNotes,
+        invoiceId,
+        shopId,
+      ]
+    );
+
+    await enqueueSync(client, {
+      shopId,
+      entityType: 'sales_invoices',
+      entityId: invoiceId,
+      operation: 'UPDATE',
+      payload: updInv.rows[0],
+    });
+    await recordAuditLog(client, {
+      shopId,
+      userId,
+      moduleName: 'SALES',
+      actionType: 'INVOICE_UPDATED',
+      recordId: invoiceId,
+      oldValue: { grand_total: inv.grand_total, discount_amount: inv.discount_amount, balance_amount: inv.balance_amount },
+      newValue: { grand_total: nextGrandTotal, discount_amount: nextDiscount, balance_amount: nextBalance, notes: nextNotes },
+      ipAddress,
+      deviceId,
+    });
+
+    return { invoice: updInv.rows[0] };
+  });
+}
+
+async function deleteSalesInvoice({ shopId, userId, invoiceId, reason = '', ipAddress, deviceId }) {
+  const result = await cancelSalesInvoice({
+    shopId,
+    userId,
+    invoiceId,
+    reason: `Deleted: ${reason}`,
+    ipAddress,
+    deviceId,
+  });
+  if (!result) return null;
+
+  await withShopRls(shopId, async (client) => {
+    await recordAuditLog(client, {
+      shopId,
+      userId,
+      moduleName: 'SALES',
+      actionType: 'INVOICE_DELETED',
+      recordId: invoiceId,
+      oldValue: { invoice_no: result.invoice.invoice_no },
+      newValue: { status: 'CANCELLED', reason },
+      ipAddress,
+      deviceId,
+    });
+  });
+
+  return result;
+}
+
 module.exports = {
   calculateSalesTotals,
   getNextNumber,
@@ -1728,6 +1924,8 @@ module.exports = {
   createSalesInvoice,
   listSalesInvoices,
   getSalesInvoiceById,
+  updateSalesInvoice,
+  deleteSalesInvoice,
   cancelSalesInvoice,
   listQuotations,
   createQuotation,

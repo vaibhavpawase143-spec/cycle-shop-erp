@@ -378,6 +378,32 @@ export function ShopProfilePanel({ profile, canManage, onSave, saving }) {
             className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono uppercase"
           />
         </div>
+
+        <div>
+          <label className="block text-xs font-medium text-slate-600 mb-1">PAN Number (10-Char)</label>
+          <input
+            type="text"
+            maxLength={10}
+            disabled={!canManage}
+            placeholder="ABCDE1234F"
+            value={form.pan_number || ''}
+            onChange={(e) => setForm({ ...form, pan_number: e.target.value.toUpperCase() })}
+            className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono uppercase"
+          />
+        </div>
+
+        <div>
+          <label className="block text-xs font-medium text-slate-600 mb-1">Aadhar Number (12-Digit)</label>
+          <input
+            type="text"
+            maxLength={12}
+            disabled={!canManage}
+            placeholder="123456789012"
+            value={form.aadhar_number || ''}
+            onChange={(e) => setForm({ ...form, aadhar_number: e.target.value.replace(/\D/g, '') })}
+            className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
+          />
+        </div>
       </div>
     </form>
   );

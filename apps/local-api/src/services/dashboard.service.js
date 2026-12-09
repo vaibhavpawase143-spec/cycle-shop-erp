@@ -151,22 +151,32 @@ async function getOverview({ shopId, userId, from, to, firmId = null }) {
         totalExpenses = toNumber(eRes.rows[0]?.total_expenses);
       }
 
+      let upiCollected = 0;
+      let cardCollected = 0;
+      let bankCollected = 0;
       if (tables.payments) {
         const firmFilter = firmId ? 'AND firm_id = $4' : '';
         const params = firmId ? [shopId, range.from, range.to, firmId] : [shopId, range.from, range.to];
         const payRes = await client.query(
           `SELECT
              COALESCE(SUM(CASE WHEN payment_mode = 'CASH' THEN amount ELSE 0 END), 0) AS cash_collected,
-             COALESCE(SUM(CASE WHEN payment_mode IN ('UPI', 'BANK_TRANSFER', 'CARD', 'CHEQUE') THEN amount ELSE 0 END), 0) AS upi_bank_collected
+             COALESCE(SUM(CASE WHEN payment_mode = 'UPI' THEN amount ELSE 0 END), 0) AS upi_collected,
+             COALESCE(SUM(CASE WHEN payment_mode = 'CARD' THEN amount ELSE 0 END), 0) AS card_collected,
+             COALESCE(SUM(CASE WHEN payment_mode IN ('BANK_TRANSFER', 'BANK', 'CHEQUE') THEN amount ELSE 0 END), 0) AS bank_collected,
+             COALESCE(SUM(CASE WHEN payment_mode IN ('UPI', 'BANK_TRANSFER', 'BANK', 'CARD', 'CHEQUE') THEN amount ELSE 0 END), 0) AS upi_bank_collected
            FROM payments
            WHERE shop_id = $1 AND party_type = 'CUSTOMER' AND payment_date BETWEEN $2 AND $3 ${firmFilter}`,
           params
         );
         cashCollected = toNumber(payRes.rows[0]?.cash_collected);
+        upiCollected = toNumber(payRes.rows[0]?.upi_collected);
+        cardCollected = toNumber(payRes.rows[0]?.card_collected);
+        bankCollected = toNumber(payRes.rows[0]?.bank_collected);
         upiBankCollected = toNumber(payRes.rows[0]?.upi_bank_collected);
       }
 
       estimatedProfit = toNumber(totalSales - totalPurchases - totalExpenses);
+      var _dashPayModes = { upiCollected, cardCollected, bankCollected };
     }
 
     let outstandingReceivables = 0;
@@ -254,7 +264,11 @@ async function getOverview({ shopId, userId, from, to, firmId = null }) {
       total_gst: totalGst,
       units_sold: unitsSold,
       cash_collected: cashCollected,
+      upi_collected: typeof _dashPayModes !== 'undefined' ? _dashPayModes.upiCollected : 0,
+      card_collected: typeof _dashPayModes !== 'undefined' ? _dashPayModes.cardCollected : 0,
+      bank_collected: typeof _dashPayModes !== 'undefined' ? _dashPayModes.bankCollected : 0,
       upi_bank_collected: upiBankCollected,
+      total_collected: netCollection,
       net_collection: netCollection,
       cash_and_bank_balance: cashAndBankBalance,
       outstanding_receivables: outstandingReceivables,

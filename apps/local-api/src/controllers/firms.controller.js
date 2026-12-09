@@ -116,6 +116,8 @@ async function createFirm(req, res) {
     gst_registration_type = 'REGULAR',
     gstin = '',
     pan = '',
+    pan_number = '',
+    aadhar_number = '',
     msme_udyam_no = '',
     state = 'Maharashtra',
     address = '',
@@ -147,6 +149,15 @@ async function createFirm(req, res) {
     return res.status(400).json({ error: 'Owner context is required to create a firm' });
   }
 
+  const cleanPan = String(pan_number || pan || '').trim().toUpperCase() || null;
+  const cleanAadhar = String(aadhar_number || '').replace(/\s+/g, '') || null;
+  if (cleanPan && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(cleanPan)) {
+    return res.status(400).json({ error: 'Invalid 10-character PAN format' });
+  }
+  if (cleanAadhar && !/^\d{12}$/.test(cleanAadhar)) {
+    return res.status(400).json({ error: 'Invalid 12-digit Aadhar number format' });
+  }
+
   const firmId = crypto.randomUUID();
   const stateCode = STATE_CODE_MAP[cleanState] || '27';
   const storedGstin = gstType === 'NON_GST' ? null : cleanGstin;
@@ -162,18 +173,18 @@ async function createFirm(req, res) {
 
       const firmRes = await client.query(
         `INSERT INTO firms (
-           id, owner_id, legal_name, trade_name, gst_registration_type, gstin, pan,
+           id, owner_id, legal_name, trade_name, gst_registration_type, gstin, pan, pan_number, aadhar_number,
            msme_udyam_no, state, state_code, address,
            bank_name, account_no, ifsc_code, upi_id,
            invoice_prefix_retail, invoice_prefix_wholesale, purchase_prefix,
            jurisdiction_city, stamp_url, is_default
          )
          VALUES (
-           $1, $2, $3, $4, $5, $6, $7,
-           $8, $9, $10, $11,
-           $12, $13, $14, $15,
-           $16, $17, $18,
-           $19, $20, $21
+           $1, $2, $3, $4, $5, $6, $7, $7, $8,
+           $9, $10, $11, $12,
+           $13, $14, $15, $16,
+           $17, $18, $19,
+           $20, $21, $22
          )
          RETURNING *`,
         [
@@ -183,7 +194,8 @@ async function createFirm(req, res) {
           cleanTradeName,
           gstType,
           storedGstin,
-          String(pan || '').trim().toUpperCase() || null,
+          cleanPan,
+          cleanAadhar,
           String(msme_udyam_no || '').trim().toUpperCase() || null,
           cleanState,
           stateCode,
@@ -268,6 +280,17 @@ async function updateFirm(req, res) {
       const nextState = body.state !== undefined ? String(body.state).trim() : current.state;
       const nextStateCode = STATE_CODE_MAP[nextState] || current.state_code;
 
+      const nextPan =
+        body.pan_number !== undefined
+          ? String(body.pan_number || '').trim().toUpperCase() || null
+          : body.pan !== undefined
+            ? String(body.pan || '').trim().toUpperCase() || null
+            : current.pan_number || current.pan;
+      const nextAadhar =
+        body.aadhar_number !== undefined
+          ? String(body.aadhar_number || '').replace(/\s+/g, '') || null
+          : current.aadhar_number;
+
       const updateRes = await client.query(
         `UPDATE firms
          SET legal_name = $1,
@@ -275,28 +298,31 @@ async function updateFirm(req, res) {
              gst_registration_type = $3,
              gstin = $4,
              pan = $5,
-             msme_udyam_no = $6,
-             state = $7,
-             state_code = $8,
-             address = $9,
-             bank_name = $10,
-             account_no = $11,
-             ifsc_code = $12,
-             upi_id = $13,
-             invoice_prefix_retail = $14,
-             invoice_prefix_wholesale = $15,
-             purchase_prefix = $16,
-             jurisdiction_city = $17,
-             stamp_url = $18,
+             pan_number = $5,
+             aadhar_number = $6,
+             msme_udyam_no = $7,
+             state = $8,
+             state_code = $9,
+             address = $10,
+             bank_name = $11,
+             account_no = $12,
+             ifsc_code = $13,
+             upi_id = $14,
+             invoice_prefix_retail = $15,
+             invoice_prefix_wholesale = $16,
+             purchase_prefix = $17,
+             jurisdiction_city = $18,
+             stamp_url = $19,
              updated_at = NOW()
-         WHERE id = $19
+         WHERE id = $20
          RETURNING *`,
         [
           body.legal_name !== undefined ? String(body.legal_name).trim() : current.legal_name,
           body.trade_name !== undefined ? String(body.trade_name).trim() : current.trade_name,
           nextGstType,
           nextGstType === 'NON_GST' ? null : nextGstinRaw,
-          body.pan !== undefined ? String(body.pan || '').trim().toUpperCase() || null : current.pan,
+          nextPan,
+          nextAadhar,
           body.msme_udyam_no !== undefined
             ? String(body.msme_udyam_no || '').trim().toUpperCase() || null
             : current.msme_udyam_no,

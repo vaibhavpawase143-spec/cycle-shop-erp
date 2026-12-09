@@ -202,6 +202,22 @@ function LedgerContent({ activeShop }) {
         </div>
       </div>
 
+      {/* Payment Mode Collection Summary Bar */}
+      <div className="bg-white rounded-xl border border-slate-200 px-4 py-3 flex flex-wrap items-center justify-between gap-4 text-xs">
+        <span className="font-bold text-slate-700 uppercase tracking-wide">
+          Payment Mode Collection Summary
+        </span>
+        <div className="flex flex-wrap items-center gap-4">
+          <span>Cash: <strong className="text-emerald-700">{formatINR(summary.cash_collected || 0)}</strong></span>
+          <span>UPI: <strong className="text-sky-700">{formatINR(summary.upi_collected || 0)}</strong></span>
+          <span>Card: <strong className="text-indigo-700">{formatINR(summary.card_collected || 0)}</strong></span>
+          <span>Bank: <strong className="text-slate-800">{formatINR(summary.bank_collected || 0)}</strong></span>
+          <span className="border-l border-slate-200 pl-3">
+            Total Collected: <strong className="text-[#0F3D91]">{formatINR(summary.total_collected || 0)}</strong>
+          </span>
+        </div>
+      </div>
+
       {/* 5 Sub-Navigation Tabs */}
       <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-2 text-xs">
         {[

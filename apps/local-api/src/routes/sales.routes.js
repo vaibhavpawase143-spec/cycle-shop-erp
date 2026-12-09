@@ -15,6 +15,8 @@ router.get('/customers-quick', controller.searchCustomersQuick);
 router.get('/invoices', controller.listInvoices);
 router.post('/invoices', controller.createInvoice);
 router.get('/invoices/:id', controller.getInvoiceById);
+router.put('/invoices/:id', controller.updateInvoice);
+router.delete('/invoices/:id', controller.deleteInvoice);
 router.post('/invoices/:id/cancel', controller.cancelInvoice);
 
 // Quotations

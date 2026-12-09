@@ -155,9 +155,11 @@ async function listUnits(req, res) {
 
       const r = await client.query(
         `SELECT cu.*,
+                COALESCE(cu.hsn_code, m.hsn_code, '87120010') AS hsn_code,
                 EXTRACT(DAY FROM NOW() - cu.created_at)::int AS age_days,
-                COALESCE(v.size, v.wheel_size) AS size,
-                v.color,
+                COALESCE(v.size, v.wheel_size, m.variant_size) AS size,
+                COALESCE(v.color, m.variant_color) AS color,
+                m.gear_type,
                 COALESCE(v.sku_code, v.sku) AS sku_code,
                 m.name AS model_name,
                 m.is_electric,
@@ -174,9 +176,9 @@ async function listUnits(req, res) {
            AND (
              $4 = ''
              OR cu.frame_number ILIKE '%' || $4 || '%'
-             OR COALESCE(cu.battery_no, '') ILIKE '%' || $4 || '%'
-             OR COALESCE(cu.motor_no, '') ILIKE '%' || $4 || '%'
-             OR COALESCE(cu.charger_no, '') ILIKE '%' || $4 || '%'
+             OR COALESCE(cu.battery_no, cu.battery_serial, '') ILIKE '%' || $4 || '%'
+             OR COALESCE(cu.motor_no, cu.motor_serial, '') ILIKE '%' || $4 || '%'
+             OR COALESCE(cu.charger_no, cu.charger_serial, '') ILIKE '%' || $4 || '%'
            )
            ${ageingClause}
          ORDER BY cu.created_at DESC`,
@@ -197,25 +199,33 @@ async function listUnits(req, res) {
 async function updateUnit(req, res) {
   const { shop_id: shopId } = req.user;
   const { id } = req.params;
-  const { selling_price, battery_no, charger_no, motor_no, notes } = req.body || {};
+  const { selling_price, hsn_code, battery_no, charger_no, motor_no, notes } = req.body || {};
 
   try {
     const updated = await withShopRls(shopId, async (client) => {
+      const cleanBat = battery_no !== undefined ? String(battery_no || '').trim() || null : null;
+      const cleanChg = charger_no !== undefined ? String(charger_no || '').trim() || null : null;
+      const cleanMot = motor_no !== undefined ? String(motor_no || '').trim() || null : null;
       const r = await client.query(
         `UPDATE cycle_units
          SET selling_price = COALESCE($1, selling_price),
-             battery_no = COALESCE($2, battery_no),
-             charger_no = COALESCE($3, charger_no),
-             motor_no = COALESCE($4, motor_no),
-             notes = COALESCE($5, notes),
+             hsn_code = COALESCE($2, hsn_code),
+             battery_no = COALESCE($3, battery_no),
+             battery_serial = COALESCE($3, battery_serial),
+             charger_no = COALESCE($4, charger_no),
+             charger_serial = COALESCE($4, charger_serial),
+             motor_no = COALESCE($5, motor_no),
+             motor_serial = COALESCE($5, motor_serial),
+             notes = COALESCE($6, notes),
              updated_at = NOW()
-         WHERE id = $6 AND shop_id = $7
+         WHERE id = $7 AND shop_id = $8
          RETURNING *`,
         [
           selling_price !== undefined ? Number(selling_price) : null,
-          battery_no !== undefined ? String(battery_no || '').trim() || null : null,
-          charger_no !== undefined ? String(charger_no || '').trim() || null : null,
-          motor_no !== undefined ? String(motor_no || '').trim() || null : null,
+          hsn_code !== undefined ? String(hsn_code || '87120010').trim() : null,
+          cleanBat,
+          cleanChg,
+          cleanMot,
           notes !== undefined ? String(notes || '').trim() || null : null,
           id,
           shopId,
@@ -244,6 +254,7 @@ async function addOpeningStock(req, res) {
   const {
     variant_id,
     frame_number,
+    hsn_code = '87120010',
     battery_no = null,
     charger_no = null,
     motor_no = null,
@@ -265,24 +276,29 @@ async function addOpeningStock(req, res) {
 
   const unitId = crypto.randomUUID();
   const accCost = Number(accessories_cost) || 0;
+  const cleanBat = String(battery_no || '').trim() || null;
+  const cleanChg = String(charger_no || '').trim() || null;
+  const cleanMot = String(motor_no || '').trim() || null;
 
   try {
     const unit = await withShopRls(shopId, async (client) => {
       const firmId = await resolveDefaultFirmId(client, shopId, tokenFirmId);
       const r = await client.query(
         `INSERT INTO cycle_units (
-           id, shop_id, firm_id, variant_id, frame_number,
+           id, shop_id, firm_id, variant_id, frame_number, hsn_code,
            battery_no, charger_no, motor_no,
+           battery_serial, charger_serial, motor_serial,
            purchase_price, gst_amount, transport_cost, fitting_cost,
            lock_bell_cost, accessories_cost, mrp, selling_price,
            condition, status, notes
          )
          VALUES (
-           $1, $2, $3, $4, $5,
-           $6, $7, $8,
-           $9, $10, $11, $12,
-           $13, $13, $14, $15,
-           $16, 'AVAILABLE', $17
+           $1, $2, $3, $4, $5, $6,
+           $7, $8, $9,
+           $7, $8, $9,
+           $10, $11, $12, $13,
+           $14, $14, $15, $16,
+           $17, 'AVAILABLE', $18
          )
          RETURNING *`,
         [
@@ -291,9 +307,10 @@ async function addOpeningStock(req, res) {
           firmId,
           variant_id,
           cleanFrame,
-          String(battery_no || '').trim() || null,
-          String(charger_no || '').trim() || null,
-          String(motor_no || '').trim() || null,
+          String(hsn_code || '87120010').trim(),
+          cleanBat,
+          cleanChg,
+          cleanMot,
           Number(purchase_price) || 0,
           Number(gst_amount) || 0,
           Number(transport_cost) || 0,
@@ -587,6 +604,123 @@ async function importBulkStock(req, res) {
   }
 }
 
+async function listUnitReplacements(req, res) {
+  const { shop_id: shopId } = req.user;
+  const { id } = req.params;
+  try {
+    const replacements = await withShopRls(shopId, async (client) => {
+      const r = await client.query(
+        `SELECT epr.*, u.full_name AS replaced_by_name
+         FROM ecycle_part_replacements epr
+         LEFT JOIN users u ON u.id = epr.replaced_by
+         WHERE epr.shop_id = $1 AND epr.cycle_unit_id = $2
+         ORDER BY epr.created_at DESC`,
+        [shopId, id]
+      );
+      return r.rows;
+    });
+    return res.json({ replacements });
+  } catch (err) {
+    console.error('listUnitReplacements error:', err);
+    return res.status(500).json({ error: 'Failed to load part replacement history' });
+  }
+}
+
+async function replaceEcyclePart(req, res) {
+  const { shop_id: shopId, user_id: userId } = req.user;
+  const { id } = req.params;
+  const partType = String(req.body?.part_type || '').trim().toUpperCase();
+  const newSerial = String(req.body?.new_serial || '').trim().toUpperCase();
+  const replacementDate = req.body?.replacement_date || new Date().toISOString().slice(0, 10);
+  const reason = String(req.body?.reason || '').trim() || 'Warranty / Service Replacement';
+
+  if (!['BATTERY', 'MOTOR', 'CHARGER'].includes(partType)) {
+    return res.status(400).json({ error: 'part_type must be BATTERY, MOTOR, or CHARGER' });
+  }
+  if (!newSerial) {
+    return res.status(400).json({ error: 'new_serial is required' });
+  }
+
+  try {
+    const result = await withShopRls(shopId, async (client) => {
+      const unitRes = await client.query(
+        `SELECT * FROM cycle_units WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
+        [id, shopId]
+      );
+      if (unitRes.rows.length === 0) {
+        const err = new Error('Cycle unit not found');
+        err.statusCode = 404;
+        throw err;
+      }
+      const unit = unitRes.rows[0];
+      const oldSerial =
+        partType === 'BATTERY'
+          ? unit.battery_serial || unit.battery_no || null
+          : partType === 'MOTOR'
+            ? unit.motor_serial || unit.motor_no || null
+            : unit.charger_serial || unit.charger_no || null;
+
+      const updateColSql =
+        partType === 'BATTERY'
+          ? 'battery_no = $1, battery_serial = $1'
+          : partType === 'MOTOR'
+            ? 'motor_no = $1, motor_serial = $1'
+            : 'charger_no = $1, charger_serial = $1';
+
+      const updUnit = await client.query(
+        `UPDATE cycle_units
+         SET ${updateColSql}, updated_at = NOW()
+         WHERE id = $2 AND shop_id = $3
+         RETURNING *`,
+        [newSerial, id, shopId]
+      );
+
+      const repId = crypto.randomUUID();
+      const repRes = await client.query(
+        `INSERT INTO ecycle_part_replacements (
+           id, shop_id, cycle_unit_id, part_type, old_serial, new_serial, replacement_date, reason, replaced_by
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7::date, $8, $9)
+         RETURNING *`,
+        [repId, shopId, id, partType, oldSerial, newSerial, replacementDate, reason, userId]
+      );
+
+      const userRes = await client.query(`SELECT full_name FROM users WHERE id = $1 LIMIT 1`, [userId]);
+      await client.query(
+        `INSERT INTO audit_logs (
+           id, shop_id, user_id, user_name_snapshot, module_name, action_type, record_id, old_value_json, new_value_json, ip_address
+         )
+         VALUES ($1, $2, $3, $4, 'STOCK', 'ECYCLE_PART_REPLACED', $5, $6::jsonb, $7::jsonb, $8)`,
+        [
+          crypto.randomUUID(),
+          shopId,
+          userId,
+          userRes.rows[0]?.full_name || 'Staff',
+          id,
+          JSON.stringify({ part_type: partType, old_serial: oldSerial }),
+          JSON.stringify({ part_type: partType, new_serial: newSerial, reason }),
+          req.ip || '127.0.0.1',
+        ]
+      );
+
+      await enqueueSync(client, shopId, 'ecycle_part_replacements', repId, 'INSERT', repRes.rows[0]);
+      await enqueueSync(client, shopId, 'cycle_units', id, 'UPDATE', updUnit.rows[0]);
+
+      const showCost = await canViewCost(client, req.user);
+      return {
+        unit: showCost ? updUnit.rows[0] : maskUnitCosts(updUnit.rows[0]),
+        replacement: repRes.rows[0],
+      };
+    });
+
+    return res.status(201).json(result);
+  } catch (err) {
+    if (err.statusCode) return res.status(err.statusCode).json({ error: err.message });
+    console.error('replaceEcyclePart error:', err);
+    return res.status(500).json({ error: 'Failed to record part replacement' });
+  }
+}
+
 module.exports = {
   getAvailableStock,
   listUnits,
@@ -596,4 +730,6 @@ module.exports = {
   adjustStock,
   reconcileStock,
   importBulkStock,
+  listUnitReplacements,
+  replaceEcyclePart,
 };

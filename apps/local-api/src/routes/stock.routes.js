@@ -9,6 +9,8 @@ const {
   adjustStock,
   reconcileStock,
   importBulkStock,
+  listUnitReplacements,
+  replaceEcyclePart,
 } = require('../controllers/stock.controller');
 
 const router = express.Router();
@@ -18,6 +20,8 @@ router.use(authenticateJwt);
 router.get('/available', getAvailableStock);
 router.get('/units', listUnits);
 router.patch('/units/:id', updateUnit);
+router.get('/units/:id/replacements', listUnitReplacements);
+router.post('/units/:id/replace-part', replaceEcyclePart);
 router.post('/opening', addOpeningStock);
 router.get('/adjustments', listAdjustments);
 router.post('/adjust', adjustStock);

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Ban,
+  Edit3,
   FileText,
   IndianRupee,
   Languages,
@@ -13,6 +14,7 @@ import {
   RotateCcw,
   Search,
   ShieldCheck,
+  Trash2,
   Wallet,
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
@@ -53,6 +55,21 @@ function SalesRegisterContent({ activeShop }) {
   const [returnOpen, setReturnOpen] = useState(false);
   const [returnInvoiceId, setReturnInvoiceId] = useState(null);
   const [warrantyOpen, setWarrantyOpen] = useState(false);
+
+  // Update Bill & Dual-Confirmation Delete Bill
+  const [editInvoice, setEditInvoice] = useState(null);
+  const [editForm, setEditForm] = useState({
+    discount_amount: 0,
+    cash_amount: 0,
+    upi_amount: 0,
+    bank_amount: 0,
+    card_amount: 0,
+    notes: '',
+  });
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleteStep, setDeleteStep] = useState(1);
+  const [deleteConfirmChecked, setDeleteConfirmChecked] = useState(false);
+  const [deleteReason, setDeleteReason] = useState('');
 
   const loadInvoices = useCallback(
     async ({ append = false, cursor = null } = {}) => {
@@ -218,6 +235,22 @@ function SalesRegisterContent({ activeShop }) {
         </div>
       </div>
 
+      {/* Payment Mode Collection Summary Bar */}
+      <div className="bg-white rounded-xl border border-slate-200 px-4 py-3 flex flex-wrap items-center justify-between gap-4 text-xs">
+        <span className="font-bold text-slate-700 uppercase tracking-wide">
+          Payment Mode Collection Summary
+        </span>
+        <div className="flex flex-wrap items-center gap-4">
+          <span>Cash: <strong className="text-emerald-700">{formatINR(kpis.cash_collected || 0)}</strong></span>
+          <span>UPI: <strong className="text-sky-700">{formatINR(kpis.upi_collected || 0)}</strong></span>
+          <span>Card: <strong className="text-indigo-700">{formatINR(kpis.card_collected || 0)}</strong></span>
+          <span>Bank: <strong className="text-slate-800">{formatINR(kpis.bank_collected || 0)}</strong></span>
+          <span className="border-l border-slate-200 pl-3">
+            Total Collected: <strong className="text-[#0F3D91]">{formatINR(kpis.total_collected || 0)}</strong>
+          </span>
+        </div>
+      </div>
+
       {/* Filters */}
       <div className="bg-white rounded-xl border border-slate-200 p-4 grid grid-cols-1 md:grid-cols-12 gap-2.5 text-xs">
         <div className="md:col-span-4 relative">
@@ -362,6 +395,24 @@ function SalesRegisterContent({ activeShop }) {
                           <>
                             <button
                               type="button"
+                              title="Update Bill"
+                              onClick={() => {
+                                setEditInvoice(inv);
+                                setEditForm({
+                                  discount_amount: Number(inv.discount_amount || 0),
+                                  cash_amount: Number(inv.cash_paid || 0),
+                                  upi_amount: Number(inv.upi_paid || 0),
+                                  bank_amount: Number(inv.bank_paid || 0),
+                                  card_amount: Number(inv.card_paid || 0),
+                                  notes: inv.notes || '',
+                                });
+                              }}
+                              className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-blue-50 hover:text-[#0F3D91] cursor-pointer"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
                               title="Sales Return / Exchange"
                               onClick={() => {
                                 setReturnInvoiceId(inv.id);
@@ -373,11 +424,16 @@ function SalesRegisterContent({ activeShop }) {
                             </button>
                             <button
                               type="button"
-                              title="Cancel Bill"
-                              onClick={() => handleCancelInvoice(inv)}
+                              title="Delete Bill (Dual Confirmation)"
+                              onClick={() => {
+                                setDeleteTarget(inv);
+                                setDeleteStep(1);
+                                setDeleteConfirmChecked(false);
+                                setDeleteReason('');
+                              }}
                               className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-red-50 hover:text-red-600 cursor-pointer"
                             >
-                              <Ban className="w-3.5 h-3.5" />
+                              <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </>
                         )}
@@ -412,6 +468,204 @@ function SalesRegisterContent({ activeShop }) {
         onSaved={() => loadInvoices({ append: false, cursor: null })}
       />
       <WarrantyCheckDrawer open={warrantyOpen} onClose={() => setWarrantyOpen(false)} />
+
+      {/* Update Bill Modal */}
+      {editInvoice && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <form
+            className="bg-white rounded-xl max-w-md w-full p-6 space-y-3.5 shadow-2xl text-xs"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              try {
+                await apiClient.put(`/sales/invoices/${editInvoice.id}`, {
+                  discount_amount: Number(editForm.discount_amount || 0),
+                  payment_splits: {
+                    cash_amount: Number(editForm.cash_amount || 0),
+                    upi_amount: Number(editForm.upi_amount || 0),
+                    bank_amount: Number(editForm.bank_amount || 0),
+                    card_amount: Number(editForm.card_amount || 0),
+                  },
+                  notes: editForm.notes,
+                });
+                setEditInvoice(null);
+                window.dispatchEvent(new Event('cyclepro:data-updated'));
+                await loadInvoices({ append: false, cursor: null });
+              } catch (err) {
+                alert(err.response?.data?.error || 'Failed to update bill');
+              }
+            }}
+          >
+            <h3 className="text-base font-bold text-slate-900">
+              Update Bill — {editInvoice.invoice_no || editInvoice.invoice_number}
+            </h3>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Discount (₹)</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={editForm.discount_amount}
+                  onChange={(e) => setEditForm({ ...editForm, discount_amount: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Cash Paid (₹)</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={editForm.cash_amount}
+                  onChange={(e) => setEditForm({ ...editForm, cash_amount: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">UPI Paid (₹)</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={editForm.upi_amount}
+                  onChange={(e) => setEditForm({ ...editForm, upi_amount: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Card / Bank Paid (₹)</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={editForm.card_amount}
+                  onChange={(e) => setEditForm({ ...editForm, card_amount: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Notes</label>
+              <input
+                type="text"
+                value={editForm.notes}
+                onChange={(e) => setEditForm({ ...editForm, notes: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditInvoice(null)}
+                className="rounded-lg border border-slate-300 px-4 py-2 font-semibold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-[#0F3D91] px-4 py-2 font-semibold text-white cursor-pointer"
+              >
+                Save Bill Updates
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Dual Confirmation Delete Bill Modal */}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="bg-white rounded-xl max-w-md w-full p-6 space-y-4 shadow-2xl text-xs">
+            <h3 className="text-base font-bold text-red-700">
+              Delete Bill ({deleteTarget.invoice_no || deleteTarget.invoice_number}) — Step {deleteStep} of 2
+            </h3>
+
+            {deleteStep === 1 ? (
+              <div className="space-y-3">
+                <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900 space-y-1">
+                  <p className="font-bold">Impact Summary:</p>
+                  <p>&bull; Sold cycle frame(s) {(deleteTarget.frames || []).join(', ')} will be restored to <strong>AVAILABLE</strong>.</p>
+                  <p>&bull; Customer Udhar balance &amp; payment ledger entries ({formatINR(deleteTarget.grand_total)}) will be reversed.</p>
+                  <p>&bull; An immutable <strong>INVOICE_DELETED</strong> audit log will be recorded.</p>
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDeleteTarget(null)}
+                    className="rounded-lg border border-slate-300 px-4 py-2 font-semibold text-slate-700 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeleteStep(2)}
+                    className="rounded-lg bg-red-600 px-4 py-2 font-semibold text-white cursor-pointer"
+                  >
+                    Proceed to Final Confirmation &rarr;
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form
+                className="space-y-3"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!deleteConfirmChecked || !deleteReason.trim()) return;
+                  try {
+                    await apiClient.delete(`/sales/invoices/${deleteTarget.id}`, {
+                      data: {
+                        confirm_step_1: true,
+                        confirm_step_2: true,
+                        reason: deleteReason.trim(),
+                      },
+                    });
+                    setDeleteTarget(null);
+                    window.dispatchEvent(new Event('cyclepro:data-updated'));
+                    await loadInvoices({ append: false, cursor: null });
+                  } catch (err) {
+                    alert(err.response?.data?.error || 'Failed to delete bill');
+                  }
+                }}
+              >
+                <label className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-red-800 font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={deleteConfirmChecked}
+                    onChange={(e) => setDeleteConfirmChecked(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span>I confirm reversing stock units, customer balance, and ledger entries for this bill.</span>
+                </label>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Deletion Reason <span className="text-red-600">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={deleteReason}
+                    onChange={(e) => setDeleteReason(e.target.value)}
+                    placeholder="e.g. Duplicate test entry / Customer cancelled"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                  />
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDeleteStep(1)}
+                    className="rounded-lg border border-slate-300 px-4 py-2 font-semibold text-slate-700 cursor-pointer"
+                  >
+                    &larr; Back
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={!deleteConfirmChecked || !deleteReason.trim()}
+                    className="rounded-lg bg-red-600 px-4 py-2 font-semibold text-white disabled:opacity-50 cursor-pointer"
+                  >
+                    Confirm Delete Bill
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

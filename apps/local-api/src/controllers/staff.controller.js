@@ -230,6 +230,13 @@ async function updateStaff(req, res) {
       const curr = existingRes.rows[0];
 
       const nextRoleId = body.role_id || curr.role_id;
+      const nextSalary =
+        body.monthly_salary !== undefined
+          ? Number(body.monthly_salary) || 0
+          : body.base_salary !== undefined
+            ? Number(body.base_salary) || 0
+            : curr.monthly_salary || curr.base_salary;
+
       const updateRes = await client.query(
         `UPDATE users
          SET full_name = $1,
@@ -238,19 +245,20 @@ async function updateStaff(req, res) {
              designation = $4,
              joining_date = COALESCE($5::date, joining_date),
              base_salary = $6,
+             monthly_salary = $6,
              emergency_contact = $7,
              address = $8,
              updated_at = NOW()
          WHERE id = $9 AND shop_id = $10
          RETURNING id, shop_id, owner_id, role_id, full_name, username, email, phone,
-                   designation, joining_date, base_salary, emergency_contact, address, is_active`,
+                   designation, joining_date, base_salary, monthly_salary, emergency_contact, address, is_active`,
         [
           body.full_name !== undefined ? String(body.full_name).trim() : curr.full_name,
           body.email !== undefined ? String(body.email || '').trim() || null : curr.email,
           nextRoleId,
           body.designation !== undefined ? String(body.designation || '').trim() || null : curr.designation,
           body.joining_date || null,
-          body.base_salary !== undefined ? Number(body.base_salary) || 0 : curr.base_salary,
+          nextSalary,
           body.emergency_contact !== undefined
             ? String(body.emergency_contact || '').trim() || null
             : curr.emergency_contact,
@@ -865,6 +873,151 @@ async function requestOwnershipTransfer(req, res) {
   }
 }
 
+async function getStaffPayroll(req, res) {
+  const { shop_id: shopId } = req.user;
+  const month = String(req.query.month || new Date().toISOString().slice(0, 7)).slice(0, 7);
+  if (!/^\d{4}-\d{2}$/.test(month)) {
+    return res.status(400).json({ error: 'month must be YYYY-MM' });
+  }
+
+  const [yr, mo] = month.split('-').map(Number);
+  const daysInMonth = new Date(yr, mo, 0).getDate() || 30;
+
+  try {
+    const data = await withShopRls(shopId, async (client) => {
+      const staffRes = await client.query(
+        `SELECT u.id, u.full_name, u.phone, u.designation, r.name AS role_name,
+                COALESCE(NULLIF(u.monthly_salary, 0), u.base_salary, 0)::numeric(12,2) AS base_salary
+         FROM users u
+         JOIN roles r ON r.id = u.role_id
+         WHERE u.shop_id = $1 AND u.is_active = TRUE
+         ORDER BY u.full_name ASC`,
+        [shopId]
+      );
+
+      const attRes = await client.query(
+        `SELECT user_id,
+                COUNT(*) FILTER (WHERE status = 'PRESENT')::int AS present_days,
+                COUNT(*) FILTER (WHERE status = 'HALF_DAY')::int AS half_days,
+                COUNT(*) FILTER (WHERE status = 'ABSENT')::int AS absent_days,
+                COUNT(*) FILTER (WHERE status = 'LEAVE')::int AS leave_days
+         FROM staff_attendance
+         WHERE shop_id = $1 AND TO_CHAR(attendance_date, 'YYYY-MM') = $2
+         GROUP BY user_id`,
+        [shopId, month]
+      );
+      const attMap = new Map(attRes.rows.map((r) => [r.user_id, r]));
+
+      const payRes = await client.query(
+        `SELECT user_id,
+                COALESCE(SUM(CASE WHEN payment_type = 'ADVANCE' THEN amount ELSE 0 END), 0)::numeric(12,2) AS total_advance,
+                COALESCE(SUM(CASE WHEN payment_type = 'SALARY' THEN amount ELSE 0 END), 0)::numeric(12,2) AS salary_paid
+         FROM staff_payments
+         WHERE shop_id = $1 AND salary_month = $2
+         GROUP BY user_id`,
+        [shopId, month]
+      );
+      const payMap = new Map(payRes.rows.map((r) => [r.user_id, r]));
+
+      const recentPaymentsRes = await client.query(
+        `SELECT sp.*, u.full_name AS staff_name, p.full_name AS paid_by_name
+         FROM staff_payments sp
+         JOIN users u ON u.id = sp.user_id
+         LEFT JOIN users p ON p.id = sp.paid_by
+         WHERE sp.shop_id = $1 AND sp.salary_month = $2
+         ORDER BY sp.created_at DESC
+         LIMIT 50`,
+        [shopId, month]
+      );
+
+      const payroll = staffRes.rows.map((s) => {
+        const baseSalary = Number(s.base_salary || 0);
+        const att = attMap.get(s.id) || { present_days: 0, half_days: 0, absent_days: 0, leave_days: 0 };
+        const pay = payMap.get(s.id) || { total_advance: 0, salary_paid: 0 };
+        const payableDays = att.present_days + att.half_days * 0.5 + att.leave_days;
+        const earnedSalary = Number(((baseSalary / daysInMonth) * payableDays).toFixed(2));
+        const totalAdvance = Number(pay.total_advance || 0);
+        const salaryPaid = Number(pay.salary_paid || 0);
+        const remainingBalance = Number((earnedSalary - totalAdvance - salaryPaid).toFixed(2));
+
+        return {
+          user_id: s.id,
+          full_name: s.full_name,
+          phone: s.phone,
+          designation: s.designation,
+          role_name: s.role_name,
+          base_salary: baseSalary,
+          present_days: att.present_days,
+          half_days: att.half_days,
+          absent_days: att.absent_days,
+          leave_days: att.leave_days,
+          days_in_month: daysInMonth,
+          earned_salary: earnedSalary,
+          total_advance: totalAdvance,
+          salary_paid: salaryPaid,
+          remaining_balance: remainingBalance,
+        };
+      });
+
+      return { month, days_in_month: daysInMonth, payroll, payments: recentPaymentsRes.rows };
+    });
+
+    return res.json(data);
+  } catch (err) {
+    console.error('getStaffPayroll error:', err);
+    return res.status(500).json({ error: 'Failed to load staff payroll' });
+  }
+}
+
+async function recordStaffPayment(req, res) {
+  const { shop_id: shopId, user_id: paidBy, role } = req.user;
+  if (!['OWNER', 'MANAGER'].includes(role)) {
+    return res.status(403).json({ error: 'Forbidden: Owner or Manager required to record staff payments' });
+  }
+
+  const {
+    user_id,
+    payment_type = 'ADVANCE',
+    amount,
+    payment_mode = 'CASH',
+    salary_month = new Date().toISOString().slice(0, 7),
+    payment_date = new Date().toISOString().slice(0, 10),
+    notes = '',
+  } = req.body || {};
+
+  const pType = String(payment_type).trim().toUpperCase();
+  const pMode = String(payment_mode).trim().toUpperCase();
+  const numAmount = Number(amount);
+
+  if (!user_id || !['ADVANCE', 'SALARY'].includes(pType) || !['CASH', 'UPI', 'BANK'].includes(pMode)) {
+    return res.status(400).json({ error: 'Valid user_id, payment_type (ADVANCE/SALARY), and payment_mode (CASH/UPI/BANK) are required' });
+  }
+  if (!Number.isFinite(numAmount) || numAmount <= 0) {
+    return res.status(400).json({ error: 'amount must be greater than 0' });
+  }
+
+  const paymentId = crypto.randomUUID();
+  try {
+    const payment = await withShopRls(shopId, async (client) => {
+      const r = await client.query(
+        `INSERT INTO staff_payments (
+           id, shop_id, user_id, payment_type, amount, payment_mode, salary_month, payment_date, notes, paid_by
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, $9, $10)
+         RETURNING *`,
+        [paymentId, shopId, user_id, pType, numAmount, pMode, String(salary_month).slice(0, 7), payment_date, String(notes || '').trim() || null, paidBy]
+      );
+      await enqueueSync(client, shopId, 'staff_payments', paymentId, 'INSERT', r.rows[0]);
+      return r.rows[0];
+    });
+
+    return res.status(201).json({ payment });
+  } catch (err) {
+    console.error('recordStaffPayment error:', err);
+    return res.status(500).json({ error: 'Failed to record staff payment' });
+  }
+}
+
 module.exports = {
   listStaff,
   createStaff,
@@ -881,6 +1034,8 @@ module.exports = {
   updateLeaveStatus,
   listSalaries,
   paySalary,
+  getStaffPayroll,
+  recordStaffPayment,
   listDevices,
   forceLogoutDevice,
   requestOwnershipTransfer,

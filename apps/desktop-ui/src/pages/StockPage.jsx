@@ -45,14 +45,23 @@ function StockContent({ activeShop }) {
   const [statusFilter, setStatusFilter] = useState('');
   const [adjustments, setAdjustments] = useState([]);
 
-  // Unit Detail Drawer
+  // Unit Detail Drawer + E-Cycle Part Replacement
   const [selectedUnit, setSelectedUnit] = useState(null);
   const [unitEdit, setUnitEdit] = useState({
     selling_price: '',
+    hsn_code: '87120010',
     battery_no: '',
     charger_no: '',
     motor_no: '',
     notes: '',
+  });
+  const [replacements, setReplacements] = useState([]);
+  const [replaceModalOpen, setReplaceModalOpen] = useState(false);
+  const [replaceForm, setReplaceForm] = useState({
+    part_type: 'CHARGER',
+    new_serial: '',
+    replacement_date: new Date().toISOString().slice(0, 10),
+    reason: '',
   });
 
   // Modals: + Opening Stock & Adjust Stock
@@ -60,6 +69,7 @@ function StockContent({ activeShop }) {
   const [openingForm, setOpeningForm] = useState({
     variant_id: '',
     frame_number: '',
+    hsn_code: '87120010',
     battery_no: '',
     charger_no: '',
     motor_no: '',
@@ -138,15 +148,26 @@ function StockContent({ activeShop }) {
     await loadStockData();
   }
 
+  async function loadReplacements(unitId) {
+    try {
+      const { data } = await apiClient.get(`/stock/units/${unitId}/replacements`);
+      setReplacements(data.replacements || []);
+    } catch {
+      setReplacements([]);
+    }
+  }
+
   function openUnitDrawer(unit) {
     setSelectedUnit(unit);
     setUnitEdit({
       selling_price: String(unit.selling_price || ''),
-      battery_no: unit.battery_no || '',
-      charger_no: unit.charger_no || '',
-      motor_no: unit.motor_no || '',
+      hsn_code: unit.hsn_code || '87120010',
+      battery_no: unit.battery_serial || unit.battery_no || '',
+      charger_no: unit.charger_serial || unit.charger_no || '',
+      motor_no: unit.motor_serial || unit.motor_no || '',
       notes: unit.notes || '',
     });
+    loadReplacements(unit.id);
   }
 
   async function handleUpdateUnit(e) {
@@ -155,6 +176,7 @@ function StockContent({ activeShop }) {
     try {
       await apiClient.patch(`/stock/units/${selectedUnit.id}`, {
         selling_price: Number(unitEdit.selling_price) || 0,
+        hsn_code: unitEdit.hsn_code || '87120010',
         battery_no: unitEdit.battery_no,
         charger_no: unitEdit.charger_no,
         motor_no: unitEdit.motor_no,
@@ -165,6 +187,32 @@ function StockContent({ activeShop }) {
       notify('success', `Unit ${selectedUnit.frame_number} updated.`);
     } catch (err) {
       notify('error', err.response?.data?.error || 'Failed to update unit');
+    }
+  }
+
+  async function handleReplacePart(e) {
+    e.preventDefault();
+    if (!selectedUnit) return;
+    try {
+      const { data } = await apiClient.post(`/stock/units/${selectedUnit.id}/replace-part`, replaceForm);
+      setSelectedUnit((prev) => (prev ? { ...prev, ...data.unit } : prev));
+      setUnitEdit((prev) => ({
+        ...prev,
+        battery_no: data.unit.battery_serial || data.unit.battery_no || '',
+        charger_no: data.unit.charger_serial || data.unit.charger_no || '',
+        motor_no: data.unit.motor_serial || data.unit.motor_no || '',
+      }));
+      setReplaceModalOpen(false);
+      setReplaceForm({
+        part_type: 'CHARGER',
+        new_serial: '',
+        replacement_date: new Date().toISOString().slice(0, 10),
+        reason: '',
+      });
+      await Promise.all([loadReplacements(selectedUnit.id), loadStockData()]);
+      notify('success', `${replaceForm.part_type} replaced for ${selectedUnit.frame_number}.`);
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Failed to replace part');
     }
   }
 
@@ -498,10 +546,11 @@ function StockContent({ activeShop }) {
                         {u.frame_number}
                         {u.is_electric && <Zap className="w-3.5 h-3.5 text-amber-500" />}
                       </div>
-                      {u.battery_no && (
+                      {(u.battery_serial || u.battery_no || u.charger_serial || u.charger_no || u.motor_serial || u.motor_no) && (
                         <p className="text-[11px] text-slate-500">
-                          Bat: {u.battery_no} &bull; Chg: {u.charger_no || '—'} &bull; Mot:{' '}
-                          {u.motor_no || '—'}
+                          Bat: {u.battery_serial || u.battery_no || '—'} &bull; Chg:{' '}
+                          {u.charger_serial || u.charger_no || '—'} &bull; Mot:{' '}
+                          {u.motor_serial || u.motor_no || '—'}
                         </p>
                       )}
                     </td>
@@ -778,46 +827,62 @@ function StockContent({ activeShop }) {
             )}
 
             <form onSubmit={handleUpdateUnit} className="space-y-3">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Selling Price (₹)</label>
+                  <input
+                    type="number"
+                    value={unitEdit.selling_price}
+                    onChange={(e) => setUnitEdit({ ...unitEdit, selling_price: e.target.value })}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">HSN Code</label>
+                  <input
+                    type="text"
+                    value={unitEdit.hsn_code}
+                    onChange={(e) => setUnitEdit({ ...unitEdit, hsn_code: e.target.value })}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
+                  />
+                </div>
+              </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Selling Price (₹)</label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-medium text-slate-700">Battery Serial No</label>
+                  <button
+                    type="button"
+                    onClick={() => setReplaceModalOpen(true)}
+                    className="text-[11px] font-semibold text-[#0F3D91] hover:underline cursor-pointer"
+                  >
+                    + Replace Battery / Motor / Charger
+                  </button>
+                </div>
                 <input
-                  type="number"
-                  value={unitEdit.selling_price}
-                  onChange={(e) => setUnitEdit({ ...unitEdit, selling_price: e.target.value })}
+                  type="text"
+                  value={unitEdit.battery_no}
+                  onChange={(e) => setUnitEdit({ ...unitEdit, battery_no: e.target.value })}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                 />
               </div>
-              {selectedUnit.is_electric && (
-                <>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Battery No</label>
-                    <input
-                      type="text"
-                      value={unitEdit.battery_no}
-                      onChange={(e) => setUnitEdit({ ...unitEdit, battery_no: e.target.value })}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Charger No</label>
-                    <input
-                      type="text"
-                      value={unitEdit.charger_no}
-                      onChange={(e) => setUnitEdit({ ...unitEdit, charger_no: e.target.value })}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Motor No</label>
-                    <input
-                      type="text"
-                      value={unitEdit.motor_no}
-                      onChange={(e) => setUnitEdit({ ...unitEdit, motor_no: e.target.value })}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                    />
-                  </div>
-                </>
-              )}
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Charger Serial No</label>
+                <input
+                  type="text"
+                  value={unitEdit.charger_no}
+                  onChange={(e) => setUnitEdit({ ...unitEdit, charger_no: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Motor Serial No</label>
+                <input
+                  type="text"
+                  value={unitEdit.motor_no}
+                  onChange={(e) => setUnitEdit({ ...unitEdit, motor_no: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
               <button
                 type="submit"
                 className="w-full rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white cursor-pointer"
@@ -825,7 +890,102 @@ function StockContent({ activeShop }) {
                 Update Cycle Unit
               </button>
             </form>
+
+            {replacements.length > 0 && (
+              <div className="pt-3 border-t border-slate-200 space-y-2">
+                <p className="text-xs font-bold uppercase text-slate-600">
+                  E-Cycle Part Replacement History ({replacements.length})
+                </p>
+                <div className="space-y-1.5">
+                  {replacements.map((rep) => (
+                    <div key={rep.id} className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-xs">
+                      <div className="flex items-center justify-between font-semibold">
+                        <span className="text-[#0F3D91]">{rep.part_type}</span>
+                        <span className="text-slate-500">
+                          {new Date(rep.replacement_date).toLocaleDateString()}
+                        </span>
+                      </div>
+                      <p className="font-mono text-[11px] text-slate-700 mt-0.5">
+                        {rep.old_serial || '—'} &rarr; <strong>{rep.new_serial}</strong>
+                      </p>
+                      {rep.reason && <p className="text-[11px] text-slate-500">{rep.reason}</p>}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
+        </div>
+      )}
+
+      {/* Replace E-Cycle Part Modal */}
+      {replaceModalOpen && selectedUnit && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/50 p-4">
+          <form
+            onSubmit={handleReplacePart}
+            className="bg-white rounded-xl max-w-md w-full p-6 space-y-3.5 shadow-2xl"
+          >
+            <h3 className="text-base font-bold text-slate-900">
+              Replace E-Cycle Part — {selectedUnit.frame_number}
+            </h3>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Part Type *</label>
+              <select
+                value={replaceForm.part_type}
+                onChange={(e) => setReplaceForm({ ...replaceForm, part_type: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+              >
+                <option value="CHARGER">Charger</option>
+                <option value="BATTERY">Battery</option>
+                <option value="MOTOR">Motor</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">New Serial Number *</label>
+              <input
+                type="text"
+                required
+                value={replaceForm.new_serial}
+                onChange={(e) => setReplaceForm({ ...replaceForm, new_serial: e.target.value.toUpperCase() })}
+                placeholder="e.g. CHG-NEW-9001"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono uppercase"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Replacement Date</label>
+              <input
+                type="date"
+                value={replaceForm.replacement_date}
+                onChange={(e) => setReplaceForm({ ...replaceForm, replacement_date: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Reason</label>
+              <input
+                type="text"
+                value={replaceForm.reason}
+                onChange={(e) => setReplaceForm({ ...replaceForm, reason: e.target.value })}
+                placeholder="e.g. Warranty replacement due to fault"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setReplaceModalOpen(false)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white cursor-pointer"
+              >
+                Save Replacement
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
@@ -852,41 +1012,88 @@ function StockContent({ activeShop }) {
                 ))}
               </select>
             </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Frame Number *</label>
-              <input
-                type="text"
-                required
-                value={openingForm.frame_number}
-                onChange={(e) =>
-                  setOpeningForm({ ...openingForm, frame_number: e.target.value.toUpperCase() })
-                }
-                placeholder="e.g. OPEN-MRK-101"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono uppercase"
-              />
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Frame Number *</label>
+                <input
+                  type="text"
+                  required
+                  value={openingForm.frame_number}
+                  onChange={(e) =>
+                    setOpeningForm({ ...openingForm, frame_number: e.target.value.toUpperCase() })
+                  }
+                  placeholder="e.g. OPEN-MRK-101"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono uppercase"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">HSN Code</label>
+                <input
+                  type="text"
+                  value={openingForm.hsn_code}
+                  onChange={(e) => setOpeningForm({ ...openingForm, hsn_code: e.target.value })}
+                  placeholder="87120010"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
+                />
+              </div>
             </div>
             <div className="grid grid-cols-3 gap-2">
-              <input
-                type="number"
-                value={openingForm.purchase_price}
-                onChange={(e) => setOpeningForm({ ...openingForm, purchase_price: e.target.value })}
-                placeholder="Purchase ₹"
-                className="rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
-              />
-              <input
-                type="number"
-                value={openingForm.gst_amount}
-                onChange={(e) => setOpeningForm({ ...openingForm, gst_amount: e.target.value })}
-                placeholder="GST ₹"
-                className="rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
-              />
-              <input
-                type="number"
-                value={openingForm.selling_price}
-                onChange={(e) => setOpeningForm({ ...openingForm, selling_price: e.target.value })}
-                placeholder="Selling ₹"
-                className="rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
-              />
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 mb-1">Purchase Price (₹)</label>
+                <input
+                  type="number"
+                  value={openingForm.purchase_price}
+                  onChange={(e) => setOpeningForm({ ...openingForm, purchase_price: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 mb-1">GST Amount (₹)</label>
+                <input
+                  type="number"
+                  value={openingForm.gst_amount}
+                  onChange={(e) => setOpeningForm({ ...openingForm, gst_amount: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 mb-1">Selling Price (₹)</label>
+                <input
+                  type="number"
+                  value={openingForm.selling_price}
+                  onChange={(e) => setOpeningForm({ ...openingForm, selling_price: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 mb-1">Battery Serial (E-Cycle)</label>
+                <input
+                  type="text"
+                  value={openingForm.battery_no}
+                  onChange={(e) => setOpeningForm({ ...openingForm, battery_no: e.target.value.toUpperCase() })}
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 mb-1">Charger Serial (E-Cycle)</label>
+                <input
+                  type="text"
+                  value={openingForm.charger_no}
+                  onChange={(e) => setOpeningForm({ ...openingForm, charger_no: e.target.value.toUpperCase() })}
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 mb-1">Motor Serial (E-Cycle)</label>
+                <input
+                  type="text"
+                  value={openingForm.motor_no}
+                  onChange={(e) => setOpeningForm({ ...openingForm, motor_no: e.target.value.toUpperCase() })}
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs font-mono"
+                />
+              </div>
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button

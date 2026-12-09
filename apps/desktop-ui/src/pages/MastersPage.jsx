@@ -115,6 +115,9 @@ function MastersContent() {
         wheel_type: '',
         age_group: '',
         condition_type: 'New',
+        variant_size: '',
+        variant_color: '',
+        gear_type: 'SINGLE_SPEED',
       });
     } else if (activeTab === 'variants') {
       const firstModel = models.find((m) => m.is_active);
@@ -166,6 +169,9 @@ function MastersContent() {
         wheel_type: item.wheel_type || '',
         age_group: item.age_group || '',
         condition_type: item.condition_type || 'New',
+        variant_size: item.variant_size || '',
+        variant_color: item.variant_color || '',
+        gear_type: item.gear_type || 'SINGLE_SPEED',
       });
     } else if (activeTab === 'variants') {
       setForm({
@@ -618,6 +624,40 @@ function MastersContent() {
                           {categories.filter((c) => c.is_active).map((c) => (
                             <option key={c.id} value={c.id}>{c.name}</option>
                           ))}
+                        </select>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">Wheel Size</label>
+                        <input
+                          type="text"
+                          value={form.variant_size || ''}
+                          onChange={(e) => setForm({ ...form, variant_size: e.target.value })}
+                          placeholder="e.g. 27.5T / 29T"
+                          className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">Colour</label>
+                        <input
+                          type="text"
+                          value={form.variant_color || ''}
+                          onChange={(e) => setForm({ ...form, variant_color: e.target.value })}
+                          placeholder="e.g. Matte Black"
+                          className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">Gear Type</label>
+                        <select
+                          value={form.gear_type || 'SINGLE_SPEED'}
+                          onChange={(e) => setForm({ ...form, gear_type: e.target.value })}
+                          className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                        >
+                          <option value="SINGLE_SPEED">Single Speed</option>
+                          <option value="MULTI_GEAR">Multi Gear (21/24 Speed)</option>
+                          <option value="ELECTRIC">Electric (E-Cycle)</option>
                         </select>
                       </div>
                     </div>
