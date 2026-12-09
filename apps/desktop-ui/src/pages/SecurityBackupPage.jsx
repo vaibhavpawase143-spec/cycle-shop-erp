@@ -26,6 +26,7 @@ const TABS = [
 function SecurityBackupContent() {
   const [activeTab, setActiveTab] = useState('backup');
   const [status, setStatus] = useState(null);
+  const [autoStatus, setAutoStatus] = useState(null);
   const [gdrive, setGdrive] = useState({
     is_connected: false,
     linked_email: null,
@@ -60,7 +61,7 @@ function SecurityBackupContent() {
 
   async function loadAll() {
     try {
-      const [stRes, gdRes, logsRes, auditRes] = await Promise.all([
+      const [stRes, gdRes, logsRes, auditRes, autoRes] = await Promise.all([
         apiClient.get('/security/status'),
         apiClient.get('/security/gdrive/status'),
         apiClient.get('/security/backup/logs'),
@@ -70,9 +71,11 @@ function SecurityBackupContent() {
             action_type: auditFilter.action_type || undefined,
           },
         }),
+        apiClient.get('/system/auto-status').catch(() => ({ data: null })),
       ]);
       setStatus(stRes.data);
       setGdrive(gdRes.data);
+      setAutoStatus(autoRes?.data || null);
       const list = logsRes.data.backups || [];
       setBackups(list);
       setAuditLogs(auditRes.data.audit_logs || []);
@@ -277,6 +280,39 @@ function SecurityBackupContent() {
       {/* TAB 1: Backup & Health */}
       {activeTab === 'backup' && (
         <div className="space-y-5">
+          {/* Passive Zero-Touch Auto-Update & Oracle VPS Auto-Backup Status */}
+          {autoStatus && (
+            <div className="bg-slate-50 rounded-xl border border-slate-200 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 font-semibold text-emerald-700">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  Auto-Update: Active (v{autoStatus.current_version || '1.0.0'})
+                </span>
+                {autoStatus.auto_updater?.staged_version && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 border border-blue-200 px-2.5 py-1 font-semibold text-blue-700">
+                    v{autoStatus.auto_updater.staged_version} Ready on Restart
+                  </span>
+                )}
+                {autoStatus.shop_account_type === 'REGISTERED' && autoStatus.license_status === 'ACTIVE' ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 border border-indigo-200 px-3 py-1 font-semibold text-indigo-700">
+                    <Cloud className="w-3.5 h-3.5" />
+                    Oracle VPS Auto-Backup: Active
+                    {autoStatus.vps_backup?.last_auto_backup_at
+                      ? ` • Last Auto-Synced ${new Date(autoStatus.vps_backup.last_auto_backup_at).toLocaleString()}`
+                      : ' • Automatic (Every 6h & Close)'}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 border border-amber-200 px-3 py-1 font-semibold text-amber-800">
+                    Local Auto-Backup Only (Free Trial)
+                  </span>
+                )}
+              </div>
+              <span className="text-[11px] text-slate-500">
+                DB Migrations: {autoStatus.applied_migrations_count || 0} applied automatically
+              </span>
+            </div>
+          )}
+
           {/* Google Drive Cloud Backup Card */}
           <div className="bg-white rounded-xl border border-blue-200 p-5 flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-start gap-3">

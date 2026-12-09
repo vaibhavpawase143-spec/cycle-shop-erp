@@ -1,0 +1,209 @@
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { withShopRls } = require('../middleware/authRls');
+const { getVpsVaultDir } = require('../config/paths');
+
+function sanitizeFolderSegment(str) {
+  return (
+    String(str || 'Shop')
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 60) || 'Shop'
+  );
+}
+
+function cleanupOldVaultEncFiles(shopDir, retentionDays) {
+  const cutoffMs = Date.now() - Math.max(1, retentionDays) * 24 * 60 * 60 * 1000;
+  const entries = fs.readdirSync(shopDir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    if (!entry.name.endsWith('.enc')) continue;
+    if (entry.name === 'latest_backup.enc') continue;
+    const fullPath = path.join(shopDir, entry.name);
+    const stat = fs.statSync(fullPath);
+    // Remove all prior .enc files so only latest_backup.enc remains, and enforce retention
+    if (stat.mtimeMs < cutoffMs || entry.name !== 'latest_backup.enc') {
+      fs.unlinkSync(fullPath);
+    }
+  }
+}
+
+async function syncVaultBackup(req, res) {
+  const { shop_id: shopId } = req.user;
+  const { encrypted_base64, checksum_hash = '' } = req.body || {};
+
+  if (!encrypted_base64 || typeof encrypted_base64 !== 'string') {
+    return res.status(400).json({ error: 'encrypted_base64 backup payload is required' });
+  }
+
+  let fileBuf;
+  try {
+    fileBuf = Buffer.from(encrypted_base64, 'base64');
+  } catch {
+    return res.status(400).json({ error: 'Invalid base64 backup payload' });
+  }
+  if (!fileBuf || fileBuf.length === 0) {
+    return res.status(400).json({ error: 'Backup payload cannot be empty' });
+  }
+
+  try {
+    const shopMeta = await withShopRls(shopId, async (client) => {
+      const r = await client.query(
+        `SELECT s.id, s.code AS shop_code, s.name AS shop_name, s.account_type, s.gstin,
+                s.phone AS shop_phone, s.owner_email,
+                o.full_name AS owner_name, o.phone AS owner_mobile, o.email AS owner_record_email,
+                l.plan_name, l.plan_type, l.status AS license_status,
+                COALESCE(l.expiry_date, l.trial_ends_at) AS license_expires_at
+         FROM shops s
+         LEFT JOIN owners o ON o.id = s.owner_id
+         LEFT JOIN LATERAL (
+           SELECT plan_name, plan_type, status, expiry_date, trial_ends_at
+           FROM licenses
+           WHERE shop_id = s.id
+           ORDER BY created_at DESC
+           LIMIT 1
+         ) l ON TRUE
+         WHERE s.id = $1
+         LIMIT 1`,
+        [shopId]
+      );
+      return r.rows[0] || null;
+    });
+
+    if (!shopMeta) {
+      return res.status(404).json({ error: 'Shop not found' });
+    }
+
+    const isRegistered = shopMeta.account_type === 'REGISTERED';
+    const isActiveLicense = shopMeta.license_status === 'ACTIVE';
+    const isNotExpired =
+      !shopMeta.license_expires_at ||
+      new Date(shopMeta.license_expires_at).getTime() > Date.now();
+
+    if (!isRegistered || !isActiveLicense || !isNotExpired) {
+      return res.status(403).json({
+        error: 'VPS Backup Vault is restricted strictly to Registered shops with an Active license.',
+      });
+    }
+
+    const vaultRoot = getVpsVaultDir();
+    fs.mkdirSync(vaultRoot, { recursive: true });
+
+    const folderName = `${sanitizeFolderSegment(shopMeta.shop_code)}_${sanitizeFolderSegment(shopMeta.shop_name)}`;
+    const shopDir = path.join(vaultRoot, folderName);
+    fs.mkdirSync(shopDir, { recursive: true });
+
+    const retentionDays = Number(process.env.VPS_BACKUP_RETENTION_DAYS || 30);
+    cleanupOldVaultEncFiles(shopDir, retentionDays);
+
+    // Atomically write latest_backup.enc
+    const finalEncPath = path.join(shopDir, 'latest_backup.enc');
+    const tmpEncPath = path.join(shopDir, `latest_backup.enc.${crypto.randomUUID()}.tmp`);
+    fs.writeFileSync(tmpEncPath, fileBuf);
+    fs.renameSync(tmpEncPath, finalEncPath);
+
+    const lastBackupAt = new Date().toISOString();
+    const computedChecksum =
+      checksum_hash || crypto.createHash('sha256').update(fileBuf).digest('hex');
+
+    const shopInfo = {
+      shop_code: shopMeta.shop_code,
+      shop_name: shopMeta.shop_name,
+      owner_name: shopMeta.owner_name || 'Owner',
+      owner_mobile: shopMeta.owner_mobile || shopMeta.shop_phone || '',
+      owner_email: shopMeta.owner_email || shopMeta.owner_record_email || '',
+      gstin: shopMeta.gstin || null,
+      license_plan: shopMeta.plan_type || shopMeta.plan_name || 'ACTIVE',
+      license_expires_at: shopMeta.license_expires_at || null,
+      last_backup_at: lastBackupAt,
+      backup_size_bytes: fileBuf.length,
+      checksum_hash: computedChecksum,
+    };
+
+    const infoPath = path.join(shopDir, 'shop_info.json');
+    const tmpInfoPath = path.join(shopDir, `shop_info.json.${crypto.randomUUID()}.tmp`);
+    fs.writeFileSync(tmpInfoPath, JSON.stringify(shopInfo, null, 2));
+    fs.renameSync(tmpInfoPath, infoPath);
+
+    return res.json({
+      ok: true,
+      folder_name: folderName,
+      last_backup_at: lastBackupAt,
+      backup_size_bytes: fileBuf.length,
+    });
+  } catch (err) {
+    console.error('syncVaultBackup error:', err);
+    return res.status(500).json({ error: 'Failed to store backup in VPS vault' });
+  }
+}
+
+async function getSuperAdminVaultSummary(_req, res) {
+  try {
+    const vaultRoot = getVpsVaultDir();
+    if (!fs.existsSync(vaultRoot)) {
+      return res.json({ vault_dir: vaultRoot, folders: [], total_vault_bytes: 0 });
+    }
+
+    const entries = fs.readdirSync(vaultRoot, { withFileTypes: true });
+    const folders = [];
+    let totalVaultBytes = 0;
+
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const folderPath = path.join(vaultRoot, entry.name);
+      const infoPath = path.join(folderPath, 'shop_info.json');
+      const encPath = path.join(folderPath, 'latest_backup.enc');
+
+      let shopInfo = {};
+      if (fs.existsSync(infoPath)) {
+        try {
+          shopInfo = JSON.parse(fs.readFileSync(infoPath, 'utf8'));
+        } catch {
+          shopInfo = {};
+        }
+      }
+
+      let encSizeBytes = 0;
+      let encModifiedAt = null;
+      if (fs.existsSync(encPath)) {
+        const stat = fs.statSync(encPath);
+        encSizeBytes = stat.size;
+        encModifiedAt = stat.mtime.toISOString();
+      }
+      totalVaultBytes += encSizeBytes;
+
+      folders.push({
+        folder_name: entry.name,
+        shop_code: shopInfo.shop_code || '',
+        shop_name: shopInfo.shop_name || entry.name,
+        owner_name: shopInfo.owner_name || '',
+        owner_mobile: shopInfo.owner_mobile || '',
+        owner_email: shopInfo.owner_email || '',
+        license_plan: shopInfo.license_plan || '',
+        license_expires_at: shopInfo.license_expires_at || null,
+        last_backup_at: shopInfo.last_backup_at || encModifiedAt,
+        backup_size_bytes: shopInfo.backup_size_bytes || encSizeBytes,
+      });
+    }
+
+    folders.sort((a, b) =>
+      String(b.last_backup_at || '').localeCompare(String(a.last_backup_at || ''))
+    );
+
+    return res.json({
+      vault_dir: vaultRoot,
+      folders,
+      total_vault_bytes: totalVaultBytes,
+    });
+  } catch (err) {
+    console.error('getSuperAdminVaultSummary error:', err);
+    return res.status(500).json({ error: 'Failed to read VPS backup vault summary' });
+  }
+}
+
+module.exports = {
+  syncVaultBackup,
+  getSuperAdminVaultSummary,
+};

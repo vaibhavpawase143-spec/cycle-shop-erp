@@ -223,6 +223,14 @@ async function runSync(req, res) {
     const result = await withShopRls(shopId, async (client) => {
       return executeSyncBatch(client, shopId, triggerType);
     });
+    setImmediate(() => {
+      try {
+        const { notifyOnlineReconnect } = require('../services/vpsBackupSync.service');
+        notifyOnlineReconnect().catch(() => {});
+      } catch {
+        // non-fatal
+      }
+    });
     return res.json(result);
   } catch (err) {
     console.error('runSync error:', err);

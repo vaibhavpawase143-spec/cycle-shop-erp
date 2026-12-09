@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Building2, ImagePlus, Save, Settings2, Trash2 } from 'lucide-react';
+import { Building2, CheckCircle2, Cloud, ImagePlus, Save, Settings2, Trash2 } from 'lucide-react';
+import apiClient from '../../api/client';
 
 const INDIAN_STATES = [
   'Maharashtra',
@@ -28,10 +29,18 @@ const INDIAN_STATES = [
 
 export function GeneralSettingsPanel({ data, canManage, onSave, saving }) {
   const [form, setForm] = useState(data || {});
+  const [autoStatus, setAutoStatus] = useState(null);
 
   useEffect(() => {
     setForm(data || {});
   }, [data]);
+
+  useEffect(() => {
+    apiClient
+      .get('/system/auto-status')
+      .then((res) => setAutoStatus(res.data))
+      .catch(() => {});
+  }, []);
 
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -57,6 +66,28 @@ export function GeneralSettingsPanel({ data, canManage, onSave, saving }) {
           {saving ? 'Saving...' : 'Save General'}
         </button>
       </div>
+
+      {autoStatus && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 font-semibold text-emerald-700">
+            <CheckCircle2 className="w-3.5 h-3.5" />
+            Auto-Update: Active (v{autoStatus.current_version || '1.0.0'})
+          </span>
+          {autoStatus.shop_account_type === 'REGISTERED' && autoStatus.license_status === 'ACTIVE' ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 border border-indigo-200 px-2.5 py-0.5 font-semibold text-indigo-700">
+              <Cloud className="w-3.5 h-3.5" />
+              Oracle VPS Auto-Backup: Active
+              {autoStatus.vps_backup?.last_auto_backup_at
+                ? ` (${new Date(autoStatus.vps_backup.last_auto_backup_at).toLocaleDateString()})`
+                : ''}
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 font-semibold text-amber-800">
+              Local Auto-Backup Only
+            </span>
+          )}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
         <div>

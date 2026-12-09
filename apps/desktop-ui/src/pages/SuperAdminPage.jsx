@@ -52,6 +52,7 @@ export default function SuperAdminPage() {
   const [shopCategoryTab, setShopCategoryTab] = useState('REGISTERED'); // 'REGISTERED' | 'TRIAL_DEMO'
   const [approvals, setApprovals] = useState({ ownership_transfers: [], shop_closures: [] });
   const [licenseKeys, setLicenseKeys] = useState([]);
+  const [vaultFolders, setVaultFolders] = useState([]);
   const [newPlanType, setNewPlanType] = useState('YEARLY');
   const [targetShopId, setTargetShopId] = useState('');
   const [keyNotes, setKeyNotes] = useState('');
@@ -79,7 +80,7 @@ export default function SuperAdminPage() {
   async function loadAll(searchVal = shopSearch, statusVal = shopStatusFilter) {
     setLoading(true);
     try {
-      const [ovRes, shRes, apRes, lkRes] = await Promise.all([
+      const [ovRes, shRes, apRes, lkRes, vRes] = await Promise.all([
         saClient.get('/super-admin/overview'),
         saClient.get('/super-admin/shops', {
           params: {
@@ -89,11 +90,13 @@ export default function SuperAdminPage() {
         }),
         saClient.get('/super-admin/approvals'),
         saClient.get('/super-admin/license-keys'),
+        saClient.get('/super-admin/vault-summary').catch(() => ({ data: { folders: [] } })),
       ]);
       setOverview(ovRes.data);
       setShops(shRes.data.shops || []);
       setApprovals(apRes.data);
       setLicenseKeys(lkRes.data.keys || []);
+      setVaultFolders(vRes?.data?.folders || []);
     } catch (err) {
       if (err.response?.status === 401 || err.response?.status === 403) {
         handleLogout();
@@ -360,6 +363,9 @@ export default function SuperAdminPage() {
                     <th className="px-4 py-3">Location &amp; GST</th>
                     <th className="px-4 py-3">Owner</th>
                     <th className="px-4 py-3">License Plan</th>
+                    {shopCategoryTab === 'REGISTERED' && (
+                      <th className="px-4 py-3">VPS Backup Vault</th>
+                    )}
                     <th className="px-4 py-3">Shop Status</th>
                     <th className="px-4 py-3 text-right">Governance Actions</th>
                   </tr>
@@ -371,6 +377,7 @@ export default function SuperAdminPage() {
                       const daysLeft = s.expiry_date
                         ? Math.max(0, Math.ceil((new Date(s.expiry_date).getTime() - Date.now()) / 86400000))
                         : 0;
+                      const vaultInfo = vaultFolders.find((v) => v.shop_code === s.shop_code);
                       return (
                     <tr key={s.id}>
                       <td className="px-4 py-3">
@@ -395,6 +402,25 @@ export default function SuperAdminPage() {
                           </p>
                         )}
                       </td>
+                      {shopCategoryTab === 'REGISTERED' && (
+                        <td className="px-4 py-3">
+                          {vaultInfo ? (
+                            <div>
+                              <p className="font-mono text-[11px] font-semibold text-indigo-700">
+                                {vaultInfo.folder_name}
+                              </p>
+                              <p className="text-[11px] text-slate-500">
+                                {vaultInfo.last_backup_at
+                                  ? new Date(vaultInfo.last_backup_at).toLocaleString()
+                                  : 'Pending'}{' '}
+                                &bull; {(Number(vaultInfo.backup_size_bytes || 0) / 1024).toFixed(1)} KB
+                              </p>
+                            </div>
+                          ) : (
+                            <span className="text-[11px] text-slate-400">No VPS backup yet</span>
+                          )}
+                        </td>
+                      )}
                       <td className="px-4 py-3">
                         <span
                           className={`inline-block rounded-full px-2.5 py-0.5 font-semibold ${

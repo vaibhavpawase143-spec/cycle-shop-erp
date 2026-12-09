@@ -11,6 +11,7 @@ const {
   generateLicenseKey,
   revokeLicenseKey,
 } = require('../controllers/superAdmin.controller');
+const { getSuperAdminVaultSummary } = require('../controllers/vpsVault.controller');
 
 const router = express.Router();
 
@@ -26,5 +27,6 @@ router.post('/approvals/:type/:id/decide', decideApproval);
 router.get('/license-keys', listLicenseKeys);
 router.post('/license-keys', generateLicenseKey);
 router.patch('/license-keys/:id/revoke', revokeLicenseKey);
+router.get('/vault-summary', getSuperAdminVaultSummary);
 
 module.exports = router;

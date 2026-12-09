@@ -1,10 +1,21 @@
-require('dotenv').config();
+const { loadAppEnv } = require('./config/paths');
+loadAppEnv();
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
 const pool = require('./db/pool');
-const { authenticateJwt } = require('./middleware/authRls');
+const { runAutoMigrations, getMigrationStatus } = require('./db/autoMigrate');
+const { authenticateJwt, withShopRls } = require('./middleware/authRls');
 const { enforceActiveLicense } = require('./middleware/licenseGuard');
+const {
+  CURRENT_VERSION,
+  startAutoUpdaterScheduler,
+  getAutoUpdaterStatus,
+} = require('./services/autoUpdater.service');
+const {
+  startVpsBackupScheduler,
+  getVpsSyncStatus,
+} = require('./services/vpsBackupSync.service');
 const authRoutes = require('./routes/auth.routes');
 const firmsRoutes = require('./routes/firms.routes');
 const staffRoutes = require('./routes/staff.routes');
@@ -23,6 +34,7 @@ const salesRoutes = require('./routes/sales.routes');
 const ledgerRoutes = require('./routes/ledger.routes');
 const gstRoutes = require('./routes/gst.routes');
 const settingsRoutes = require('./routes/settings.routes');
+const vpsVaultRoutes = require('./routes/vpsVault.routes');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 5000;
@@ -49,6 +61,42 @@ app.use('/api/security', securityRoutes);
 app.use('/api/sync', syncRoutes);
 app.use('/api/licenses', licensesRoutes);
 app.use('/api/super-admin', superAdminRoutes);
+app.use('/api/vps-vault', vpsVaultRoutes);
+
+app.get('/api/system/auto-status', authenticateJwt, async (req, res) => {
+  try {
+    const migStatus = await getMigrationStatus();
+    let shopMeta = { account_type: 'REGISTERED', license_status: 'ACTIVE' };
+    if (req.user?.shop_id) {
+      shopMeta = await withShopRls(req.user.shop_id, async (client) => {
+        const r = await client.query(
+          `SELECT s.account_type,
+                  l.status AS license_status
+           FROM shops s
+           LEFT JOIN LATERAL (
+             SELECT status FROM licenses WHERE shop_id = s.id ORDER BY created_at DESC LIMIT 1
+           ) l ON TRUE
+           WHERE s.id = $1
+           LIMIT 1`,
+          [req.user.shop_id]
+        );
+        return r.rows[0] || shopMeta;
+      });
+    }
+    return res.json({
+      current_version: CURRENT_VERSION,
+      applied_migrations_count: migStatus.applied_migrations_count,
+      last_migration_at: migStatus.last_applied_at,
+      auto_updater: getAutoUpdaterStatus(),
+      vps_backup: getVpsSyncStatus(),
+      shop_account_type: shopMeta.account_type || 'REGISTERED',
+      license_status: shopMeta.license_status || 'ACTIVE',
+    });
+  } catch (err) {
+    console.error('auto-status error:', err);
+    return res.status(500).json({ error: 'Failed to load system auto-status' });
+  }
+});
 
 app.get('/health', async (_req, res) => {
   try {
@@ -64,10 +112,30 @@ app.get('/health', async (_req, res) => {
   }
 });
 
-if (require.main === module) {
-  app.listen(PORT, () => {
-    console.log(`CyclePro local-api listening on port ${PORT}`);
+async function startServer() {
+  try {
+    const migResult = await runAutoMigrations();
+    if (migResult.newly_applied.length > 0) {
+      console.info(`[startup] Applied ${migResult.newly_applied.length} SQL migration(s).`);
+    }
+  } catch (err) {
+    console.error('[startup] Auto-migration failed:', err.message);
+    process.exit(1);
+  }
+
+  return new Promise((resolve) => {
+    const server = app.listen(PORT, () => {
+      console.log(`CyclePro local-api listening on port ${PORT}`);
+      startAutoUpdaterScheduler();
+      startVpsBackupScheduler();
+      resolve(server);
+    });
   });
 }
 
+if (require.main === module || process.env.ELECTRON_EMBEDDED === 'true') {
+  startServer();
+}
+
 module.exports = app;
+module.exports.startServer = startServer;

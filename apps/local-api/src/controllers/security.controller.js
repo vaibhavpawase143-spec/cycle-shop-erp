@@ -2,8 +2,9 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { withShopRls } = require('../middleware/authRls');
+const { getBackupsDir } = require('../config/paths');
 
-const BACKUPS_ROOT = path.resolve(__dirname, '../../backups');
+const BACKUPS_ROOT = getBackupsDir();
 
 function getEncryptionKey() {
   const secret =
@@ -473,6 +474,14 @@ async function autoCloseBackup(req, res) {
         triggerSource: 'AUTO_ON_CLOSE',
         ipAddress: req.ip || '127.0.0.1',
       });
+    });
+    setImmediate(() => {
+      try {
+        const { runAutoVpsBackupForShop } = require('../services/vpsBackupSync.service');
+        runAutoVpsBackupForShop(shopId, 'AUTO_ON_CLOSE', backupLog).catch(() => {});
+      } catch {
+        // non-fatal
+      }
     });
     return res.status(201).json({ backup: backupLog });
   } catch (err) {
@@ -1109,6 +1118,7 @@ async function listAuditLogs(req, res) {
 
 module.exports = {
   recordAuditLog,
+  performEncryptedBackupAndCloudUpload,
   getSecurityStatus,
   createBackupNow,
   autoCloseBackup,

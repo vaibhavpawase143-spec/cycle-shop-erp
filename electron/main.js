@@ -7,6 +7,10 @@ let apiStarted = false;
 function startEmbeddedApi() {
   if (apiStarted) return;
   apiStarted = true;
+  if (app.isPackaged && !process.env.CYCLEPRO_DATA_DIR) {
+    process.env.CYCLEPRO_DATA_DIR = app.getPath('userData');
+  }
+  process.env.ELECTRON_EMBEDDED = 'true';
   const apiEntry = path.join(__dirname, '..', 'apps', 'local-api', 'src', 'server.js');
   // Load local-api .env if present alongside userData or apps/local-api
   const dotenv = require(path.join(__dirname, '..', 'apps', 'local-api', 'node_modules', 'dotenv'));
