@@ -235,8 +235,8 @@ async function register(req, res) {
 
     // 9. Create default Cash Account
     await client.query(
-      `INSERT INTO accounts (id, shop_id, firm_id, name, account_type, opening_balance, current_balance)
-       VALUES ($1, $2, $3, 'Main Cash Counter', 'CASH', 0, 0)`,
+      `INSERT INTO accounts (id, shop_id, firm_id, name, account_name, account_type, opening_balance, current_balance)
+       VALUES ($1, $2, $3, 'Main Cash Counter', 'Main Cash Counter', 'CASH', 0, 0)`,
       [accountId, shopId, firmId]
     );
 

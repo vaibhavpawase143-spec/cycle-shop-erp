@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowLeft,
   Barcode,
   CheckCircle2,
   CreditCard,
+  MessageCircle,
   Printer,
   Trash2,
   UserPlus,
@@ -14,10 +15,12 @@ import {
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
 import { formatINR } from '../utils/formatters';
+import { buildWhatsAppInvoiceUrl } from '../utils/barcodeAndWhatsapp';
 import InvoicePrintModal from '../components/sales/InvoicePrintModal';
 
 function PosBillingContent({ activeShop }) {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const shopId = activeShop?.id || '';
 
   const [invoiceType, setInvoiceType] = useState('RETAIL');
@@ -150,18 +153,57 @@ function PosBillingContent({ activeShop }) {
     setFrameQuery('');
   }
 
-  function handleBarcodeEnter(e) {
+  async function handleBarcodeEnter(e) {
     if (e.key !== 'Enter') return;
     e.preventDefault();
-    const exact = availableUnits.find(
-      (u) => u.frame_number.toUpperCase() === frameQuery.trim().toUpperCase()
-    );
+    const q = frameQuery.trim().toUpperCase();
+    if (!q) return;
+
+    let exact = availableUnits.find((u) => u.frame_number.toUpperCase() === q);
+    if (!exact) {
+      try {
+        const { data } = await apiClient.get('/sales/available-units', { params: { q } });
+        const units = data.units || [];
+        exact = units.find((u) => u.frame_number.toUpperCase() === q) || (units.length === 1 ? units[0] : null);
+      } catch {
+        // ignore
+      }
+    }
+
     if (exact) {
       addUnitToCart(exact);
+      setError('');
     } else if (availableUnits.length === 1) {
       addUnitToCart(availableUnits[0]);
+      setError('');
+    } else {
+      setError(`Frame number "${q}" is not available or already sold.`);
     }
   }
+
+  // Auto-add frame from ?frame=... URL param (e.g. from Stock Barcode Label Modal)
+  useEffect(() => {
+    const frameParam = searchParams.get('frame');
+    if (!frameParam || !shopId) return;
+    const cleanFrame = frameParam.trim().toUpperCase();
+    apiClient
+      .get('/sales/available-units', { params: { q: cleanFrame } })
+      .then(({ data }) => {
+        const match = (data.units || []).find(
+          (u) => u.frame_number.toUpperCase() === cleanFrame
+        );
+        if (match) {
+          addUnitToCart(match);
+        } else {
+          setError(`Frame number "${cleanFrame}" is not available in stock.`);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        searchParams.delete('frame');
+        setSearchParams(searchParams, { replace: true });
+      });
+  }, [shopId]);
 
   function updateCartRow(idx, patch) {
     setCart((prev) => prev.map((row, i) => (i === idx ? { ...row, ...patch } : row)));
@@ -333,7 +375,15 @@ function PosBillingContent({ activeShop }) {
             <CheckCircle2 className="w-4 h-4 text-emerald-600" />
             Saved Invoice {createdInvoice.invoice_no} ({formatINR(createdInvoice.grand_total)})
           </span>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
+            <a
+              href={buildWhatsAppInvoiceUrl(createdInvoice, activeShop?.name)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1 font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+            >
+              <MessageCircle className="w-3.5 h-3.5" /> Send Bill on WhatsApp
+            </a>
             <button
               type="button"
               onClick={() => setPrintOpen(true)}

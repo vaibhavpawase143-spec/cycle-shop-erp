@@ -1,5 +1,6 @@
-import { Printer, X } from 'lucide-react';
+import { MessageCircle, Printer, X } from 'lucide-react';
 import { formatINR, formatDateTime, formatIndianDate } from '../../utils/formatters';
+import { buildWhatsAppInvoiceUrl } from '../../utils/barcodeAndWhatsapp';
 
 export default function InvoicePrintModal({ open, onClose, invoice, paperSizeOverride = null }) {
   if (!open || !invoice) return null;
@@ -40,6 +41,14 @@ export default function InvoicePrintModal({ open, onClose, invoice, paperSizeOve
             </p>
           </div>
           <div className="flex items-center gap-2">
+            <a
+              href={buildWhatsAppInvoiceUrl(invoice)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+            >
+              <MessageCircle className="w-3.5 h-3.5" /> Send Bill on WhatsApp
+            </a>
             <button
               type="button"
               onClick={() => window.print()}

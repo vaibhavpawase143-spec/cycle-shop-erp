@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   AlertCircle,
+  Barcode,
   CheckCircle2,
   Download,
   Plus,
@@ -12,6 +13,7 @@ import {
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
+import BarcodeLabelModal from '../components/stock/BarcodeLabelModal';
 
 const TABS = [
   { id: 'available', label: 'Available Stock' },
@@ -21,9 +23,10 @@ const TABS = [
   { id: 'bulk', label: 'Bulk Import' },
 ];
 
-function StockContent() {
+function StockContent({ activeShop }) {
   const [activeTab, setActiveTab] = useState('available');
   const [feedback, setFeedback] = useState({ type: '', text: '' });
+  const [labelUnit, setLabelUnit] = useState(null);
 
   // Available Stock & KPIs
   const [canViewCost, setCanViewCost] = useState(false);
@@ -480,6 +483,7 @@ function StockContent() {
                   {canViewCost && <th className="px-4 py-3">Landing Cost</th>}
                   <th className="px-4 py-3">Selling Price</th>
                   <th className="px-4 py-3">Status</th>
+                  <th className="px-4 py-3 text-right">Label</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -525,6 +529,22 @@ function StockContent() {
                       >
                         {u.status}
                       </span>
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      {u.status === 'AVAILABLE' && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setLabelUnit(u);
+                          }}
+                          title="Print Barcode Sticker"
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-blue-50 hover:text-[#0F3D91] hover:border-blue-300 cursor-pointer"
+                        >
+                          <Barcode className="w-3.5 h-3.5" />
+                          Label
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -970,6 +990,12 @@ function StockContent() {
           </form>
         </div>
       )}
+      <BarcodeLabelModal
+        open={Boolean(labelUnit)}
+        onClose={() => setLabelUnit(null)}
+        unit={labelUnit}
+        shopName={activeShop?.name || 'CyclePro Showroom'}
+      />
     </div>
   );
 }
@@ -977,7 +1003,7 @@ function StockContent() {
 export default function StockPage() {
   return (
     <AppShell>
-      {() => <StockContent />}
+      {({ activeShop }) => <StockContent activeShop={activeShop} />}
     </AppShell>
   );
 }

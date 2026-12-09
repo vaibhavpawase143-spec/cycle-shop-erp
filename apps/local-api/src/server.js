@@ -1,6 +1,7 @@
 require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
+const helmet = require('helmet');
 const pool = require('./db/pool');
 const { authenticateJwt } = require('./middleware/authRls');
 const { enforceActiveLicense } = require('./middleware/licenseGuard');
@@ -26,6 +27,7 @@ const settingsRoutes = require('./routes/settings.routes');
 const app = express();
 const PORT = Number(process.env.PORT) || 5000;
 
+app.use(helmet());
 app.use(cors());
 app.use(express.json({ limit: '15mb' }));
 
