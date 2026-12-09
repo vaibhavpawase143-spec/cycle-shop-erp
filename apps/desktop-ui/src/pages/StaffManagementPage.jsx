@@ -238,11 +238,26 @@ function StaffManagementContent({ profile, activeShop }) {
     }
   }
 
+  const [staffConfirmModal, setStaffConfirmModal] = useState(null);
+  const [staffConfirmStep, setStaffConfirmStep] = useState(1);
+  const [staffConfirmChecked, setStaffConfirmChecked] = useState(false);
+
   async function handleToggleStatus(staff) {
+    if (staff.is_active) {
+      setStaffConfirmModal({
+        type: 'DEACTIVATE_STAFF',
+        title: `Deactivate ${staff.full_name}`,
+        summary: `This will disable login access for ${staff.full_name} (${staff.role_name}).`,
+        payload: { staff },
+      });
+      setStaffConfirmStep(1);
+      setStaffConfirmChecked(false);
+      return;
+    }
     try {
-      await apiClient.patch(`/staff/${staff.id}/status`, { is_active: !staff.is_active });
+      await apiClient.patch(`/staff/${staff.id}/status`, { is_active: true });
       await loadAllBase();
-      notify('success', `${staff.full_name} status updated.`);
+      notify('success', `${staff.full_name} activated.`);
     } catch (err) {
       notify('error', err.response?.data?.error || 'Failed to update status');
     }
@@ -1285,20 +1300,17 @@ function StaffManagementContent({ profile, activeShop }) {
 
             <form
               className="flex flex-wrap items-end gap-2"
-              onSubmit={async (e) => {
+              onSubmit={(e) => {
                 e.preventDefault();
-                try {
-                  await apiClient.post('/staff/payments', {
-                    ...payrollPayForm,
-                    amount: Number(payrollPayForm.amount),
-                    salary_month: payrollMonth,
-                  });
-                  setPayrollPayForm((p) => ({ ...p, amount: '', notes: '' }));
-                  await loadPayrollAndAttendance(payrollMonth, payrollDate);
-                  notify('success', `${payrollPayForm.payment_type} payment recorded.`);
-                } catch (err) {
-                  notify('error', err.response?.data?.error || 'Failed to record payment');
-                }
+                const targetStaff = payrollRows.find((r) => r.user_id === payrollPayForm.user_id);
+                setStaffConfirmModal({
+                  type: 'RECORD_PAYMENT',
+                  title: `Confirm ${payrollPayForm.payment_type} Payment`,
+                  summary: `Record ₹${Number(payrollPayForm.amount || 0).toLocaleString('en-IN')} (${payrollPayForm.payment_type} via ${payrollPayForm.payment_mode}) for ${targetStaff?.full_name || 'staff member'}.`,
+                  payload: { ...payrollPayForm, amount: Number(payrollPayForm.amount), salary_month: payrollMonth },
+                });
+                setStaffConfirmStep(1);
+                setStaffConfirmChecked(false);
               }}
             >
               <div>
@@ -1479,6 +1491,94 @@ function StaffManagementContent({ profile, activeShop }) {
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* 2-Step Dual Confirmation Modal for Staff Deactivation / Salary & Advance Payments */}
+      {staffConfirmModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="bg-white rounded-xl max-w-md w-full p-6 space-y-4 shadow-2xl text-xs">
+            <h3 className="text-base font-bold text-slate-900">
+              {staffConfirmModal.title} — Step {staffConfirmStep} of 2
+            </h3>
+            {staffConfirmStep === 1 ? (
+              <div className="space-y-3">
+                <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900">
+                  {staffConfirmModal.summary}
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setStaffConfirmModal(null)}
+                    className="rounded-lg border border-slate-300 px-4 py-2 font-semibold text-slate-700 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStaffConfirmStep(2)}
+                    className="rounded-lg bg-[#0F3D91] px-4 py-2 font-semibold text-white cursor-pointer"
+                  >
+                    Proceed to Final Confirmation &rarr;
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <label className="flex items-start gap-2 rounded-lg border border-blue-200 bg-blue-50 p-3 text-slate-800 font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={staffConfirmChecked}
+                    onChange={(e) => setStaffConfirmChecked(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span>I have verified the details and confirm executing this action.</span>
+                </label>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setStaffConfirmStep(1)}
+                    className="rounded-lg border border-slate-300 px-4 py-2 font-semibold text-slate-700 cursor-pointer"
+                  >
+                    &larr; Back
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!staffConfirmChecked}
+                    onClick={async () => {
+                      try {
+                        if (staffConfirmModal.type === 'DEACTIVATE_STAFF') {
+                          const s = staffConfirmModal.payload.staff;
+                          await apiClient.patch(`/staff/${s.id}/status`, {
+                            is_active: false,
+                            confirm_step_1: true,
+                            confirm_step_2: true,
+                          });
+                          await loadAllBase();
+                          notify('success', `${s.full_name} deactivated.`);
+                        } else if (staffConfirmModal.type === 'RECORD_PAYMENT') {
+                          await apiClient.post('/staff/payments', {
+                            ...staffConfirmModal.payload,
+                            confirm_step_1: true,
+                            confirm_step_2: true,
+                          });
+                          setPayrollPayForm((p) => ({ ...p, amount: '', notes: '' }));
+                          await loadPayrollAndAttendance(payrollMonth, payrollDate);
+                          notify('success', `${staffConfirmModal.payload.payment_type} payment recorded.`);
+                        }
+                        setStaffConfirmModal(null);
+                      } catch (err) {
+                        notify('error', err.response?.data?.error || 'Action failed');
+                      }
+                    }}
+                    className="rounded-lg bg-emerald-600 px-4 py-2 font-semibold text-white disabled:opacity-50 cursor-pointer"
+                  >
+                    Confirm &amp; Execute
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
 

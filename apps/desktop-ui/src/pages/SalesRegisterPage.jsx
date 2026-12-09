@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   Ban,
   Edit3,
@@ -8,6 +8,7 @@ import {
   Languages,
   LayoutTemplate,
   MessageCircle,
+  MessageSquare,
   Plus,
   Printer,
   Receipt,
@@ -20,13 +21,18 @@ import {
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
 import { formatINR, formatINRCompact, formatDateTime } from '../utils/formatters';
-import { buildWhatsAppInvoiceUrl } from '../utils/barcodeAndWhatsapp';
+import { buildSmsInvoiceUrl, buildWhatsAppInvoiceUrl } from '../utils/barcodeAndWhatsapp';
 import { SALES_STRINGS } from '../i18n/salesStrings';
 import InvoicePrintModal from '../components/sales/InvoicePrintModal';
 import SalesReturnModal from '../components/sales/SalesReturnModal';
 import WarrantyCheckDrawer from '../components/sales/WarrantyCheckDrawer';
 
 function SalesRegisterContent({ activeShop }) {
+  const [searchParams] = useSearchParams();
+  const [registerTab, setRegisterTab] = useState(
+    searchParams.get('tab') === 'estimations' ? 'estimations' : 'invoices'
+  );
+  const [estimations, setEstimations] = useState([]);
   const [lang, setLang] = useState('en');
   const t = SALES_STRINGS[lang];
   const shopId = activeShop?.id || '';
@@ -100,9 +106,20 @@ function SalesRegisterContent({ activeShop }) {
     [shopId, q, typeFilter, payFilter, from, to]
   );
 
+  async function loadEstimations() {
+    if (!shopId) return;
+    try {
+      const { data } = await apiClient.get('/sales/estimations');
+      setEstimations(data.estimations || []);
+    } catch {
+      setEstimations([]);
+    }
+  }
+
   useEffect(() => {
     const timer = setTimeout(() => {
       loadInvoices({ append: false, cursor: null });
+      loadEstimations();
     }, 180);
     return () => clearTimeout(timer);
   }, [loadInvoices]);
@@ -251,6 +268,127 @@ function SalesRegisterContent({ activeShop }) {
         </div>
       </div>
 
+      {/* Invoices vs Estimations Switcher */}
+      <div className="flex items-center gap-2 border-b border-slate-200 pb-2 text-xs">
+        <button
+          type="button"
+          onClick={() => setRegisterTab('invoices')}
+          className={`rounded-lg px-4 py-2 font-bold cursor-pointer ${
+            registerTab === 'invoices' ? 'bg-[#0F3D91] text-white' : 'bg-white border border-slate-200 text-slate-700'
+          }`}
+        >
+          Sales Invoices ({invoices.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setRegisterTab('estimations');
+            loadEstimations();
+          }}
+          className={`rounded-lg px-4 py-2 font-bold cursor-pointer ${
+            registerTab === 'estimations' ? 'bg-indigo-600 text-white' : 'bg-white border border-slate-200 text-slate-700'
+          }`}
+        >
+          Estimations / Quotations ({estimations.length})
+        </button>
+      </div>
+
+      {registerTab === 'estimations' ? (
+        <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto text-xs">
+          <table className="w-full text-left border-collapse">
+            <thead className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-500">
+              <tr>
+                <th className="py-3 px-4">Estimate #</th>
+                <th className="py-3 px-4">Customer</th>
+                <th className="py-3 px-4 text-right">Grand Total</th>
+                <th className="py-3 px-4">Status</th>
+                <th className="py-3 px-4 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {estimations.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="py-8 text-center text-slate-500">
+                    No estimations saved yet. Create one from POS Billing (&quot;Save Estimation&quot;).
+                  </td>
+                </tr>
+              ) : (
+                estimations.map((est) => (
+                  <tr key={est.id} className="hover:bg-slate-50">
+                    <td className="py-3 px-4">
+                      <p className="font-mono font-bold text-indigo-700">{est.estimate_no}</p>
+                      <p className="text-[11px] text-slate-500">{formatDateTime(est.created_at)}</p>
+                    </td>
+                    <td className="py-3 px-4">
+                      <p className="font-semibold text-slate-900">{est.customer_name}</p>
+                      <p className="text-[11px] text-slate-500 font-mono">{est.customer_mobile || 'Walk-in'}</p>
+                    </td>
+                    <td className="py-3 px-4 text-right font-bold text-slate-900">
+                      {formatINR(est.grand_total)}
+                    </td>
+                    <td className="py-3 px-4">
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          est.status === 'CONVERTED'
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : 'bg-indigo-50 text-indigo-700'
+                        }`}
+                      >
+                        {est.status}
+                      </span>
+                    </td>
+                    <td className="py-3 px-4 text-right space-x-1.5 whitespace-nowrap">
+                      <a
+                        href={buildWhatsAppInvoiceUrl(est, activeShop?.name)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-700"
+                      >
+                        <MessageCircle className="w-3 h-3" /> WhatsApp
+                      </a>
+                      <a
+                        href={buildSmsInvoiceUrl(est, activeShop?.name)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 font-semibold text-sky-700"
+                      >
+                        <MessageSquare className="w-3 h-3" /> SMS
+                      </a>
+                      {est.status === 'OPEN' && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await apiClient.post(`/sales/estimations/${est.id}/convert-to-invoice`, {});
+                              await Promise.all([loadEstimations(), loadInvoices({ append: false, cursor: null })]);
+                              window.dispatchEvent(new Event('cyclepro:data-updated'));
+                              setRegisterTab('invoices');
+                            } catch (err) {
+                              alert(err.response?.data?.error || 'Failed to convert estimation');
+                            }
+                          }}
+                          className="rounded-lg bg-indigo-600 px-3 py-1 font-semibold text-white hover:bg-indigo-700 cursor-pointer"
+                        >
+                          Convert to Bill
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await apiClient.delete(`/sales/estimations/${est.id}`);
+                          await loadEstimations();
+                        }}
+                        className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 font-semibold text-red-700 cursor-pointer"
+                      >
+                        Delete
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <>
       {/* Filters */}
       <div className="bg-white rounded-xl border border-slate-200 p-4 grid grid-cols-1 md:grid-cols-12 gap-2.5 text-xs">
         <div className="md:col-span-4 relative">
@@ -383,6 +521,13 @@ function SalesRegisterContent({ activeShop }) {
                         >
                           <MessageCircle className="w-3.5 h-3.5" />
                         </a>
+                        <a
+                          href={buildSmsInvoiceUrl(inv, activeShop?.name)}
+                          title="Send via SMS"
+                          className="p-1.5 rounded-lg border border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100 cursor-pointer"
+                        >
+                          <MessageSquare className="w-3.5 h-3.5" />
+                        </a>
                         <button
                           type="button"
                           title="View / Reprint"
@@ -459,6 +604,8 @@ function SalesRegisterContent({ activeShop }) {
           </div>
         )}
       </div>
+        </>
+      )}
 
       <InvoicePrintModal open={printOpen} onClose={() => setPrintOpen(false)} invoice={printInvoice} />
       <SalesReturnModal

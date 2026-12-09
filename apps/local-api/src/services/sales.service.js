@@ -2112,6 +2112,240 @@ async function deleteSalesInvoice({ shopId, userId, invoiceId, reason = '', ipAd
   return result;
 }
 
+async function listEstimations({ shopId }) {
+  return withShopRls(shopId, async (client) => {
+    const r = await client.query(
+      `SELECT e.*,
+              (SELECT COUNT(*)::int FROM estimation_items ei WHERE ei.estimation_id = e.id) AS items_count
+       FROM estimations e
+       WHERE e.shop_id = $1
+       ORDER BY e.created_at DESC
+       LIMIT 100`,
+      [shopId]
+    );
+    return { estimations: r.rows };
+  });
+}
+
+async function getEstimationById({ shopId, estimationId }) {
+  return withShopRls(shopId, async (client) => {
+    const estRes = await client.query(
+      `SELECT * FROM estimations WHERE id = $1 AND shop_id = $2 LIMIT 1`,
+      [estimationId, shopId]
+    );
+    if (estRes.rows.length === 0) return null;
+    const itemsRes = await client.query(
+      `SELECT * FROM estimation_items WHERE estimation_id = $1 AND shop_id = $2`,
+      [estimationId, shopId]
+    );
+    return { estimation: { ...estRes.rows[0], items: itemsRes.rows } };
+  });
+}
+
+async function createEstimation({ shopId, userId, firmId = null, payload = {} }) {
+  const items = Array.isArray(payload.items) ? payload.items : [];
+  if (items.length === 0) {
+    const err = new Error('At least one cycle item is required for an estimation');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  return withShopRls(shopId, async (client) => {
+    const estId = crypto.randomUUID();
+    const dateStr = (payload.estimate_date || new Date().toISOString().slice(0, 10)).replace(/-/g, '');
+    const countRes = await client.query(
+      `SELECT COUNT(*)::int AS cnt FROM estimations WHERE shop_id = $1`,
+      [shopId]
+    );
+    const seq = String((countRes.rows[0]?.cnt || 0) + 1).padStart(3, '0');
+    const estimateNo = `EST-${dateStr}-${seq}`;
+
+    let subtotal = 0;
+    let taxAmount = 0;
+    const normalizedItems = items.map((it) => {
+      const qty = Math.max(1, Number(it.qty) || 1);
+      const unitPrice = Math.max(0, toNumber(it.unit_price ?? it.selling_price));
+      const disc = Math.max(0, toNumber(it.discount ?? it.item_discount));
+      const gstRate = Math.max(0, toNumber(it.gst_rate ?? 5));
+      const taxable = Math.max(0, qty * unitPrice - disc);
+      const gstAmt = toNumber((taxable * gstRate) / 100);
+      const lineTotal = toNumber(taxable + gstAmt);
+      subtotal = toNumber(subtotal + qty * unitPrice);
+      taxAmount = toNumber(taxAmount + gstAmt);
+      return {
+        model_id: it.model_id || null,
+        unit_id: it.unit_id || it.cycle_unit_id || null,
+        description: String(it.description || it.model_name || 'Cycle').trim(),
+        hsn_code: String(it.hsn_code || '87120010').trim(),
+        frame_number: it.frame_number ? String(it.frame_number).trim().toUpperCase() : null,
+        qty,
+        unit_price: unitPrice,
+        discount: disc,
+        gst_rate: gstRate,
+        line_total: lineTotal,
+      };
+    });
+
+    const discountAmount = Math.max(0, toNumber(payload.discount_amount));
+    const grandTotal = Math.max(0, toNumber(subtotal - discountAmount + taxAmount));
+
+    const estRes = await client.query(
+      `INSERT INTO estimations (
+         id, shop_id, firm_id, estimate_no, customer_id, customer_name, customer_mobile,
+         estimate_date, valid_until, subtotal, discount_amount, tax_amount, grand_total, notes, status, created_by
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, $9::date, $10, $11, $12, $13, $14, 'OPEN', $15)
+       RETURNING *`,
+      [
+        estId,
+        shopId,
+        firmId,
+        estimateNo,
+        payload.customer_id || null,
+        String(payload.customer_name || 'Walk-in Customer').trim(),
+        payload.customer_mobile ? String(payload.customer_mobile).trim() : null,
+        payload.estimate_date || new Date().toISOString().slice(0, 10),
+        payload.valid_until || null,
+        subtotal,
+        discountAmount,
+        taxAmount,
+        grandTotal,
+        payload.notes ? String(payload.notes).trim() : null,
+        userId,
+      ]
+    );
+
+    const savedItems = [];
+    for (const it of normalizedItems) {
+      const itRes = await client.query(
+        `INSERT INTO estimation_items (
+           id, shop_id, estimation_id, model_id, unit_id, description, hsn_code, frame_number,
+           qty, unit_price, discount, gst_rate, line_total
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+         RETURNING *`,
+        [
+          crypto.randomUUID(),
+          shopId,
+          estId,
+          it.model_id,
+          it.unit_id,
+          it.description,
+          it.hsn_code,
+          it.frame_number,
+          it.qty,
+          it.unit_price,
+          it.discount,
+          it.gst_rate,
+          it.line_total,
+        ]
+      );
+      savedItems.push(itRes.rows[0]);
+    }
+
+    await enqueueSync(client, {
+      shopId,
+      entityType: 'estimations',
+      entityId: estId,
+      operation: 'INSERT',
+      payload: estRes.rows[0],
+    });
+
+    return { estimation: { ...estRes.rows[0], items: savedItems } };
+  });
+}
+
+async function deleteEstimation({ shopId, estimationId }) {
+  return withShopRls(shopId, async (client) => {
+    const r = await client.query(
+      `DELETE FROM estimations WHERE id = $1 AND shop_id = $2 RETURNING id, estimate_no`,
+      [estimationId, shopId]
+    );
+    if (r.rows.length === 0) return null;
+    return { deleted: r.rows[0] };
+  });
+}
+
+async function convertEstimationToInvoice({ shopId, userId, firmId = null, estimationId, payload = {}, ipAddress, deviceId }) {
+  const estDetail = await withShopRls(shopId, async (client) => {
+    const estRes = await client.query(
+      `SELECT * FROM estimations WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
+      [estimationId, shopId]
+    );
+    if (estRes.rows.length === 0) return null;
+    const est = estRes.rows[0];
+    if (est.status === 'CONVERTED') {
+      const err = new Error('Estimation has already been converted to an invoice');
+      err.statusCode = 409;
+      throw err;
+    }
+    const itemsRes = await client.query(
+      `SELECT * FROM estimation_items WHERE estimation_id = $1 AND shop_id = $2`,
+      [estimationId, shopId]
+    );
+    const resolvedItems = [];
+    for (const it of itemsRes.rows) {
+      let unitId = it.unit_id;
+      if (!unitId && it.frame_number) {
+        const uRes = await client.query(
+          `SELECT id FROM cycle_units WHERE shop_id = $1 AND frame_number = $2 AND status = 'AVAILABLE' LIMIT 1`,
+          [shopId, it.frame_number]
+        );
+        unitId = uRes.rows[0]?.id || null;
+      }
+      if (!unitId) {
+        const anyAvail = await client.query(
+          `SELECT id FROM cycle_units WHERE shop_id = $1 AND status = 'AVAILABLE' ORDER BY created_at ASC LIMIT 1`,
+          [shopId]
+        );
+        unitId = anyAvail.rows[0]?.id || null;
+      }
+      if (!unitId) {
+        const err = new Error(`No AVAILABLE cycle unit found for "${it.description}"`);
+        err.statusCode = 409;
+        throw err;
+      }
+      resolvedItems.push({
+        cycle_unit_id: unitId,
+        selling_price: toNumber(it.unit_price),
+        item_discount: toNumber(it.discount),
+      });
+    }
+    return { est, resolvedItems };
+  });
+
+  if (!estDetail) return null;
+
+  const invoice = await createSalesInvoice({
+    shopId,
+    userId,
+    firmId: estDetail.est.firm_id || firmId,
+    payload: {
+      invoice_type: 'RETAIL',
+      billing_mode: 'GST',
+      customer_id: estDetail.est.customer_id || undefined,
+      customer: !estDetail.est.customer_id && estDetail.est.customer_mobile
+        ? { full_name: estDetail.est.customer_name, mobile: estDetail.est.customer_mobile }
+        : undefined,
+      items: estDetail.resolvedItems,
+      discount_amount: toNumber(estDetail.est.discount_amount),
+      split_payments: payload.split_payments || { cash_amount: toNumber(payload.cash_amount || 0) },
+      notes: `Converted from ${estDetail.est.estimate_no}`,
+    },
+    ipAddress,
+    deviceId,
+  });
+
+  await withShopRls(shopId, async (client) => {
+    await client.query(
+      `UPDATE estimations SET status = 'CONVERTED', converted_invoice_id = $1 WHERE id = $2 AND shop_id = $3`,
+      [invoice.id, estimationId, shopId]
+    );
+  });
+
+  return { invoice, converted_estimation_id: estimationId };
+}
+
 module.exports = {
   calculateSalesTotals,
   getNextNumber,
@@ -2123,6 +2357,11 @@ module.exports = {
   updateSalesInvoice,
   deleteSalesInvoice,
   cancelSalesInvoice,
+  listEstimations,
+  getEstimationById,
+  createEstimation,
+  deleteEstimation,
+  convertEstimationToInvoice,
   listQuotations,
   createQuotation,
   convertQuotationToInvoice,

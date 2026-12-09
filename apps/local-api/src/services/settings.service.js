@@ -383,7 +383,7 @@ async function getShopSettingsAndProfile({ shopId, userId }) {
     const access = await getUserAccessContext(client, userId);
     const settings = await ensureShopSettings(client, shopId);
 
-    const [hasLegalName, hasWhatsapp, hasDistrict, hasLogoUrl, hasGstStatus, hasPan, hasAadhar] = await Promise.all([
+    const [hasLegalName, hasWhatsapp, hasDistrict, hasLogoUrl, hasGstStatus, hasPan, hasAadhar, hasOwnerEmail] = await Promise.all([
       columnExists(client, 'shops', 'legal_name'),
       columnExists(client, 'shops', 'whatsapp_no'),
       columnExists(client, 'shops', 'district'),
@@ -391,6 +391,7 @@ async function getShopSettingsAndProfile({ shopId, userId }) {
       columnExists(client, 'shops', 'gst_status'),
       columnExists(client, 'shops', 'pan_number'),
       columnExists(client, 'shops', 'aadhar_number'),
+      columnExists(client, 'shops', 'owner_email'),
     ]);
 
     const shopRes = await client.query(
@@ -398,7 +399,9 @@ async function getShopSettingsAndProfile({ shopId, userId }) {
               ${hasLegalName ? 'COALESCE(legal_name, name)' : 'name'} AS legal_name,
               phone,
               ${hasWhatsapp ? 'whatsapp_no' : 'NULL::varchar AS whatsapp_no'},
-              email, address, city,
+              email,
+              ${hasOwnerEmail ? 'COALESCE(owner_email, email)' : 'email'} AS owner_email,
+              address, city,
               ${hasDistrict ? 'district' : 'NULL::varchar AS district'},
               state, state_code, pincode,
               ${hasGstStatus ? 'gst_status' : "'Regular'::varchar AS gst_status"},
@@ -558,11 +561,12 @@ async function updateShopProfile({ shopId, userId, payload, ipAddress, deviceId 
            logo_url = $14,
            pan_number = $15,
            aadhar_number = $16,
+           owner_email = $17,
            updated_at = NOW(),
            sync_status = 'PENDING'
-       WHERE id = $17
+       WHERE id = $18
        RETURNING id, name, name AS shop_name, code, code AS shop_code,
-                 legal_name, phone, whatsapp_no, email, address, city, district,
+                 legal_name, phone, whatsapp_no, email, owner_email, address, city, district,
                  state, state_code, pincode, gst_status, gstin, pan_number, aadhar_number, logo_url`,
       [
         shopName,
@@ -581,6 +585,7 @@ async function updateShopProfile({ shopId, userId, payload, ipAddress, deviceId 
         payload.logo_url || null,
         panNumber,
         aadharNumber,
+        payload.owner_email ? String(payload.owner_email).trim() : payload.email ? String(payload.email).trim() : null,
         shopId,
       ]
     );

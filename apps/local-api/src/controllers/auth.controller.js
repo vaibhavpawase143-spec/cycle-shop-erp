@@ -291,24 +291,24 @@ async function register(req, res) {
 }
 
 async function login(req, res) {
-  const mobile = String(req.body?.mobile || '').trim();
+  const identifier = String(req.body?.mobile || req.body?.email || req.body?.identifier || '').trim();
   const password = String(req.body?.password || '');
 
-  if (!mobile || !password) {
-    return res.status(400).json({ error: 'Mobile number and password are required' });
+  if (!identifier || !password) {
+    return res.status(400).json({ error: 'Mobile number / email and password are required' });
   }
 
   const client = await pool.connect();
   try {
     const userQuery = await client.query(
-      `SELECT u.id, u.shop_id, u.owner_id, u.role_id, u.full_name, u.username, u.phone,
+      `SELECT u.id, u.shop_id, u.owner_id, u.role_id, u.full_name, u.username, u.phone, u.email,
               u.password_hash, u.failed_attempts, u.locked_until, u.is_active,
               r.name AS role_name
        FROM users u
        JOIN roles r ON r.id = u.role_id
-       WHERE u.phone = $1 OR u.username = $1
+       WHERE u.phone = $1 OR u.username = $1 OR LOWER(COALESCE(u.email, '')) = LOWER($1)
        LIMIT 1`,
-      [mobile]
+      [identifier]
     );
 
     if (userQuery.rows.length === 0) {
@@ -894,6 +894,141 @@ async function convertTrialToRegistered(req, res) {
   }
 }
 
+async function forgotPassword(req, res) {
+  const identifier = String(
+    req.body?.email_or_mobile || req.body?.email || req.body?.mobile || req.body?.identifier || ''
+  ).trim();
+
+  if (!identifier) {
+    return res.status(400).json({ error: 'Email or mobile number is required' });
+  }
+
+  try {
+    const uRes = await pool.query(
+      `SELECT id, shop_id, full_name, phone, email
+       FROM users
+       WHERE phone = $1 OR username = $1 OR LOWER(COALESCE(email, '')) = LOWER($1)
+       LIMIT 1`,
+      [identifier]
+    );
+    if (uRes.rows.length === 0) {
+      return res.status(404).json({ error: 'No account found with that email or mobile number' });
+    }
+    const user = uRes.rows[0];
+    const otpCode = String(Math.floor(100000 + Math.random() * 900000));
+
+    await pool.query(
+      `INSERT INTO password_reset_tokens (id, user_id, email_or_mobile, otp_code, expires_at, used)
+       VALUES ($1, $2, $3, $4, NOW() + INTERVAL '15 minutes', FALSE)`,
+      [crypto.randomUUID(), user.id, identifier, otpCode]
+    );
+
+    let emailSent = false;
+    if (process.env.SMTP_HOST && process.env.SMTP_USER && user.email) {
+      try {
+        const nodemailer = require('nodemailer');
+        const transporter = nodemailer.createTransport({
+          host: process.env.SMTP_HOST,
+          port: Number(process.env.SMTP_PORT || 587),
+          secure: process.env.SMTP_SECURE === 'true',
+          auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
+        });
+        await transporter.sendMail({
+          from: process.env.SMTP_FROM || process.env.SMTP_USER,
+          to: user.email,
+          subject: 'CyclePro ERP — Password Reset OTP',
+          text: `Your CyclePro ERP password reset OTP is ${otpCode}. Valid for 15 minutes.`,
+        });
+        emailSent = true;
+      } catch (mailErr) {
+        console.warn('SMTP send failed, falling back to local OTP:', mailErr.message);
+      }
+    }
+
+    return res.json({
+      success: true,
+      email_sent: emailSent,
+      message: emailSent
+        ? `OTP sent to ${user.email}`
+        : 'Offline/Local mode: OTP generated locally (valid for 15 minutes).',
+      ...(process.env.NODE_ENV !== 'production' || !emailSent ? { dev_otp: otpCode } : {}),
+    });
+  } catch (err) {
+    console.error('forgotPassword error:', err);
+    return res.status(500).json({ error: 'Failed to generate password reset OTP' });
+  }
+}
+
+async function resetPassword(req, res) {
+  const identifier = String(
+    req.body?.email_or_mobile || req.body?.email || req.body?.mobile || ''
+  ).trim();
+  const otpCode = String(req.body?.otp_code || '').trim();
+  const newPassword = String(req.body?.new_password || '');
+
+  if (!identifier || !otpCode || newPassword.length < 6) {
+    return res.status(400).json({ error: 'email_or_mobile, otp_code, and new_password (min 6 chars) are required' });
+  }
+
+  try {
+    const tokRes = await pool.query(
+      `SELECT prt.*, u.shop_id, u.owner_id, u.full_name, r.name AS role_name
+       FROM password_reset_tokens prt
+       JOIN users u ON u.id = prt.user_id
+       JOIN roles r ON r.id = u.role_id
+       WHERE LOWER(prt.email_or_mobile) = LOWER($1)
+         AND prt.otp_code = $2
+         AND prt.used = FALSE
+         AND prt.expires_at > NOW()
+       ORDER BY prt.created_at DESC
+       LIMIT 1`,
+      [identifier, otpCode]
+    );
+
+    if (tokRes.rows.length === 0) {
+      return res.status(400).json({ error: 'Invalid or expired OTP code' });
+    }
+
+    const tok = tokRes.rows[0];
+    const newHash = await bcrypt.hash(newPassword, 10);
+
+    await withShopRls(tok.shop_id, async (client) => {
+      await client.query(
+        `UPDATE users
+         SET password_hash = $1, failed_attempts = 0, locked_until = NULL, updated_at = NOW()
+         WHERE id = $2`,
+        [newHash, tok.user_id]
+      );
+      if (tok.role_name === 'OWNER' && tok.owner_id) {
+        await client.query(
+          `UPDATE owners SET password_hash = $1, updated_at = NOW() WHERE id = $2`,
+          [newHash, tok.owner_id]
+        );
+      }
+      await client.query(`UPDATE password_reset_tokens SET used = TRUE WHERE id = $1`, [tok.id]);
+      await client.query(
+        `INSERT INTO audit_logs (
+           id, shop_id, user_id, user_name_snapshot, module_name, action_type, record_id, new_value_json, ip_address
+         )
+         VALUES ($1, $2, $3, $4, 'AUTH', 'PASSWORD_RESET', $3, $5::jsonb, $6)`,
+        [
+          crypto.randomUUID(),
+          tok.shop_id,
+          tok.user_id,
+          tok.full_name || 'Owner',
+          JSON.stringify({ via: identifier }),
+          req.ip || '127.0.0.1',
+        ]
+      );
+    });
+
+    return res.json({ success: true, message: 'Password reset successful. Please sign in with your new password.' });
+  } catch (err) {
+    console.error('resetPassword error:', err);
+    return res.status(500).json({ error: 'Failed to reset password' });
+  }
+}
+
 module.exports = {
   sendOtp,
   verifyOtp,
@@ -904,4 +1039,6 @@ module.exports = {
   switchShop,
   startFreeTrial,
   convertTrialToRegistered,
+  forgotPassword,
+  resetPassword,
 };

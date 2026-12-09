@@ -8,6 +8,7 @@ import {
   CreditCard,
   Eye,
   MessageCircle,
+  MessageSquare,
   PackageSearch,
   Plus,
   Printer,
@@ -18,7 +19,7 @@ import {
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
 import { formatINR } from '../utils/formatters';
-import { buildWhatsAppInvoiceUrl } from '../utils/barcodeAndWhatsapp';
+import { buildSmsInvoiceUrl, buildWhatsAppInvoiceUrl } from '../utils/barcodeAndWhatsapp';
 import InvoicePrintModal from '../components/sales/InvoicePrintModal';
 
 function createEmptyManualRow(billingMode = 'GST') {
@@ -104,6 +105,7 @@ function PosBillingContent({ activeShop }) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [createdInvoice, setCreatedInvoice] = useState(null);
+  const [createdEstimate, setCreatedEstimate] = useState(null);
   const [printOpen, setPrintOpen] = useState(false);
   const [draftPreviewOpen, setDraftPreviewOpen] = useState(false);
 
@@ -769,6 +771,12 @@ function PosBillingContent({ activeShop }) {
             >
               <MessageCircle className="w-3.5 h-3.5" /> Send Bill on WhatsApp
             </a>
+            <a
+              href={buildSmsInvoiceUrl(createdInvoice, activeShop?.name)}
+              className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-3 py-1 font-semibold text-white hover:bg-sky-700 cursor-pointer"
+            >
+              <MessageSquare className="w-3.5 h-3.5" /> Send via SMS
+            </a>
             <button
               type="button"
               onClick={() => setPrintOpen(true)}
@@ -782,6 +790,38 @@ function PosBillingContent({ activeShop }) {
               className="rounded-lg border border-emerald-300 px-3 py-1 font-semibold cursor-pointer"
             >
               Go to Sales Register
+            </button>
+          </div>
+        </div>
+      )}
+
+      {createdEstimate && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50 p-3 text-xs text-indigo-950">
+          <span className="flex items-center gap-2 font-semibold">
+            <CheckCircle2 className="w-4 h-4 text-indigo-600" />
+            Saved Estimation {createdEstimate.estimate_no} ({formatINR(createdEstimate.grand_total)}) — Stock untouched
+          </span>
+          <div className="flex flex-wrap gap-2">
+            <a
+              href={buildWhatsAppInvoiceUrl(createdEstimate, activeShop?.name)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1 font-semibold text-white hover:bg-emerald-700"
+            >
+              <MessageCircle className="w-3.5 h-3.5" /> WhatsApp
+            </a>
+            <a
+              href={buildSmsInvoiceUrl(createdEstimate, activeShop?.name)}
+              className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-3 py-1 font-semibold text-white hover:bg-sky-700"
+            >
+              <MessageSquare className="w-3.5 h-3.5" /> SMS
+            </a>
+            <button
+              type="button"
+              onClick={() => navigate('/sales?tab=estimations')}
+              className="rounded-lg border border-indigo-300 bg-white px-3 py-1 font-semibold text-indigo-700 cursor-pointer"
+            >
+              View &amp; Convert in Sales
             </button>
           </div>
         </div>
@@ -1587,12 +1627,58 @@ function PosBillingContent({ activeShop }) {
                 <Eye className="w-4 h-4" /> Preview
               </button>
               <button
+                type="button"
+                disabled={submitting || activeRows.length === 0}
+                onClick={async () => {
+                  setSubmitting(true);
+                  setError('');
+                  try {
+                    const custName =
+                      customerMode === 'existing'
+                        ? selectedCustomer?.full_name || 'Customer'
+                        : customerMode === 'new'
+                          ? newCustomer.full_name || 'Customer'
+                          : 'Walk-in Customer';
+                    const custMobile =
+                      customerMode === 'existing'
+                        ? selectedCustomer?.mobile || ''
+                        : customerMode === 'new'
+                          ? newCustomer.mobile || ''
+                          : '';
+                    const estPayload = {
+                      customer_id: customerMode === 'existing' ? selectedCustomer?.id : undefined,
+                      customer_name: custName,
+                      customer_mobile: custMobile,
+                      discount_amount: Number(billDiscountAmount || 0),
+                      items: activeRows.map((r) => ({
+                        unit_id: r.cycle_unit_id || undefined,
+                        description: [r.brand_name, r.model_name].filter(Boolean).join(' ') || r.model_name || 'Cycle',
+                        frame_number: r.frame_number || undefined,
+                        qty: 1,
+                        unit_price: Number(r.selling_price || 0),
+                        discount: Number(r.item_discount || 0),
+                        gst_rate: Number(r.gst_rate ?? 5),
+                      })),
+                    };
+                    const { data } = await apiClient.post('/sales/estimations', estPayload);
+                    setCreatedEstimate(data.estimation);
+                  } catch (err) {
+                    setError(err.response?.data?.error || 'Failed to save estimation');
+                  } finally {
+                    setSubmitting(false);
+                  }
+                }}
+                className="sm:col-span-1 inline-flex items-center justify-center rounded-xl border border-indigo-300 bg-indigo-50 text-indigo-800 py-2.5 text-xs font-bold hover:bg-indigo-100 disabled:opacity-40 cursor-pointer"
+              >
+                Save Estimation
+              </button>
+              <button
                 type="submit"
                 data-pos-nav="true"
                 disabled={submitting || activeRows.length === 0}
-                className="sm:col-span-2 w-full rounded-xl bg-[#0F3D91] py-2.5 text-sm font-bold text-white hover:bg-[#0c3176] disabled:opacity-50 cursor-pointer"
+                className="sm:col-span-1 w-full rounded-xl bg-[#0F3D91] py-2.5 text-xs font-bold text-white hover:bg-[#0c3176] disabled:opacity-50 cursor-pointer"
               >
-                {submitting ? 'Generating Bill...' : 'Complete Sale & Print Invoice'}
+                {submitting ? 'Saving...' : 'Complete Sale'}
               </button>
             </div>
           </div>

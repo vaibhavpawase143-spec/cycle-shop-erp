@@ -79,18 +79,21 @@ export function buildCode39Bars(rawText) {
 }
 
 /**
- * Formats a WhatsApp `wa.me` URL pre-filled with the formatted invoice summary.
+ * Formats shared invoice/estimation summary text and normalizes customer phone.
  */
-export function buildWhatsAppInvoiceUrl(invoice, shopNameFallback = 'CyclePro Showroom') {
-  if (!invoice) return 'https://wa.me/';
-
+function buildInvoiceShareContext(invoice, shopNameFallback = 'CyclePro Showroom') {
   const shopName = invoice.firm_legal_name || invoice.shop_name || shopNameFallback;
-  const invoiceNo = invoice.invoice_no || invoice.invoice_number || 'Invoice';
+  const invoiceNo = invoice.invoice_no || invoice.invoice_number || invoice.estimate_no || 'Invoice';
   const customerName = invoice.customer_name || 'Customer';
 
   const itemsList = Array.isArray(invoice.items) && invoice.items.length > 0
     ? invoice.items
-        .map((it) => `${it.model_name_snapshot || it.model_name || 'Cycle'} (${it.frame_number_snapshot || it.frame_number || ''})`)
+        .map(
+          (it) =>
+            `${it.model_name_snapshot || it.model_name || it.description || 'Cycle'} (${
+              it.frame_number_snapshot || it.frame_number || ''
+            })`
+        )
         .join(', ')
     : Array.isArray(invoice.frames) && invoice.frames.length > 0
       ? invoice.frames.join(', ')
@@ -109,12 +112,13 @@ export function buildWhatsAppInvoiceUrl(invoice, shopNameFallback = 'CyclePro Sh
 
   const lines = [
     `*${shopName}*`,
-    `Invoice No: *${invoiceNo}*`,
+    `${invoice.estimate_no ? 'Estimate No' : 'Invoice No'}: *${invoiceNo}*`,
     `Customer: ${customerName}`,
     `Cycle & Frame No: ${itemsList}`,
     `Grand Total: *${formatINR(grandTotal)}*`,
-    `Paid: ${formatINR(paidAmount)}`,
-    `Udhar Balance: *${formatINR(udharBalance)}*`,
+    ...(invoice.estimate_no
+      ? []
+      : [`Paid: ${formatINR(paidAmount)}`, `Udhar Balance: *${formatINR(udharBalance)}*`]),
     '',
     'Thank you for riding with us!',
   ];
@@ -129,6 +133,26 @@ export function buildWhatsAppInvoiceUrl(invoice, shopNameFallback = 'CyclePro Sh
     phonePrefix = digits;
   }
 
-  const text = encodeURIComponent(lines.join('\n'));
-  return phonePrefix ? `https://wa.me/${phonePrefix}?text=${text}` : `https://wa.me/?text=${text}`;
+  return { text: lines.join('\n'), phonePrefix };
+}
+
+/**
+ * Formats a WhatsApp `wa.me` URL pre-filled with the formatted invoice summary.
+ */
+export function buildWhatsAppInvoiceUrl(invoice, shopNameFallback = 'CyclePro Showroom') {
+  if (!invoice) return 'https://wa.me/';
+  const { text, phonePrefix } = buildInvoiceShareContext(invoice, shopNameFallback);
+  const encoded = encodeURIComponent(text);
+  return phonePrefix ? `https://wa.me/${phonePrefix}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
+}
+
+/**
+ * Formats a standard `sms:` URI pre-filled with the plain-text invoice summary.
+ */
+export function buildSmsInvoiceUrl(invoice, shopNameFallback = 'CyclePro Showroom') {
+  if (!invoice) return 'sms:';
+  const { text, phonePrefix } = buildInvoiceShareContext(invoice, shopNameFallback);
+  const plainText = text.replace(/\*/g, '');
+  const encoded = encodeURIComponent(plainText);
+  return phonePrefix ? `sms:+${phonePrefix}?body=${encoded}` : `sms:?body=${encoded}`;
 }

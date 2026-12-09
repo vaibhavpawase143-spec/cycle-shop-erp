@@ -260,12 +260,24 @@ export function ShopProfilePanel({ profile, canManage, onSave, saving }) {
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">Mobile Number</label>
+          <label className="block text-xs font-medium text-slate-600 mb-1">Owner Mobile Number</label>
           <input
             type="text"
             disabled={!canManage}
             value={form.phone || ''}
             onChange={(e) => setForm({ ...form, phone: e.target.value })}
+            className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+          />
+        </div>
+
+        <div>
+          <label className="block text-xs font-medium text-slate-600 mb-1">Owner Email (Login &amp; Password Reset)</label>
+          <input
+            type="email"
+            disabled={!canManage}
+            placeholder="vaibhavpawase143@gmail.com"
+            value={form.owner_email || form.email || ''}
+            onChange={(e) => setForm({ ...form, owner_email: e.target.value, email: e.target.value })}
             className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
           />
         </div>

@@ -4,6 +4,7 @@ const {
   listStaff,
   createStaff,
   updateStaff,
+  deleteStaff,
   toggleStaffStatus,
   listRoles,
   createRole,
@@ -62,6 +63,7 @@ router.post('/ownership-transfer', requestOwnershipTransfer);
 router.get('/', listStaff);
 router.post('/', createStaff);
 router.put('/:id', updateStaff);
+router.delete('/:id', deleteStaff);
 router.patch('/:id/status', toggleStaffStatus);
 
 module.exports = router;

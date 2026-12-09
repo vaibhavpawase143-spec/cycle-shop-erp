@@ -19,6 +19,13 @@ router.put('/invoices/:id', controller.updateInvoice);
 router.delete('/invoices/:id', controller.deleteInvoice);
 router.post('/invoices/:id/cancel', controller.cancelInvoice);
 
+// Estimations / Quotations (no stock deduction or ledger posting)
+router.get('/estimations', controller.listEstimations);
+router.post('/estimations', controller.createEstimation);
+router.get('/estimations/:id', controller.getEstimationById);
+router.delete('/estimations/:id', controller.deleteEstimation);
+router.post('/estimations/:id/convert-to-invoice', controller.convertEstimationToInvoice);
+
 // Quotations
 router.get('/quotations', controller.listQuotations);
 router.post('/quotations', controller.createQuotation);

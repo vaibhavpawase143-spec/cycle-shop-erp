@@ -300,10 +300,13 @@ async function updateStaff(req, res) {
 async function toggleStaffStatus(req, res) {
   const { shop_id: shopId, user_id: currentUserId } = req.user;
   const { id } = req.params;
-  const { is_active } = req.body || {};
+  const { is_active, confirm_step_1, confirm_step_2 } = req.body || {};
 
   if (id === currentUserId) {
     return res.status(400).json({ error: 'You cannot deactivate your own account' });
+  }
+  if (is_active === false && (confirm_step_1 !== true || confirm_step_2 !== true)) {
+    return res.status(400).json({ error: 'Dual confirmation (confirm_step_1 and confirm_step_2) is required to deactivate staff' });
   }
 
   try {
@@ -986,7 +989,13 @@ async function recordStaffPayment(req, res) {
     salary_month = new Date().toISOString().slice(0, 7),
     payment_date = new Date().toISOString().slice(0, 10),
     notes = '',
+    confirm_step_1,
+    confirm_step_2,
   } = req.body || {};
+
+  if (confirm_step_1 !== true || confirm_step_2 !== true) {
+    return res.status(400).json({ error: 'Dual confirmation (confirm_step_1 and confirm_step_2) is required to record staff payment' });
+  }
 
   const pType = String(payment_type).trim().toUpperCase();
   const pMode = String(payment_mode).trim().toUpperCase();
@@ -1021,10 +1030,43 @@ async function recordStaffPayment(req, res) {
   }
 }
 
+async function deleteStaff(req, res) {
+  const { shop_id: shopId, user_id: currentUserId } = req.user;
+  const { id } = req.params;
+  const { confirm_step_1, confirm_step_2 } = req.body || {};
+
+  if (id === currentUserId) {
+    return res.status(400).json({ error: 'You cannot delete your own account' });
+  }
+  if (confirm_step_1 !== true || confirm_step_2 !== true) {
+    return res.status(400).json({ error: 'Dual confirmation (confirm_step_1 and confirm_step_2) is required to remove staff' });
+  }
+
+  try {
+    const removed = await withShopRls(shopId, async (client) => {
+      const r = await client.query(
+        `UPDATE users SET is_active = FALSE, updated_at = NOW()
+         WHERE id = $1 AND shop_id = $2
+         RETURNING id, full_name, is_active`,
+        [id, shopId]
+      );
+      if (r.rows.length === 0) return null;
+      await enqueueSync(client, shopId, 'users', id, 'UPDATE', r.rows[0]);
+      return r.rows[0];
+    });
+    if (!removed) return res.status(404).json({ error: 'Staff member not found' });
+    return res.json({ staff: removed });
+  } catch (err) {
+    console.error('deleteStaff error:', err);
+    return res.status(500).json({ error: 'Failed to remove staff member' });
+  }
+}
+
 module.exports = {
   listStaff,
   createStaff,
   updateStaff,
+  deleteStaff,
   toggleStaffStatus,
   listRoles,
   createRole,

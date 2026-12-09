@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Eye, LayoutTemplate, MessageCircle, Printer, X } from 'lucide-react';
+import { Eye, LayoutTemplate, MessageCircle, MessageSquare, Printer, X } from 'lucide-react';
 import apiClient from '../../api/client';
 import DynamicInvoiceRenderer from './DynamicInvoiceRenderer';
-import { buildWhatsAppInvoiceUrl } from '../../utils/barcodeAndWhatsapp';
+import { buildSmsInvoiceUrl, buildWhatsAppInvoiceUrl } from '../../utils/barcodeAndWhatsapp';
 
 export default function InvoicePrintModal({
   open,
@@ -148,14 +148,22 @@ export default function InvoicePrintModal({
             </Link>
 
             {!isDraftPreview && (
-              <a
-                href={buildWhatsAppInvoiceUrl(invoice)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-700 cursor-pointer"
-              >
-                <MessageCircle className="w-3.5 h-3.5" /> WhatsApp
-              </a>
+              <>
+                <a
+                  href={buildWhatsAppInvoiceUrl(invoice)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" /> WhatsApp
+                </a>
+                <a
+                  href={buildSmsInvoiceUrl(invoice)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 font-semibold text-white hover:bg-sky-700 cursor-pointer"
+                >
+                  <MessageSquare className="w-3.5 h-3.5" /> SMS
+                </a>
+              </>
             )}
             <button
               type="button"

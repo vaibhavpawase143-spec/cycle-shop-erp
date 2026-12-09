@@ -303,6 +303,73 @@ async function deleteInvoice(req, res) {
   }
 }
 
+async function listEstimations(req, res) {
+  try {
+    const data = await salesService.listEstimations({ shopId: req.user.shop_id });
+    return res.json(data);
+  } catch (err) {
+    return handleError(res, err, 'Failed to load estimations');
+  }
+}
+
+async function getEstimationById(req, res) {
+  try {
+    const { id } = req.params;
+    if (!UUID_REGEX.test(id)) return res.status(400).json({ error: 'Invalid estimation id' });
+    const data = await salesService.getEstimationById({ shopId: req.user.shop_id, estimationId: id });
+    if (!data) return res.status(404).json({ error: 'Estimation not found' });
+    return res.json(data);
+  } catch (err) {
+    return handleError(res, err, 'Failed to load estimation');
+  }
+}
+
+async function createEstimation(req, res) {
+  try {
+    const data = await salesService.createEstimation({
+      shopId: req.user.shop_id,
+      userId: req.user.user_id,
+      firmId: req.user.firm_id || null,
+      payload: req.body || {},
+    });
+    return res.status(201).json(data);
+  } catch (err) {
+    return handleError(res, err, 'Failed to create estimation');
+  }
+}
+
+async function deleteEstimation(req, res) {
+  try {
+    const { id } = req.params;
+    if (!UUID_REGEX.test(id)) return res.status(400).json({ error: 'Invalid estimation id' });
+    const data = await salesService.deleteEstimation({ shopId: req.user.shop_id, estimationId: id });
+    if (!data) return res.status(404).json({ error: 'Estimation not found' });
+    return res.json(data);
+  } catch (err) {
+    return handleError(res, err, 'Failed to delete estimation');
+  }
+}
+
+async function convertEstimationToInvoice(req, res) {
+  try {
+    const { id } = req.params;
+    if (!UUID_REGEX.test(id)) return res.status(400).json({ error: 'Invalid estimation id' });
+    const meta = getRequestMeta(req);
+    const data = await salesService.convertEstimationToInvoice({
+      shopId: req.user.shop_id,
+      userId: req.user.user_id,
+      firmId: req.user.firm_id || null,
+      estimationId: id,
+      payload: req.body || {},
+      ...meta,
+    });
+    if (!data) return res.status(404).json({ error: 'Estimation not found' });
+    return res.status(201).json(data);
+  } catch (err) {
+    return handleError(res, err, 'Failed to convert estimation to invoice');
+  }
+}
+
 module.exports = {
   getNextNumber,
   searchAvailableUnits,
@@ -313,6 +380,11 @@ module.exports = {
   updateInvoice,
   deleteInvoice,
   cancelInvoice,
+  listEstimations,
+  getEstimationById,
+  createEstimation,
+  deleteEstimation,
+  convertEstimationToInvoice,
   listQuotations,
   createQuotation,
   convertQuotation,
