@@ -3,6 +3,8 @@ const { authenticateJwt } = require('../middleware/authRls');
 const {
   sendOtp,
   verifyOtp,
+  sendEmailOtpHandler,
+  verifyEmailOtpHandler,
   register,
   login,
   getMe,
@@ -18,6 +20,8 @@ const router = express.Router();
 
 router.post('/send-otp', sendOtp);
 router.post('/verify-otp', verifyOtp);
+router.post('/send-email-otp', sendEmailOtpHandler);
+router.post('/verify-email-otp', verifyEmailOtpHandler);
 router.post('/register', register);
 router.post('/login', login);
 router.post('/forgot-password', forgotPassword);

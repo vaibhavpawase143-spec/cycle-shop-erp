@@ -4,6 +4,12 @@ const jwt = require('jsonwebtoken');
 const pool = require('../db/pool');
 const { withShopRls } = require('../middleware/authRls');
 const { getUserAccessContext, resolveAuthorizedShopId } = require('../utils/schemaHelpers');
+const {
+  EMAIL_REGEX,
+  sendEmailOtp,
+  verifyEmailOtp,
+  verifyEmailVerificationToken,
+} = require('../services/emailOtp.service');
 
 const MOBILE_REGEX = /^[6-9]\d{9}$/;
 const GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
@@ -104,9 +110,43 @@ async function verifyOtp(req, res) {
   });
 }
 
+async function sendEmailOtpHandler(req, res) {
+  const { email, purpose = 'SHOP_REGISTRATION', shop_name = '' } = req.body || {};
+  try {
+    const result = await sendEmailOtp({ email, purpose, shopName: shop_name });
+    return res.json(result);
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({
+        error: err.message,
+        ...(err.retry_after_seconds ? { retry_after_seconds: err.retry_after_seconds } : {}),
+      });
+    }
+    console.error('sendEmailOtpHandler error:', err);
+    return res.status(500).json({ error: 'Failed to send verification OTP email' });
+  }
+}
+
+async function verifyEmailOtpHandler(req, res) {
+  const { email, purpose = 'SHOP_REGISTRATION', otp } = req.body || {};
+  try {
+    const result = await verifyEmailOtp({ email, purpose, otp });
+    return res.json(result);
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ error: err.message });
+    }
+    console.error('verifyEmailOtpHandler error:', err);
+    return res.status(500).json({ error: 'Failed to verify email OTP' });
+  }
+}
+
 async function register(req, res) {
   const {
     ownerName,
+    ownerEmail,
+    owner_email,
+    email_verification_token,
     mobile,
     shopName,
     shopType = 'Retail',
@@ -117,6 +157,7 @@ async function register(req, res) {
   } = req.body || {};
 
   const cleanOwnerName = String(ownerName || '').trim();
+  const cleanEmail = String(ownerEmail || owner_email || '').trim().toLowerCase();
   const cleanMobile = String(mobile || '').trim();
   const cleanShopName = String(shopName || '').trim();
   const cleanState = String(state || '').trim();
@@ -139,6 +180,14 @@ async function register(req, res) {
   }
   if (String(password).length < 6) {
     return res.status(400).json({ error: 'Password must be at least 6 characters' });
+  }
+  if (!cleanEmail || !EMAIL_REGEX.test(cleanEmail)) {
+    return res.status(400).json({ error: 'Valid owner email address is required' });
+  }
+  try {
+    verifyEmailVerificationToken(email_verification_token, cleanEmail, 'SHOP_REGISTRATION');
+  } catch (tokErr) {
+    return res.status(tokErr.statusCode || 400).json({ error: tokErr.message });
   }
 
   const stateCode = STATE_CODE_MAP[cleanState] || '99';
@@ -176,16 +225,16 @@ async function register(req, res) {
     // 1. Create Owner
     await client.query(
       `INSERT INTO owners (id, full_name, email, phone, password_hash)
-       VALUES ($1, $2, NULL, $3, $4)`,
-      [ownerId, cleanOwnerName, cleanMobile, passwordHash]
+       VALUES ($1, $2, $3, $4, $5)`,
+      [ownerId, cleanOwnerName, cleanEmail, cleanMobile, passwordHash]
     );
 
     // 2. Create Shop
     const shopRes = await client.query(
-      `INSERT INTO shops (id, owner_id, name, code, phone, state, state_code, shop_type, gst_status, gstin)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-       RETURNING id, owner_id, name, code AS shop_code, phone, state, state_code, shop_type, gst_status, gstin, created_at`,
-      [ownerId ? shopId : shopId, ownerId, cleanShopName, shopCode, cleanMobile, cleanState, stateCode, shopType, gstStatus, storedGstin]
+      `INSERT INTO shops (id, owner_id, name, code, phone, email, owner_email, email_verified, state, state_code, shop_type, gst_status, gstin)
+       VALUES ($1, $2, $3, $4, $5, $6, $6, TRUE, $7, $8, $9, $10, $11)
+       RETURNING id, owner_id, name, code AS shop_code, phone, owner_email, email_verified, state, state_code, shop_type, gst_status, gstin, created_at`,
+      [shopId, ownerId, cleanShopName, shopCode, cleanMobile, cleanEmail, cleanState, stateCode, shopType, gstStatus, storedGstin]
     );
     const shop = shopRes.rows[0];
 
@@ -219,10 +268,10 @@ async function register(req, res) {
 
     // 7. Create User
     const userRes = await client.query(
-      `INSERT INTO users (id, shop_id, owner_id, role_id, full_name, username, phone, password_hash)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-       RETURNING id, shop_id, owner_id, full_name, username, phone`,
-      [userId, shopId, ownerId, role.id, cleanOwnerName, cleanMobile, cleanMobile, passwordHash]
+      `INSERT INTO users (id, shop_id, owner_id, role_id, full_name, username, phone, email, email_verified, password_hash)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE, $9)
+       RETURNING id, shop_id, owner_id, full_name, username, phone, email, email_verified`,
+      [userId, shopId, ownerId, role.id, cleanOwnerName, cleanMobile, cleanMobile, cleanEmail, passwordHash]
     );
     const user = userRes.rows[0];
 
@@ -846,12 +895,15 @@ async function startFreeTrial(req, res) {
 }
 
 async function convertTrialToRegistered(req, res) {
-  const { shop_id: shopId, role } = req.user;
+  const { shop_id: shopId, user_id: userId, owner_id: ownerId, role } = req.user;
   if (role !== 'OWNER') {
     return res.status(403).json({ error: 'Only Owner can convert a trial shop into a registered shop' });
   }
   const {
     shop_name,
+    owner_name = '',
+    owner_email = '',
+    email_verification_token = '',
     city = 'Pune',
     state = 'Maharashtra',
     gst_status = 'Regular',
@@ -860,9 +912,20 @@ async function convertTrialToRegistered(req, res) {
   } = req.body || {};
 
   const cleanName = String(shop_name || '').trim();
+  const cleanOwnerName = String(owner_name || '').trim();
+  const cleanEmail = String(owner_email || '').trim().toLowerCase();
   if (!cleanName) {
     return res.status(400).json({ error: 'shop_name is required to register your shop' });
   }
+  if (!cleanEmail || !EMAIL_REGEX.test(cleanEmail)) {
+    return res.status(400).json({ error: 'Valid owner_email is required to register your shop' });
+  }
+  try {
+    verifyEmailVerificationToken(email_verification_token, cleanEmail, 'SHOP_REGISTRATION');
+  } catch (tokErr) {
+    return res.status(tokErr.statusCode || 400).json({ error: tokErr.message });
+  }
+
   const stateCode = STATE_CODE_MAP[state] || '27';
   const cleanGstin = gst_status === 'Non-GST' ? null : String(gstin || '').trim().toUpperCase() || null;
 
@@ -878,12 +941,46 @@ async function convertTrialToRegistered(req, res) {
              gst_status = $5,
              gstin = $6,
              phone = COALESCE(NULLIF($7, ''), phone),
+             email = $8,
+             owner_email = $8,
+             email_verified = TRUE,
              account_type = 'REGISTERED',
              updated_at = NOW()
-         WHERE id = $8
-         RETURNING id, name, code AS shop_code, city, state, gst_status, gstin, account_type`,
-        [cleanName, String(city).trim(), String(state).trim(), stateCode, gst_status, cleanGstin, String(phone || '').trim(), shopId]
+         WHERE id = $9
+         RETURNING id, name, code AS shop_code, city, state, gst_status, gstin, phone, owner_email, email_verified, account_type`,
+        [
+          cleanName,
+          String(city).trim(),
+          String(state).trim(),
+          stateCode,
+          gst_status,
+          cleanGstin,
+          String(phone || '').trim(),
+          cleanEmail,
+          shopId,
+        ]
       );
+      if (userId) {
+        await client.query(
+          `UPDATE users
+           SET email = $1,
+               email_verified = TRUE,
+               full_name = COALESCE(NULLIF($2, ''), full_name),
+               updated_at = NOW()
+           WHERE id = $3`,
+          [cleanEmail, cleanOwnerName, userId]
+        );
+      }
+      if (ownerId) {
+        await client.query(
+          `UPDATE owners
+           SET email = $1,
+               full_name = COALESCE(NULLIF($2, ''), full_name),
+               updated_at = NOW()
+           WHERE id = $3`,
+          [cleanEmail, cleanOwnerName, ownerId]
+        );
+      }
       return r.rows[0] || null;
     });
     if (!shop) return res.status(404).json({ error: 'Shop not found' });
@@ -905,9 +1002,10 @@ async function forgotPassword(req, res) {
 
   try {
     const uRes = await pool.query(
-      `SELECT id, shop_id, full_name, phone, email
-       FROM users
-       WHERE phone = $1 OR username = $1 OR LOWER(COALESCE(email, '')) = LOWER($1)
+      `SELECT u.id, u.shop_id, u.full_name, u.phone, COALESCE(NULLIF(u.email, ''), s.owner_email) AS target_email
+       FROM users u
+       LEFT JOIN shops s ON s.id = u.shop_id
+       WHERE u.phone = $1 OR u.username = $1 OR LOWER(COALESCE(u.email, '')) = LOWER($1)
        LIMIT 1`,
       [identifier]
     );
@@ -915,45 +1013,37 @@ async function forgotPassword(req, res) {
       return res.status(404).json({ error: 'No account found with that email or mobile number' });
     }
     const user = uRes.rows[0];
-    const otpCode = String(Math.floor(100000 + Math.random() * 900000));
-
-    await pool.query(
-      `INSERT INTO password_reset_tokens (id, user_id, email_or_mobile, otp_code, expires_at, used)
-       VALUES ($1, $2, $3, $4, NOW() + INTERVAL '15 minutes', FALSE)`,
-      [crypto.randomUUID(), user.id, identifier, otpCode]
-    );
-
-    let emailSent = false;
-    if (process.env.SMTP_HOST && process.env.SMTP_USER && user.email) {
-      try {
-        const nodemailer = require('nodemailer');
-        const transporter = nodemailer.createTransport({
-          host: process.env.SMTP_HOST,
-          port: Number(process.env.SMTP_PORT || 587),
-          secure: process.env.SMTP_SECURE === 'true',
-          auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
-        });
-        await transporter.sendMail({
-          from: process.env.SMTP_FROM || process.env.SMTP_USER,
-          to: user.email,
-          subject: 'CyclePro ERP — Password Reset OTP',
-          text: `Your CyclePro ERP password reset OTP is ${otpCode}. Valid for 15 minutes.`,
-        });
-        emailSent = true;
-      } catch (mailErr) {
-        console.warn('SMTP send failed, falling back to local OTP:', mailErr.message);
-      }
+    const targetEmail = String(user.target_email || '').trim().toLowerCase();
+    if (!targetEmail || !EMAIL_REGEX.test(targetEmail)) {
+      return res.status(400).json({
+        error: 'No verified email address is linked to this account. Please contact your Shop Owner or Super Admin.',
+      });
     }
+
+    const otpResult = await sendEmailOtp({
+      email: targetEmail,
+      purpose: 'PASSWORD_RESET',
+    });
 
     return res.json({
       success: true,
-      email_sent: emailSent,
-      message: emailSent
-        ? `OTP sent to ${user.email}`
-        : 'Offline/Local mode: OTP generated locally (valid for 15 minutes).',
-      ...(process.env.NODE_ENV !== 'production' || !emailSent ? { dev_otp: otpCode } : {}),
+      email: targetEmail,
+      email_sent: otpResult.delivery_mode === 'SMTP',
+      delivery_mode: otpResult.delivery_mode,
+      cooldown_seconds: otpResult.cooldown_seconds,
+      message:
+        otpResult.delivery_mode === 'SMTP'
+          ? `Password reset code sent to ${targetEmail}`
+          : `Local console mode: verification code logged on server for ${targetEmail}.`,
+      ...(otpResult.dev_otp ? { dev_otp: otpResult.dev_otp } : {}),
     });
   } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({
+        error: err.message,
+        ...(err.retry_after_seconds ? { retry_after_seconds: err.retry_after_seconds } : {}),
+      });
+    }
     console.error('forgotPassword error:', err);
     return res.status(500).json({ error: 'Failed to generate password reset OTP' });
   }
@@ -963,7 +1053,7 @@ async function resetPassword(req, res) {
   const identifier = String(
     req.body?.email_or_mobile || req.body?.email || req.body?.mobile || ''
   ).trim();
-  const otpCode = String(req.body?.otp_code || '').trim();
+  const otpCode = String(req.body?.otp_code || req.body?.otp || '').trim();
   const newPassword = String(req.body?.new_password || '');
 
   if (!identifier || !otpCode || newPassword.length < 6) {
@@ -971,41 +1061,47 @@ async function resetPassword(req, res) {
   }
 
   try {
-    const tokRes = await pool.query(
-      `SELECT prt.*, u.shop_id, u.owner_id, u.full_name, r.name AS role_name
-       FROM password_reset_tokens prt
-       JOIN users u ON u.id = prt.user_id
+    const uRes = await pool.query(
+      `SELECT u.id, u.shop_id, u.owner_id, u.full_name, r.name AS role_name,
+              COALESCE(NULLIF(u.email, ''), s.owner_email) AS target_email
+       FROM users u
        JOIN roles r ON r.id = u.role_id
-       WHERE LOWER(prt.email_or_mobile) = LOWER($1)
-         AND prt.otp_code = $2
-         AND prt.used = FALSE
-         AND prt.expires_at > NOW()
-       ORDER BY prt.created_at DESC
+       LEFT JOIN shops s ON s.id = u.shop_id
+       WHERE u.phone = $1 OR u.username = $1 OR LOWER(COALESCE(u.email, '')) = LOWER($1)
        LIMIT 1`,
-      [identifier, otpCode]
+      [identifier]
     );
 
-    if (tokRes.rows.length === 0) {
-      return res.status(400).json({ error: 'Invalid or expired OTP code' });
+    if (uRes.rows.length === 0) {
+      return res.status(404).json({ error: 'No account found with that email or mobile number' });
+    }
+    const user = uRes.rows[0];
+    const targetEmail = String(user.target_email || '').trim().toLowerCase();
+    if (!targetEmail) {
+      return res.status(400).json({ error: 'No email address linked to this account.' });
     }
 
-    const tok = tokRes.rows[0];
+    await verifyEmailOtp({
+      email: targetEmail,
+      purpose: 'PASSWORD_RESET',
+      otp: otpCode,
+    });
+
     const newHash = await bcrypt.hash(newPassword, 10);
 
-    await withShopRls(tok.shop_id, async (client) => {
+    await withShopRls(user.shop_id, async (client) => {
       await client.query(
         `UPDATE users
          SET password_hash = $1, failed_attempts = 0, locked_until = NULL, updated_at = NOW()
          WHERE id = $2`,
-        [newHash, tok.user_id]
+        [newHash, user.id]
       );
-      if (tok.role_name === 'OWNER' && tok.owner_id) {
+      if (user.role_name === 'OWNER' && user.owner_id) {
         await client.query(
           `UPDATE owners SET password_hash = $1, updated_at = NOW() WHERE id = $2`,
-          [newHash, tok.owner_id]
+          [newHash, user.owner_id]
         );
       }
-      await client.query(`UPDATE password_reset_tokens SET used = TRUE WHERE id = $1`, [tok.id]);
       await client.query(
         `INSERT INTO audit_logs (
            id, shop_id, user_id, user_name_snapshot, module_name, action_type, record_id, new_value_json, ip_address
@@ -1013,10 +1109,10 @@ async function resetPassword(req, res) {
          VALUES ($1, $2, $3, $4, 'AUTH', 'PASSWORD_RESET', $3, $5::jsonb, $6)`,
         [
           crypto.randomUUID(),
-          tok.shop_id,
-          tok.user_id,
-          tok.full_name || 'Owner',
-          JSON.stringify({ via: identifier }),
+          user.shop_id,
+          user.id,
+          user.full_name || 'Owner',
+          JSON.stringify({ via: targetEmail }),
           req.ip || '127.0.0.1',
         ]
       );
@@ -1024,6 +1120,9 @@ async function resetPassword(req, res) {
 
     return res.json({ success: true, message: 'Password reset successful. Please sign in with your new password.' });
   } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ error: err.message });
+    }
     console.error('resetPassword error:', err);
     return res.status(500).json({ error: 'Failed to reset password' });
   }
@@ -1032,6 +1131,8 @@ async function resetPassword(req, res) {
 module.exports = {
   sendOtp,
   verifyOtp,
+  sendEmailOtpHandler,
+  verifyEmailOtpHandler,
   register,
   login,
   getMe,

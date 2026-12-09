@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Lock, Phone, AlertCircle, ArrowRight, CheckCircle2, Sparkles, X } from 'lucide-react';
 import AuthLayout from '../components/AuthLayout';
@@ -20,6 +20,15 @@ export default function LoginPage() {
   const [forgotNewPassword, setForgotNewPassword] = useState('');
   const [forgotMsg, setForgotMsg] = useState({ type: '', text: '' });
   const [forgotBusy, setForgotBusy] = useState(false);
+  const [forgotCooldown, setForgotCooldown] = useState(0);
+
+  useEffect(() => {
+    if (forgotCooldown <= 0) return undefined;
+    const t = setInterval(() => {
+      setForgotCooldown((prev) => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(t);
+  }, [forgotCooldown]);
 
   async function handleStartFreeTrial() {
     setError('');
@@ -204,6 +213,7 @@ export default function LoginPage() {
                       email_or_mobile: forgotIdentifier.trim(),
                     });
                     setForgotStep(2);
+                    setForgotCooldown(data.cooldown_seconds || 60);
                     setForgotMsg({
                       type: 'success',
                       text: data.dev_otp
@@ -211,6 +221,9 @@ export default function LoginPage() {
                         : data.message,
                     });
                   } catch (err) {
+                    if (err.response?.data?.retry_after_seconds) {
+                      setForgotCooldown(err.response.data.retry_after_seconds);
+                    }
                     setForgotMsg({ type: 'error', text: err.response?.data?.error || 'Failed to send OTP' });
                   } finally {
                     setForgotBusy(false);
@@ -285,13 +298,45 @@ export default function LoginPage() {
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                   />
                 </div>
-                <div className="flex justify-end gap-2">
-                  <button type="button" onClick={() => setForgotStep(1)} className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 cursor-pointer">
-                    &larr; Back
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    disabled={forgotBusy || forgotCooldown > 0}
+                    onClick={async () => {
+                      setForgotBusy(true);
+                      setForgotMsg({ type: '', text: '' });
+                      try {
+                        const { data } = await apiClient.post('/auth/forgot-password', {
+                          email_or_mobile: forgotIdentifier.trim(),
+                        });
+                        setForgotCooldown(data.cooldown_seconds || 60);
+                        setForgotMsg({
+                          type: 'success',
+                          text: data.dev_otp
+                            ? `${data.message} Local Dev OTP: ${data.dev_otp}`
+                            : data.message,
+                        });
+                      } catch (err) {
+                        if (err.response?.data?.retry_after_seconds) {
+                          setForgotCooldown(err.response.data.retry_after_seconds);
+                        }
+                        setForgotMsg({ type: 'error', text: err.response?.data?.error || 'Failed to resend OTP' });
+                      } finally {
+                        setForgotBusy(false);
+                      }
+                    }}
+                    className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 disabled:opacity-50 cursor-pointer"
+                  >
+                    {forgotCooldown > 0 ? `Resend OTP (${forgotCooldown}s)` : 'Resend OTP'}
                   </button>
+                  <div className="flex gap-2">
+                    <button type="button" onClick={() => setForgotStep(1)} className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                      &larr; Back
+                    </button>
                   <button type="submit" disabled={forgotBusy} className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white cursor-pointer">
                     {forgotBusy ? 'Resetting...' : 'Reset Password'}
                   </button>
+                  </div>
                 </div>
               </form>
             )}

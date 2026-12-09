@@ -44,12 +44,30 @@ function LicenseContent() {
   const [convertModalOpen, setConvertModalOpen] = useState(false);
   const [convertForm, setConvertForm] = useState({
     shop_name: '',
+    owner_name: '',
+    phone: '',
+    owner_email: '',
     city: 'Pune',
     state: 'Maharashtra',
     gst_status: 'Regular',
     gstin: '',
   });
   const [converting, setConverting] = useState(false);
+  const [otpInput, setOtpInput] = useState('');
+  const [otpSent, setOtpSent] = useState(false);
+  const [otpSending, setOtpSending] = useState(false);
+  const [otpVerifying, setOtpVerifying] = useState(false);
+  const [emailVerificationToken, setEmailVerificationToken] = useState('');
+  const [otpCooldown, setOtpCooldown] = useState(0);
+  const [convertOtpFeedback, setConvertOtpFeedback] = useState({ type: '', text: '' });
+
+  useEffect(() => {
+    if (otpCooldown <= 0) return undefined;
+    const t = setInterval(() => {
+      setOtpCooldown((prev) => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(t);
+  }, [otpCooldown]);
 
   function notify(type, text) {
     setFeedback({ type, text });
@@ -525,30 +543,59 @@ function LicenseContent() {
       {convertModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
           <form
-            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl space-y-3 text-xs"
+            className="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl space-y-3 text-xs"
             onSubmit={async (e) => {
               e.preventDefault();
+              if (!emailVerificationToken) {
+                setConvertOtpFeedback({ type: 'error', text: 'Please verify the Owner Email Address before completing registration.' });
+                return;
+              }
               setConverting(true);
+              setConvertOtpFeedback({ type: '', text: '' });
               try {
-                await apiClient.post('/auth/convert-trial-to-registered', convertForm);
+                await apiClient.post('/auth/convert-trial-to-registered', {
+                  ...convertForm,
+                  email_verification_token: emailVerificationToken,
+                });
                 setConvertModalOpen(false);
                 await loadLicense();
-                notify('success', 'Your shop has been converted to an Actual Registered Shop!');
+                notify('success', 'Your shop has been verified and converted to an Actual Registered Shop!');
               } catch (err) {
-                notify('error', err.response?.data?.error || 'Failed to register shop');
+                setConvertOtpFeedback({ type: 'error', text: err.response?.data?.error || 'Failed to register shop' });
               } finally {
                 setConverting(false);
               }
             }}
           >
             <div className="flex items-start justify-between">
-              <h3 className="text-base font-bold text-slate-900">Register Actual Shop</h3>
+              <div>
+                <h3 className="text-base font-bold text-slate-900">Register Actual Shop</h3>
+                <p className="text-[11px] text-slate-500">Verify your Owner Email via 6-digit OTP to complete registration.</p>
+              </div>
               <button type="button" onClick={() => setConvertModalOpen(false)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            {convertOtpFeedback.text && (
+              <div
+                className={`flex items-center gap-2 rounded-lg border p-2.5 text-xs ${
+                  convertOtpFeedback.type === 'error'
+                    ? 'border-red-200 bg-red-50 text-red-700'
+                    : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                }`}
+              >
+                {convertOtpFeedback.type === 'error' ? (
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                )}
+                <span>{convertOtpFeedback.text}</span>
+              </div>
+            )}
+
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Actual Shop Name *</label>
+              <label className="block font-semibold text-slate-700 mb-1">Shop Name *</label>
               <input
                 type="text"
                 required
@@ -558,6 +605,150 @@ function LicenseContent() {
                 className="w-full rounded-lg border border-slate-300 px-3 py-2"
               />
             </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Owner Name *</label>
+                <input
+                  type="text"
+                  required
+                  value={convertForm.owner_name}
+                  onChange={(e) => setConvertForm({ ...convertForm, owner_name: e.target.value })}
+                  placeholder="e.g. Rajesh Patil"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Mobile Number *</label>
+                <input
+                  type="tel"
+                  required
+                  maxLength={10}
+                  value={convertForm.phone}
+                  onChange={(e) => setConvertForm({ ...convertForm, phone: e.target.value })}
+                  placeholder="10-digit mobile"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                />
+              </div>
+            </div>
+
+            {/* Owner Email + Send Verification OTP */}
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block font-semibold text-slate-700">Owner Email Address *</label>
+                {emailVerificationToken && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                    <CheckCircle2 className="w-3 h-3" /> Email Verified
+                  </span>
+                )}
+              </div>
+              <div className="flex gap-2">
+                <input
+                  type="email"
+                  required
+                  value={convertForm.owner_email}
+                  onChange={(e) => {
+                    setConvertForm({ ...convertForm, owner_email: e.target.value });
+                    if (emailVerificationToken || otpSent) {
+                      setEmailVerificationToken('');
+                      setOtpSent(false);
+                      setOtpInput('');
+                    }
+                  }}
+                  placeholder="owner@yourshop.com"
+                  className="flex-1 rounded-lg border border-slate-300 px-3 py-2"
+                />
+                <button
+                  type="button"
+                  disabled={otpSending || otpCooldown > 0 || !convertForm.owner_email.trim()}
+                  onClick={async () => {
+                    setOtpSending(true);
+                    setConvertOtpFeedback({ type: '', text: '' });
+                    try {
+                      const res = await apiClient.post('/auth/send-email-otp', {
+                        email: convertForm.owner_email.trim(),
+                        purpose: 'SHOP_REGISTRATION',
+                        shop_name: convertForm.shop_name.trim(),
+                      });
+                      setOtpSent(true);
+                      setOtpCooldown(res.data?.cooldown_seconds || 60);
+                      setConvertOtpFeedback({
+                        type: 'success',
+                        text: res.data?.dev_otp
+                          ? `Verification code sent (Local Console OTP: ${res.data.dev_otp})`
+                          : `6-digit verification code sent to ${convertForm.owner_email.trim()}`,
+                      });
+                    } catch (err) {
+                      if (err.response?.data?.retry_after_seconds) {
+                        setOtpCooldown(err.response.data.retry_after_seconds);
+                      }
+                      setConvertOtpFeedback({
+                        type: 'error',
+                        text: err.response?.data?.error || 'Failed to send verification OTP',
+                      });
+                    } finally {
+                      setOtpSending(false);
+                    }
+                  }}
+                  className="rounded-lg bg-[#0F3D91] px-3 py-2 font-semibold text-white hover:bg-[#0c3176] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                >
+                  {otpSending
+                    ? 'Sending...'
+                    : otpCooldown > 0
+                    ? `Resend (${otpCooldown}s)`
+                    : otpSent
+                    ? 'Resend OTP'
+                    : 'Send Verification OTP'}
+                </button>
+              </div>
+            </div>
+
+            {otpSent && !emailVerificationToken && (
+              <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-3 space-y-2">
+                <label className="block font-semibold text-slate-700">Enter 6-Digit Email OTP *</label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    maxLength={6}
+                    value={otpInput}
+                    onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, ''))}
+                    placeholder="6-digit OTP"
+                    className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono tracking-widest"
+                  />
+                  <button
+                    type="button"
+                    disabled={otpVerifying || otpInput.trim().length !== 6}
+                    onClick={async () => {
+                      setOtpVerifying(true);
+                      setConvertOtpFeedback({ type: '', text: '' });
+                      try {
+                        const res = await apiClient.post('/auth/verify-email-otp', {
+                          email: convertForm.owner_email.trim(),
+                          purpose: 'SHOP_REGISTRATION',
+                          otp: otpInput.trim(),
+                        });
+                        setEmailVerificationToken(res.data.email_verification_token);
+                        setConvertOtpFeedback({
+                          type: 'success',
+                          text: 'Email verified successfully! You can now complete shop registration.',
+                        });
+                      } catch (err) {
+                        setConvertOtpFeedback({
+                          type: 'error',
+                          text: err.response?.data?.error || 'Invalid verification code',
+                        });
+                      } finally {
+                        setOtpVerifying(false);
+                      }
+                    }}
+                    className="rounded-lg bg-emerald-600 px-4 py-2 font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                  >
+                    {otpVerifying ? 'Verifying...' : 'Verify Email'}
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">City</label>
@@ -606,8 +797,12 @@ function LicenseContent() {
               <button type="button" onClick={() => setConvertModalOpen(false)} className="rounded-lg border border-slate-300 px-4 py-2 font-semibold text-slate-700 cursor-pointer">
                 Cancel
               </button>
-              <button type="submit" disabled={converting} className="rounded-lg bg-indigo-600 px-4 py-2 font-semibold text-white cursor-pointer">
-                {converting ? 'Saving...' : 'Convert to Registered Shop'}
+              <button
+                type="submit"
+                disabled={converting || !emailVerificationToken}
+                className="rounded-lg bg-indigo-600 px-4 py-2 font-semibold text-white hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+              >
+                {converting ? 'Saving...' : 'Complete Shop Registration'}
               </button>
             </div>
           </form>
