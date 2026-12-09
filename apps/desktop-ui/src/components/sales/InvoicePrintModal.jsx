@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Eye, LayoutTemplate, Printer, X } from 'lucide-react';
+import { Eye, LayoutTemplate, MessageCircle, Printer, X } from 'lucide-react';
 import apiClient from '../../api/client';
 import DynamicInvoiceRenderer from './DynamicInvoiceRenderer';
+import { buildWhatsAppInvoiceUrl } from '../../utils/barcodeAndWhatsapp';
 
 export default function InvoicePrintModal({
   open,
@@ -86,7 +87,6 @@ export default function InvoicePrintModal({
               {activeTemplate?.template_name ? ` • Template: ${activeTemplate.template_name}` : ''}
             </p>
           </div>
-
           <div className="flex flex-wrap items-center gap-2 text-xs">
             {/* Template Switcher */}
             {templates.length > 0 && (
@@ -147,6 +147,16 @@ export default function InvoicePrintModal({
               <LayoutTemplate className="w-3.5 h-3.5 text-[#0F3D91]" /> Customize
             </Link>
 
+            {!isDraftPreview && (
+              <a
+                href={buildWhatsAppInvoiceUrl(invoice)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+              >
+                <MessageCircle className="w-3.5 h-3.5" /> WhatsApp
+              </a>
+            )}
             <button
               type="button"
               onClick={() => window.print()}

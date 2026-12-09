@@ -6,6 +6,7 @@ import {
   IndianRupee,
   Languages,
   LayoutTemplate,
+  MessageCircle,
   Plus,
   Printer,
   Receipt,
@@ -17,6 +18,7 @@ import {
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
 import { formatINR, formatINRCompact, formatDateTime } from '../utils/formatters';
+import { buildWhatsAppInvoiceUrl } from '../utils/barcodeAndWhatsapp';
 import { SALES_STRINGS } from '../i18n/salesStrings';
 import InvoicePrintModal from '../components/sales/InvoicePrintModal';
 import SalesReturnModal from '../components/sales/SalesReturnModal';
@@ -339,6 +341,15 @@ function SalesRegisterContent({ activeShop }) {
 
                     <td className="py-3 px-4 text-right">
                       <div className="inline-flex items-center gap-1">
+                        <a
+                          href={buildWhatsAppInvoiceUrl(inv, activeShop?.name)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title="Send Bill on WhatsApp"
+                          className="p-1.5 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 cursor-pointer"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                        </a>
                         <button
                           type="button"
                           title="View / Reprint"
