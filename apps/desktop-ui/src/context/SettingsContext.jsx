@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useState } from 'rea
 import apiClient from '../api/client';
 
 const CACHE_KEY = 'cyclepro_settings_cache_v1';
+const THEME_STORAGE_KEY = 'cyclepro_theme_override';
 
 const FALLBACK_SETTINGS = {
   general: {
@@ -48,9 +49,20 @@ function readCache() {
 
 export function SettingsProvider({ children }) {
   const cached = readCache();
+  const savedTheme = (() => {
+    try {
+      return localStorage.getItem(THEME_STORAGE_KEY);
+    } catch (_e) {
+      return null;
+    }
+  })();
+  const initialPrefs = cached?.userPrefs
+    ? { ...cached.userPrefs, ...(savedTheme ? { theme: savedTheme } : {}) }
+    : { ...FALLBACK_PREFS, ...(savedTheme ? { theme: savedTheme } : {}) };
+
   const [shopProfile, setShopProfile] = useState(cached?.shopProfile || null);
   const [shopSettings, setShopSettings] = useState(cached?.shopSettings || FALLBACK_SETTINGS);
-  const [userPrefs, setUserPrefs] = useState(cached?.userPrefs || FALLBACK_PREFS);
+  const [userPrefs, setUserPrefs] = useState(initialPrefs);
   const [templates, setTemplates] = useState(cached?.templates || []);
   const [access, setAccess] = useState(cached?.access || { is_owner: false, can_manage_settings: false });
   const [loading, setLoading] = useState(false);
@@ -77,7 +89,14 @@ export function SettingsProvider({ children }) {
       const nextSettings = shopRes.data?.settings || FALLBACK_SETTINGS;
       const nextTemplates = shopRes.data?.templates || [];
       const nextAccess = shopRes.data?.access || { is_owner: false, can_manage_settings: false };
-      const nextPrefs = prefRes.data?.preferences || FALLBACK_PREFS;
+      let themeOverride = null;
+      try {
+        themeOverride = localStorage.getItem(THEME_STORAGE_KEY);
+      } catch (_e) {
+        themeOverride = null;
+      }
+      const fetchedPrefs = prefRes.data?.preferences || FALLBACK_PREFS;
+      const nextPrefs = themeOverride ? { ...fetchedPrefs, theme: themeOverride } : fetchedPrefs;
 
       setShopProfile(nextProfile);
       setShopSettings(nextSettings);
@@ -155,19 +174,50 @@ export function SettingsProvider({ children }) {
   };
 
   const saveUserPrefs = async (payload) => {
-    const res = await apiClient.put('/settings/user-preferences', payload);
-    const saved = res.data?.preferences;
-    if (saved) {
-      setUserPrefs(saved);
-      persistCache({
-        shopProfile,
-        shopSettings,
-        templates,
-        access,
-        userPrefs: saved,
-      });
+    const optimistic = { ...userPrefs, ...payload };
+    if (optimistic.theme) {
+      try {
+        localStorage.setItem(THEME_STORAGE_KEY, optimistic.theme);
+      } catch (_e) {
+        // ignore
+      }
     }
-    return saved;
+    setUserPrefs(optimistic);
+    persistCache({
+      shopProfile,
+      shopSettings,
+      templates,
+      access,
+      userPrefs: optimistic,
+    });
+
+    const token = localStorage.getItem('token');
+    if (!token) return optimistic;
+
+    try {
+      const res = await apiClient.put('/settings/user-preferences', optimistic);
+      const saved = res.data?.preferences;
+      if (saved) {
+        const synced = { ...saved, theme: optimistic.theme || saved.theme };
+        setUserPrefs(synced);
+        persistCache({
+          shopProfile,
+          shopSettings,
+          templates,
+          access,
+          userPrefs: synced,
+        });
+        return synced;
+      }
+    } catch (_err) {
+      // keep optimistic offline preference in local cache
+    }
+    return optimistic;
+  };
+
+  const toggleTheme = async () => {
+    const nextTheme = effectiveTheme === 'dark' ? 'light' : 'dark';
+    return saveUserPrefs({ theme: nextTheme });
   };
 
   const value = {
@@ -187,6 +237,7 @@ export function SettingsProvider({ children }) {
     updateShopSection,
     updateShopProfile,
     saveUserPrefs,
+    toggleTheme,
   };
 
   return <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider>;

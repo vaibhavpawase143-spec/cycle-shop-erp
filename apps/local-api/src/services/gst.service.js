@@ -1417,8 +1417,10 @@ async function getProfitAndLoss({ shopId, userId, fy = null, from = null, to = n
     }
 
     if (tables.purchase_returns) {
+      const hasPrTotal = await columnExists(client, 'purchase_returns', 'total_amount');
+      const prCol = hasPrTotal ? 'total_amount' : 'return_amount';
       const r = await client.query(
-        `SELECT COALESCE(SUM(total_amount), 0) AS pr FROM purchase_returns
+        `SELECT COALESCE(SUM(${prCol}), 0) AS pr FROM purchase_returns
          WHERE shop_id = $1 AND return_date BETWEEN $2::date AND $3::date`,
         [shopId, bounds.from, bounds.to]
       );

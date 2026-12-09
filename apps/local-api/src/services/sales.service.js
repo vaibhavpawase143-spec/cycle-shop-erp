@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const { withShopRls } = require('../middleware/authRls');
 const { recordAuditLog, enqueueSync } = require('../utils/auditLogger');
 const { getExistingTables, columnExists, getUserAccessContext } = require('../utils/schemaHelpers');
+const { normalizeTemplatePayload, hydrateTemplateRow } = require('../utils/invoiceTemplateConfig');
 
 function toNumber(val) {
   const n = Number(val);
@@ -92,8 +93,8 @@ async function getOrCreateAccount(client, { shopId, firmId, accountType, preferr
 
   const id = crypto.randomUUID();
   const ins = await client.query(
-    `INSERT INTO accounts (id, shop_id, firm_id, name, account_type, opening_balance, current_balance)
-     VALUES ($1, $2, $3, $4, $5, 0, 0)
+    `INSERT INTO accounts (id, shop_id, firm_id, name, account_name, account_type, opening_balance, current_balance)
+     VALUES ($1, $2, $3, $4, $4, $5, 0, 0)
      ON CONFLICT (shop_id, firm_id, name) DO UPDATE SET is_active = TRUE
      RETURNING id, current_balance`,
     [id, shopId, firmId, defaultName, accountType]
@@ -431,32 +432,162 @@ async function resolveOrCreateCustomer(client, { shopId, firmId, customerId, new
   }
 }
 
+async function resolveOrCreateManualCycleUnit(client, { shopId, firmId, item }) {
+  const rawFrame = String(item.frame_number || '').trim().toUpperCase();
+  if (rawFrame) {
+    const existing = await client.query(
+      `SELECT cu.id, cu.variant_id, cu.frame_number, cu.battery_no, cu.charger_no, cu.motor_no,
+              cu.status, cu.landing_cost, cu.selling_price, cu.mrp,
+              cm.hsn_code, COALESCE(cm.gst_rate, cv.default_gst_rate, 12.00) AS default_gst_rate,
+              COALESCE(cm.warranty_months, 12) AS warranty_months,
+              COALESCE(cm.is_electric, cm.is_e_cycle) AS is_electric
+       FROM cycle_units cu
+       JOIN cycle_variants cv ON cv.id = cu.variant_id
+       JOIN cycle_models cm ON cm.id = cv.model_id
+       WHERE UPPER(cu.frame_number) = $1 AND cu.shop_id = $2
+       FOR UPDATE OF cu`,
+      [rawFrame, shopId]
+    );
+    if (existing.rows.length > 0) {
+      const unit = existing.rows[0];
+      if (unit.status !== 'AVAILABLE') {
+        const err = new Error(`Frame number ${unit.frame_number} is already sold or unavailable (${unit.status})`);
+        err.statusCode = 409;
+        throw err;
+      }
+      return unit;
+    }
+  }
+
+  const isElectric = Boolean(item.is_electric);
+  const categoryName = isElectric ? 'E-Cycles' : 'Bicycles';
+  const catRes = await client.query(
+    `INSERT INTO categories (id, shop_id, name, is_e_cycle_category, is_active)
+     VALUES ($1, $2, $3, $4, TRUE)
+     ON CONFLICT (shop_id, name) DO UPDATE SET is_active = TRUE
+     RETURNING id`,
+    [crypto.randomUUID(), shopId, categoryName, isElectric]
+  );
+  const categoryId = catRes.rows[0].id;
+
+  const brandName = String(item.brand_name || 'General Cycles').trim().slice(0, 140) || 'General Cycles';
+  const compRes = await client.query(
+    `INSERT INTO companies (id, shop_id, name, is_active)
+     VALUES ($1, $2, $3, TRUE)
+     ON CONFLICT (shop_id, name) DO UPDATE SET is_active = TRUE
+     RETURNING id`,
+    [crypto.randomUUID(), shopId, brandName]
+  );
+  const companyId = compRes.rows[0].id;
+
+  const brandRes = await client.query(
+    `INSERT INTO brands (id, shop_id, company_id, name, is_active)
+     VALUES ($1, $2, $3, $4, TRUE)
+     ON CONFLICT (shop_id, company_id, name) DO UPDATE SET is_active = TRUE
+     RETURNING id`,
+    [crypto.randomUUID(), shopId, companyId, brandName]
+  );
+  const brandId = brandRes.rows[0].id;
+
+  const modelName = String(item.model_name || 'Complete Cycle').trim().slice(0, 140) || 'Complete Cycle';
+  const hsnCode = String(item.hsn_code || (isElectric ? '87116010' : '87120010')).trim();
+  const gstRate = Math.max(0, toNumber(item.gst_rate ?? 5));
+  const sellingPrice = Math.max(0, toNumber(item.selling_price ?? 0));
+
+  const modelRes = await client.query(
+    `INSERT INTO cycle_models (
+       id, shop_id, category_id, brand_id, company_id, name,
+       is_e_cycle, is_electric, hsn_code, unit_uqc, gst_rate, warranty_months, is_active
+     )
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8, 'PCS', $9, 12, TRUE)
+     ON CONFLICT (shop_id, brand_id, name) DO UPDATE SET is_active = TRUE
+     RETURNING id, hsn_code, gst_rate, warranty_months, is_electric`,
+    [crypto.randomUUID(), shopId, categoryId, brandId, companyId, modelName, isElectric, hsnCode, gstRate]
+  );
+  const model = modelRes.rows[0];
+
+  const sizeVal = String(item.size || '26T').trim().slice(0, 40) || '26T';
+  const colorVal = String(item.color || 'Standard').trim().slice(0, 50) || 'Standard';
+  const skuSlug = `${brandName}-${modelName}-${sizeVal}-${colorVal}`
+    .replace(/[^A-Za-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+    .toUpperCase()
+    .slice(0, 80);
+
+  const varRes = await client.query(
+    `INSERT INTO cycle_variants (
+       id, shop_id, model_id, sku, sku_code, wheel_size, size, color,
+       mrp, default_selling_price, default_gst_rate, unit_uqc, is_active
+     )
+     VALUES ($1, $2, $3, $4, $4, $5, $5, $6, $7, $7, $8, 'PCS', TRUE)
+     ON CONFLICT (shop_id, sku) DO UPDATE SET is_active = TRUE
+     RETURNING id`,
+    [crypto.randomUUID(), shopId, model.id, skuSlug || `SKU-${Date.now()}`, sizeVal, colorVal, sellingPrice, gstRate]
+  );
+  const variantId = varRes.rows[0].id;
+
+  const finalFrame =
+    rawFrame ||
+    `MAN-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto.randomUUID().slice(0, 6).toUpperCase()}`;
+  const unitId = crypto.randomUUID();
+  const unitIns = await client.query(
+    `INSERT INTO cycle_units (
+       id, shop_id, firm_id, variant_id, frame_number,
+       battery_no, charger_no, motor_no,
+       mrp, selling_price, status
+     )
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, 'AVAILABLE')
+     RETURNING id, variant_id, frame_number, battery_no, charger_no, motor_no, status, landing_cost, selling_price, mrp`,
+    [
+      unitId,
+      shopId,
+      firmId,
+      variantId,
+      finalFrame,
+      item.battery_no ? String(item.battery_no).trim() : null,
+      item.charger_no ? String(item.charger_no).trim() : null,
+      item.motor_no ? String(item.motor_no).trim() : null,
+      sellingPrice,
+    ]
+  );
+
+  return {
+    ...unitIns.rows[0],
+    hsn_code: model.hsn_code || hsnCode,
+    default_gst_rate: toNumber(model.gst_rate ?? gstRate),
+    warranty_months: Number(model.warranty_months || 12),
+    is_electric: Boolean(model.is_electric),
+  };
+}
+
 async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, deviceId }) {
   const invoiceType = String(payload.invoice_type || 'RETAIL').toUpperCase() === 'WHOLESALE' ? 'WHOLESALE' : 'RETAIL';
   const rawItems = Array.isArray(payload.items) ? payload.items : [];
 
   if (rawItems.length === 0) {
-    const err = new Error('At least one bicycle/e-cycle item with a frame number is required');
+    const err = new Error('At least one bicycle/e-cycle item is required');
     err.statusCode = 400;
     throw err;
   }
 
-  // Mandatory frame/cycle_unit_id validation + duplicate unit check inside cart
+  // Validate each cart row (either existing cycle_unit_id OR manual model/frame entry)
   const seenUnits = new Set();
   for (let i = 0; i < rawItems.length; i += 1) {
     const item = rawItems[i];
-    if (!item?.cycle_unit_id && !item?.frame_number) {
-      const err = new Error(`Item ${i + 1}: Frame Number / cycle_unit_id is mandatory for complete cycle billing`);
+    if (!item?.cycle_unit_id && !item?.frame_number && !item?.model_name) {
+      const err = new Error(`Item ${i + 1}: Model Name or Frame Number is required`);
       err.statusCode = 400;
       throw err;
     }
-    const key = item.cycle_unit_id || String(item.frame_number).trim().toUpperCase();
-    if (seenUnits.has(key)) {
-      const err = new Error(`Duplicate cycle frame selected in cart: ${key}`);
-      err.statusCode = 400;
-      throw err;
+    const key = item.cycle_unit_id || (item.frame_number ? String(item.frame_number).trim().toUpperCase() : null);
+    if (key) {
+      if (seenUnits.has(key)) {
+        const err = new Error(`Duplicate cycle frame selected in cart: ${key}`);
+        err.statusCode = 400;
+        throw err;
+      }
+      seenUnits.add(key);
     }
-    seenUnits.add(key);
   }
 
   return withShopRls(shopId, async (client) => {
@@ -482,48 +613,37 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
       isWalkin: payload.is_walkin !== false,
     });
 
-    // Concurrency Lock (FOR UPDATE) on EVERY sold cycle_unit
+    // Concurrency Lock (FOR UPDATE) on stock units, or register manual entry atomically
     const lockedUnits = [];
     for (const item of rawItems) {
-      const unitRes = item.cycle_unit_id
-        ? await client.query(
-            `SELECT cu.id, cu.variant_id, cu.frame_number, cu.battery_no, cu.charger_no, cu.motor_no,
-                    cu.status, cu.landing_cost, cu.selling_price, cu.mrp,
-                    cm.hsn_code, COALESCE(cm.gst_rate, cv.default_gst_rate, 12.00) AS default_gst_rate,
-                    COALESCE(cm.warranty_months, 12) AS warranty_months,
-                    COALESCE(cm.is_electric, cm.is_e_cycle) AS is_electric
-             FROM cycle_units cu
-             JOIN cycle_variants cv ON cv.id = cu.variant_id
-             JOIN cycle_models cm ON cm.id = cv.model_id
-             WHERE cu.id = $1 AND cu.shop_id = $2
-             FOR UPDATE OF cu`,
-            [item.cycle_unit_id, shopId]
-          )
-        : await client.query(
-            `SELECT cu.id, cu.variant_id, cu.frame_number, cu.battery_no, cu.charger_no, cu.motor_no,
-                    cu.status, cu.landing_cost, cu.selling_price, cu.mrp,
-                    cm.hsn_code, COALESCE(cm.gst_rate, cv.default_gst_rate, 12.00) AS default_gst_rate,
-                    COALESCE(cm.warranty_months, 12) AS warranty_months,
-                    COALESCE(cm.is_electric, cm.is_e_cycle) AS is_electric
-             FROM cycle_units cu
-             JOIN cycle_variants cv ON cv.id = cu.variant_id
-             JOIN cycle_models cm ON cm.id = cv.model_id
-             WHERE cu.frame_number = $1 AND cu.shop_id = $2
-             FOR UPDATE OF cu`,
-            [String(item.frame_number).trim().toUpperCase(), shopId]
-          );
-
-      if (unitRes.rows.length === 0) {
-        const err = new Error(`Cycle unit / frame number not found: ${item.frame_number || item.cycle_unit_id}`);
-        err.statusCode = 404;
-        throw err;
-      }
-
-      const unit = unitRes.rows[0];
-      if (unit.status !== 'AVAILABLE') {
-        const err = new Error(`Frame number ${unit.frame_number} is already sold or unavailable (${unit.status})`);
-        err.statusCode = 409;
-        throw err;
+      let unit;
+      if (item.cycle_unit_id) {
+        const unitRes = await client.query(
+          `SELECT cu.id, cu.variant_id, cu.frame_number, cu.battery_no, cu.charger_no, cu.motor_no,
+                  cu.status, cu.landing_cost, cu.selling_price, cu.mrp,
+                  cm.hsn_code, COALESCE(cm.gst_rate, cv.default_gst_rate, 12.00) AS default_gst_rate,
+                  COALESCE(cm.warranty_months, 12) AS warranty_months,
+                  COALESCE(cm.is_electric, cm.is_e_cycle) AS is_electric
+           FROM cycle_units cu
+           JOIN cycle_variants cv ON cv.id = cu.variant_id
+           JOIN cycle_models cm ON cm.id = cv.model_id
+           WHERE cu.id = $1 AND cu.shop_id = $2
+           FOR UPDATE OF cu`,
+          [item.cycle_unit_id, shopId]
+        );
+        if (unitRes.rows.length === 0) {
+          const err = new Error(`Cycle unit not found: ${item.cycle_unit_id}`);
+          err.statusCode = 404;
+          throw err;
+        }
+        unit = unitRes.rows[0];
+        if (unit.status !== 'AVAILABLE') {
+          const err = new Error(`Frame number ${unit.frame_number} is already sold or unavailable (${unit.status})`);
+          err.statusCode = 409;
+          throw err;
+        }
+      } else {
+        unit = await resolveOrCreateManualCycleUnit(client, { shopId, firmId: firm.id, item });
       }
 
       lockedUnits.push({
@@ -736,18 +856,25 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
       });
 
       const payId = crypto.randomUUID();
+      const payNo = `REC-${dateOnly.replace(/-/g, '')}-${payId.slice(0, 6).toUpperCase()}`;
+      const invDateObj = new Date(dateOnly);
+      const fyStart = invDateObj.getMonth() + 1 >= 4 ? invDateObj.getFullYear() : invDateObj.getFullYear() - 1;
+      const fyStr = `${fyStart}-${String((fyStart + 1) % 100).padStart(2, '0')}`;
+
       const payRes = await client.query(
         `INSERT INTO payments (
-           id, shop_id, firm_id, account_id, party_type, customer_id, sales_invoice_id,
+           id, shop_id, firm_id, account_id, payment_no, payment_type,
+           party_type, party_id, customer_id, sales_invoice_id,
            payment_date, payment_mode, amount, reference_number, notes, created_by
          )
-         VALUES ($1, $2, $3, $4, 'CUSTOMER', $5, $6, $7, $8, $9, $10, $11, $12)
+         VALUES ($1, $2, $3, $4, $5, 'RECEIPT', 'CUSTOMER', $6, $6, $7, $8, $9, $10, $11, $12, $13)
          RETURNING *`,
         [
           payId,
           shopId,
           firm.id,
           acc.id,
+          payNo,
           customer.id,
           invoiceId,
           dateOnly,
@@ -765,13 +892,15 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
         [leg.amount, acc.id]
       );
 
+      const recDesc = `Receipt ${invoiceNo} (${leg.mode})`;
       await client.query(
         `INSERT INTO ledger_entries (
-           id, shop_id, firm_id, account_id, entry_date, reference_type, reference_id,
-           debit_amount, credit_amount, description
+           id, shop_id, firm_id, account_id, financial_year, party_type, party_id,
+           entry_date, reference_type, reference_id,
+           debit_amount, credit_amount, description, narration
          )
-         VALUES ($1, $2, $3, $4, $5, 'SALES_RECEIPT', $6, $7, 0, $8)`,
-        [crypto.randomUUID(), shopId, firm.id, acc.id, dateOnly, invoiceId, leg.amount, `Receipt ${invoiceNo} (${leg.mode})`]
+         VALUES ($1, $2, $3, $4, $5, 'ACCOUNT', $4, $6, 'SALES_RECEIPT', $7, $8, 0, $9, $9)`,
+        [crypto.randomUUID(), shopId, firm.id, acc.id, fyStr, dateOnly, invoiceId, leg.amount, recDesc]
       );
     }
 
@@ -826,12 +955,27 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
       );
     }
 
+    // Query active default template prioritizing firm-specific match
+    const tplRes = await client.query(
+      `SELECT * FROM invoice_templates
+       WHERE shop_id = $1
+       ORDER BY (firm_id = $2 AND is_default = TRUE) DESC,
+                (firm_id IS NULL AND is_default = TRUE) DESC,
+                is_default DESC,
+                created_at ASC
+       LIMIT 1`,
+      [shopId, firm.id]
+    );
+    const activeTpl = hydrateTemplateRow(tplRes.rows[0] || null);
+
     const fullInvoice = {
       ...createdInvoice,
       customer,
       items: insertedItems,
       warranties: insertedWarranties,
       payments: recordedPayments,
+      default_template: activeTpl,
+      invoice_template: activeTpl,
     };
 
     await enqueueSync(client, {
@@ -1030,20 +1174,39 @@ async function getSalesInvoiceById({ shopId, invoiceId }) {
               ${custNameExpr} AS customer_name,
               ${custMobExpr} AS customer_mobile,
               c.address AS customer_address,
-              c.city AS customer_city,
+              COALESCE(c.city, c.village_city) AS customer_city,
               c.state AS customer_state,
+              c.state_code AS customer_state_code,
               c.gstin AS customer_gstin,
+              COALESCE(c.current_balance, 0) AS customer_current_balance,
               sh.name AS shop_name,
+              COALESCE(sh.legal_name, sh.name) AS shop_legal_name,
               sh.address AS shop_address,
               sh.city AS shop_city,
+              sh.district AS shop_district,
               sh.state AS shop_state,
+              sh.state_code AS shop_state_code,
+              sh.pincode AS shop_pincode,
               sh.phone AS shop_phone,
+              sh.whatsapp_no AS shop_whatsapp_no,
+              sh.email AS shop_email,
+              sh.logo_url AS shop_logo_url,
+              sh.gstin AS shop_gstin,
+              COALESCE(u.full_name, u.username, '') AS salesman_name,
               f.legal_name AS firm_legal_name,
+              f.trade_name AS firm_trade_name,
+              f.gst_registration_type AS firm_gst_type,
               f.gstin AS firm_gstin,
+              f.pan AS firm_pan,
+              f.address AS firm_address,
+              f.state AS firm_state,
+              f.state_code AS firm_state_code,
               f.bank_name AS firm_bank_name,
               f.account_no AS firm_account_no,
               f.ifsc_code AS firm_ifsc_code,
               f.upi_id AS firm_upi_id,
+              f.jurisdiction_city AS firm_jurisdiction_city,
+              f.stamp_url AS firm_stamp_url,
               (
                 SELECT COALESCE(json_agg(item_row ORDER BY item_row.created_at ASC), '[]'::json)
                 FROM (
@@ -1051,6 +1214,9 @@ async function getSalesInvoiceById({ shopId, invoiceId }) {
                          COALESCE(cv.sku_code, cv.sku) AS sku,
                          COALESCE(cv.size, cv.wheel_size) AS size,
                          cv.color,
+                         COALESCE(cu.mrp, cv.mrp, s_it.selling_price) AS mrp,
+                         COALESCE(cv.gear_spec, '') AS gear_spec,
+                         COALESCE(cv.frame_size, '') AS frame_size,
                          cm.name AS model_name,
                          COALESCE(cm.is_electric, cm.is_e_cycle) AS is_electric,
                          b.name AS brand_name
@@ -1058,6 +1224,7 @@ async function getSalesInvoiceById({ shopId, invoiceId }) {
                   JOIN cycle_variants cv ON cv.id = s_it.variant_id
                   JOIN cycle_models cm ON cm.id = cv.model_id
                   JOIN brands b ON b.id = cm.brand_id
+                  LEFT JOIN cycle_units cu ON cu.id = s_it.cycle_unit_id
                   WHERE s_it.shop_id = $2
                     AND COALESCE(s_it.invoice_id, s_it.sales_invoice_id) = si.id
                 ) item_row
@@ -1095,7 +1262,10 @@ async function getSalesInvoiceById({ shopId, invoiceId }) {
                 FROM (
                   SELECT * FROM invoice_templates
                   WHERE shop_id = $2
-                  ORDER BY is_default DESC, created_at ASC
+                  ORDER BY (firm_id = si.firm_id AND is_default = TRUE) DESC,
+                           (firm_id IS NULL AND is_default = TRUE) DESC,
+                           is_default DESC,
+                           created_at ASC
                   LIMIT 1
                 ) tpl_row
               ) AS default_template
@@ -1103,13 +1273,22 @@ async function getSalesInvoiceById({ shopId, invoiceId }) {
        JOIN customers c ON c.id = si.customer_id
        JOIN shops sh ON sh.id = si.shop_id
        JOIN firms f ON f.id = si.firm_id
+       LEFT JOIN users u ON u.id = si.created_by
        WHERE si.id = $1 AND si.shop_id = $2
        LIMIT 1`,
       [invoiceId, shopId]
     );
 
     if (res.rows.length === 0) return null;
-    return { invoice: res.rows[0] };
+    const invoice = res.rows[0];
+    const hydratedTpl = hydrateTemplateRow(invoice.default_template);
+    return {
+      invoice: {
+        ...invoice,
+        default_template: hydratedTpl,
+        invoice_template: hydratedTpl,
+      },
+    };
   });
 }
 
@@ -1173,13 +1352,18 @@ async function cancelSalesInvoice({ shopId, userId, invoiceId, reason = '', ipAd
         `UPDATE accounts SET current_balance = current_balance - $1, updated_at = NOW() WHERE id = $2`,
         [p.amount, p.account_id]
       );
+      const revFyNow = new Date();
+      const revFyStart = revFyNow.getMonth() + 1 >= 4 ? revFyNow.getFullYear() : revFyNow.getFullYear() - 1;
+      const revFy = `${revFyStart}-${String((revFyStart + 1) % 100).padStart(2, '0')}`;
+      const revDesc = `Reversal for cancelled ${inv.invoice_no}`;
       await client.query(
         `INSERT INTO ledger_entries (
-           id, shop_id, firm_id, account_id, entry_date, reference_type, reference_id,
-           debit_amount, credit_amount, description
+           id, shop_id, firm_id, account_id, financial_year, party_type, party_id,
+           entry_date, reference_type, reference_id,
+           debit_amount, credit_amount, description, narration
          )
-         VALUES ($1, $2, $3, $4, CURRENT_DATE, 'SALES_CANCEL_REVERSAL', $5, 0, $6, $7)`,
-        [crypto.randomUUID(), shopId, inv.firm_id, p.account_id, invoiceId, p.amount, `Reversal for cancelled ${inv.invoice_no}`]
+         VALUES ($1, $2, $3, $4, $5, 'ACCOUNT', $4, CURRENT_DATE, 'SALES_CANCEL_REVERSAL', $6, 0, $7, $8, $8)`,
+        [crypto.randomUUID(), shopId, inv.firm_id, p.account_id, revFy, invoiceId, p.amount, revDesc]
       );
     }
 
@@ -1491,13 +1675,18 @@ async function createSalesReturn({ shopId, userId, payload, ipAddress, deviceId 
         `UPDATE accounts SET current_balance = current_balance - $1, updated_at = NOW() WHERE id = $2`,
         [refundAmount, acc.id]
       );
+      const retDtObj = new Date(returnDate);
+      const retFyStart = retDtObj.getMonth() + 1 >= 4 ? retDtObj.getFullYear() : retDtObj.getFullYear() - 1;
+      const retFy = `${retFyStart}-${String((retFyStart + 1) % 100).padStart(2, '0')}`;
+      const retDesc = `Refund for ${unit.frame_number} (${inv.invoice_no})`;
       await client.query(
         `INSERT INTO ledger_entries (
-           id, shop_id, firm_id, account_id, entry_date, reference_type, reference_id,
-           debit_amount, credit_amount, description
+           id, shop_id, firm_id, account_id, financial_year, party_type, party_id,
+           entry_date, reference_type, reference_id,
+           debit_amount, credit_amount, description, narration
          )
-         VALUES ($1, $2, $3, $4, $5, 'SALES_RETURN_REFUND', $6, 0, $7, $8)`,
-        [crypto.randomUUID(), shopId, inv.firm_id, acc.id, returnDate, returnId, refundAmount, `Refund for ${unit.frame_number} (${inv.invoice_no})`]
+         VALUES ($1, $2, $3, $4, $5, 'ACCOUNT', $4, $6, 'SALES_RETURN_REFUND', $7, 0, $8, $9, $9)`,
+        [crypto.randomUUID(), shopId, inv.firm_id, acc.id, retFy, returnDate, returnId, refundAmount, retDesc]
       );
     } else if (returnType === 'CREDIT_NOTE' && refundAmount > 0) {
       const hasCustBal = await columnExists(client, 'customers', 'current_balance');
@@ -1636,18 +1825,18 @@ async function listTemplates({ shopId }) {
       `SELECT * FROM invoice_templates WHERE shop_id = $1 ORDER BY is_default DESC, created_at ASC`,
       [shopId]
     );
-    return { templates: res.rows };
+    return { templates: res.rows.map(hydrateTemplateRow) };
   });
 }
 
 async function saveTemplate({ shopId, userId, payload, ipAddress, deviceId }) {
-  const templateName = String(payload.template_name || 'Custom Invoice Template').trim();
-  const paperSize = ['A4', '80MM', '58MM'].includes(String(payload.paper_size || 'A4').toUpperCase())
-    ? String(payload.paper_size || 'A4').toUpperCase()
-    : 'A4';
+  const norm = normalizeTemplatePayload({
+    ...payload,
+    template_name: payload.template_name || 'Custom Invoice Template',
+  });
 
   return withShopRls(shopId, async (client) => {
-    if (payload.is_default) {
+    if (norm.is_default) {
       await client.query(`UPDATE invoice_templates SET is_default = FALSE WHERE shop_id = $1`, [shopId]);
     }
 
@@ -1657,53 +1846,60 @@ async function saveTemplate({ shopId, userId, payload, ipAddress, deviceId }) {
         `UPDATE invoice_templates
          SET template_name = $1,
              paper_size = $2,
-             logo_config_json = $3::jsonb,
-             visible_fields_json = $4::jsonb,
-             header_footer_json = $5::jsonb,
-             terms_and_conditions = $6,
-             is_default = COALESCE($7, is_default),
+             layout_style = $3,
+             logo_config_json = $4::jsonb,
+             visible_fields_json = $5::jsonb,
+             header_footer_json = $6::jsonb,
+             terms_and_conditions = $7,
+             config_json = $8::jsonb,
+             is_default = COALESCE($9, is_default),
              updated_at = NOW(),
              sync_status = 'PENDING'
-         WHERE id = $8 AND shop_id = $9
+         WHERE id = $10 AND shop_id = $11
          RETURNING *`,
         [
-          templateName,
-          paperSize,
-          JSON.stringify(payload.logo_config_json || {}),
-          JSON.stringify(payload.visible_fields_json || {}),
-          JSON.stringify(payload.header_footer_json || {}),
-          payload.terms_and_conditions || '',
-          typeof payload.is_default === 'boolean' ? payload.is_default : null,
+          norm.template_name,
+          norm.paper_size,
+          norm.layout_style,
+          JSON.stringify(norm.logo_config_json),
+          JSON.stringify(norm.visible_fields_json),
+          JSON.stringify(norm.header_footer_json),
+          norm.terms_and_conditions,
+          JSON.stringify(norm.config_json),
+          typeof norm.is_default === 'boolean' ? norm.is_default : null,
           payload.id,
           shopId,
         ]
       );
-      template = upd.rows[0];
+      template = hydrateTemplateRow(upd.rows[0]);
     }
 
     if (!template) {
       const id = crypto.randomUUID();
       const ins = await client.query(
         `INSERT INTO invoice_templates (
-           id, shop_id, template_name, paper_size,
+           id, shop_id, firm_id, template_name, paper_size, layout_style,
            logo_config_json, visible_fields_json, header_footer_json,
-           terms_and_conditions, is_default, sync_status
+           terms_and_conditions, config_json, is_default, sync_status
          )
-         VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8, $9, 'PENDING')
+         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9::jsonb, $10, $11::jsonb, $12, 'PENDING')
          RETURNING *`,
         [
           id,
           shopId,
-          templateName,
-          paperSize,
-          JSON.stringify(payload.logo_config_json || {}),
-          JSON.stringify(payload.visible_fields_json || {}),
-          JSON.stringify(payload.header_footer_json || {}),
-          payload.terms_and_conditions || '',
-          Boolean(payload.is_default),
+          norm.firm_id || null,
+          norm.template_name,
+          norm.paper_size,
+          norm.layout_style,
+          JSON.stringify(norm.logo_config_json),
+          JSON.stringify(norm.visible_fields_json),
+          JSON.stringify(norm.header_footer_json),
+          norm.terms_and_conditions,
+          JSON.stringify(norm.config_json),
+          Boolean(norm.is_default),
         ]
       );
-      template = ins.rows[0];
+      template = hydrateTemplateRow(ins.rows[0]);
     }
 
     await enqueueSync(client, {

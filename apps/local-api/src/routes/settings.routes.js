@@ -11,10 +11,11 @@ router.get('/shop', controller.getShopSettings);
 router.patch('/shop/:section', controller.updateShopSection);
 router.put('/shop-profile', controller.updateShopProfile);
 
-// Invoice Templates CRUD (Logo-to-Footer A4 / 80mm / 58mm)
+// Invoice Templates CRUD (Full Visual Bill Customizer: A4 / A5 / Thermal 80mm)
 router.get('/invoice-templates', controller.listInvoiceTemplates);
 router.post('/invoice-templates', controller.createInvoiceTemplate);
 router.put('/invoice-templates/:id', controller.updateInvoiceTemplate);
+router.post('/invoice-templates/:id/set-default', controller.setDefaultInvoiceTemplate);
 router.patch('/invoice-templates/:id/set-default', controller.setDefaultInvoiceTemplate);
 router.delete('/invoice-templates/:id', controller.deleteInvoiceTemplate);
 

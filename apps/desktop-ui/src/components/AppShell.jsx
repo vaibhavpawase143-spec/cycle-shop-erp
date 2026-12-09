@@ -12,45 +12,102 @@ import {
   Layers,
   LayoutDashboard,
   LogOut,
+  Menu,
+  Moon,
+  PanelLeft,
+  PlusCircle,
   Receipt,
   RefreshCw,
   Settings,
   ShieldCheck,
   ShoppingBag,
   Store,
+  Sun,
   Truck,
   UserCheck,
   Users,
   Wifi,
   WifiOff,
+  X,
 } from 'lucide-react';
 import apiClient from '../api/client';
 import { useSettings } from '../context/SettingsContext';
-import { APP_NAV_LABELS } from '../i18n/settingsStrings';
+import { APP_NAV_GROUP_LABELS, APP_NAV_LABELS } from '../i18n/settingsStrings';
 
-const NAV_ITEMS = [
-  { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { to: '/firms', label: 'Firm Management', icon: Building2 },
-  { to: '/staff', label: 'Staff & Roles', icon: Users },
-  { to: '/masters', label: 'Masters', icon: Layers },
-  { to: '/purchases', label: 'Purchase (F4)', icon: ShoppingBag },
-  { to: '/stock', label: 'Stock & Frame No.', icon: Boxes },
-  { to: '/suppliers', label: 'Suppliers', icon: Truck },
-  { to: '/customers', label: 'Customers', icon: UserCheck },
-  { to: '/sales', label: 'Sales & Billing', icon: Receipt },
-  { to: '/ledger', label: 'Ledger & Payments', icon: BookOpen },
-  { to: '/gst', label: 'GST & Accounting', icon: FileSpreadsheet },
-  { to: '/reports', label: 'Reports', icon: BarChart3 },
-  { to: '/sync', label: 'Offline Sync', icon: RefreshCw },
-  { to: '/license', label: 'License & Plan', icon: KeyRound },
-  { to: '/settings', label: 'Settings', icon: Settings },
-  { to: '/security', label: 'Backup & Security', icon: ShieldCheck, ownerOnly: true },
+const NAV_GROUPS = [
+  {
+    key: 'daily',
+    items: [
+      { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
+      { to: '/sales/new', label: 'POS Billing (F2)', icon: PlusCircle },
+      {
+        to: '/sales',
+        label: 'Sales & Invoices',
+        icon: Receipt,
+        matchPaths: ['/sales', '/sales/quotations', '/sales/templates'],
+      },
+    ],
+  },
+  {
+    key: 'inventory',
+    items: [
+      { to: '/masters', label: 'Masters', icon: Layers },
+      { to: '/suppliers', label: 'Suppliers', icon: Truck },
+      { to: '/purchases', label: 'Purchases (F4)', icon: ShoppingBag },
+      { to: '/stock', label: 'Stock & Frame No.', icon: Boxes },
+    ],
+  },
+  {
+    key: 'finance',
+    items: [
+      { to: '/customers', label: 'Customers', icon: UserCheck },
+      { to: '/ledger', label: 'Ledger & Payments', icon: BookOpen },
+      { to: '/gst', label: 'GST & Accounting', icon: FileSpreadsheet },
+      { to: '/reports', label: 'Reports & Analytics', icon: BarChart3 },
+    ],
+  },
+  {
+    key: 'admin',
+    items: [
+      {
+        to: '/firms',
+        label: 'Firm Management',
+        icon: Building2,
+        matchPaths: ['/firms', '/settings/firms'],
+      },
+      { to: '/staff', label: 'Staff & Roles', icon: Users },
+      { to: '/sync', label: 'Offline Sync', icon: RefreshCw },
+      { to: '/license', label: 'License & Plan', icon: KeyRound },
+      { to: '/security', label: 'Backup & Security', icon: ShieldCheck, ownerOnly: true },
+      { to: '/settings', label: 'Settings', icon: Settings },
+    ],
+  },
 ];
 
 export default function AppShell({ children }) {
   const navigate = useNavigate();
   const location = useLocation();
-  const { language, refreshSettings, userPrefs } = useSettings();
+  const { language, theme, toggleTheme, shopProfile, refreshSettings, userPrefs } = useSettings();
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem('cyclepro_sidebar_collapsed') === 'true';
+    } catch (_e) {
+      return false;
+    }
+  });
+
+  function toggleSidebar() {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('cyclepro_sidebar_collapsed', String(next));
+      } catch (_e) {
+        // ignore
+      }
+      return next;
+    });
+  }
   const [profile, setProfile] = useState(null);
   const [selectedShopId, setSelectedShopId] = useState('');
   const [activeFirmId, setActiveFirmId] = useState('');
@@ -117,7 +174,9 @@ export default function AppShell({ children }) {
 
   useEffect(() => {
     loadProfile();
-    refreshSettings();
+    if (!shopProfile) {
+      refreshSettings();
+    }
   }, []);
 
   useEffect(() => {
@@ -302,31 +361,39 @@ export default function AppShell({ children }) {
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
       {/* Top Header */}
-      <header className="bg-white border-b border-slate-200 px-6 py-3 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-lg bg-[#0F3D91] text-white flex items-center justify-center">
+      <header className="bg-white border-b border-slate-200 px-6 py-3 flex flex-wrap xl:flex-nowrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3 shrink-0">
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen((v) => !v)}
+            aria-label="Toggle Navigation Menu"
+            className="md:hidden inline-flex items-center justify-center rounded-lg border border-slate-300 p-2 text-slate-700 hover:bg-slate-100 cursor-pointer"
+          >
+            {mobileNavOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+          </button>
+          <div className="w-9 h-9 rounded-lg bg-[#0F3D91] text-white flex items-center justify-center shrink-0">
             <Bike className="w-5 h-5" />
           </div>
-          <div>
-            <h1 className="text-base font-bold text-slate-900">
+          <div className="min-w-0">
+            <h1 className="text-base font-bold text-slate-900 truncate">
               {activeShop?.name || 'CyclePro India'}
             </h1>
-            <p className="text-xs text-slate-500">
+            <p className="text-xs text-slate-500 whitespace-nowrap">
               {activeShop?.shop_code} &bull; {profile?.user?.full_name} ({profile?.user?.role})
             </p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap xl:flex-nowrap items-center justify-end gap-2">
           {/* Shop Switcher */}
-          <div className="flex items-center gap-1.5">
-            <Store className="w-4 h-4 text-slate-500" />
+          <div className="flex items-center gap-1 shrink-0">
+            <Store className="w-3.5 h-3.5 text-slate-500 shrink-0" />
             <select
               aria-label="Shop Switcher"
               disabled={switchingShop}
               value={selectedShopId}
               onChange={(e) => handleShopSwitch(e.target.value)}
-              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-[#0F3D91] focus:outline-none disabled:opacity-60"
+              className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-800 focus:border-[#0F3D91] focus:outline-none disabled:opacity-60 max-w-[165px]"
             >
               {(profile?.shops || []).map((shop) => (
                 <option key={shop.id} value={shop.id}>
@@ -337,14 +404,14 @@ export default function AppShell({ children }) {
           </div>
 
           {/* Active Firm Switcher */}
-          <div className="flex items-center gap-1.5">
-            <Building2 className="w-4 h-4 text-[#0F3D91]" />
+          <div className="flex items-center gap-1 shrink-0">
+            <Building2 className="w-3.5 h-3.5 text-[#0F3D91] shrink-0" />
             <select
               aria-label="Active Firm Switcher"
               disabled={switchingFirm}
               value={activeFirmId}
               onChange={(e) => handleFirmSwitch(e.target.value)}
-              className="rounded-lg border border-blue-200 bg-blue-50/60 px-2.5 py-1.5 text-xs font-semibold text-[#0F3D91] focus:border-[#0F3D91] focus:outline-none disabled:opacity-60"
+              className="rounded-lg border border-blue-200 bg-blue-50/60 px-2 py-1 text-xs font-semibold text-[#0F3D91] focus:border-[#0F3D91] focus:outline-none disabled:opacity-60 max-w-[160px]"
             >
               {(profile?.firms || []).map((firm) => (
                 <option key={firm.id} value={firm.id}>
@@ -355,7 +422,7 @@ export default function AppShell({ children }) {
           </div>
 
           {/* Live Sync Status Pill */}
-          <div className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold">
+          <div className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap shrink-0">
             <Link to="/sync" className="inline-flex items-center gap-1 text-slate-700 hover:text-[#0F3D91]">
               {isOnline ? (
                 <Wifi className="w-3.5 h-3.5 text-emerald-600" />
@@ -367,7 +434,7 @@ export default function AppShell({ children }) {
                 Pending: {pendingSyncCount}
               </span>
               {lastSyncedAt && (
-                <span className="hidden xl:inline text-slate-400">
+                <span className="hidden 2xl:inline text-slate-400">
                   &bull; {new Date(lastSyncedAt).toLocaleTimeString()}
                 </span>
               )}
@@ -376,7 +443,7 @@ export default function AppShell({ children }) {
               type="button"
               disabled={syncingNow}
               onClick={handleHeaderSyncNow}
-              className="ml-1 rounded-full bg-[#0F3D91] px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-[#0c3176] disabled:opacity-60 cursor-pointer"
+              className="ml-0.5 rounded-full bg-[#0F3D91] px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-[#0c3176] disabled:opacity-60 cursor-pointer"
             >
               {syncingNow ? 'Syncing...' : 'Sync Now'}
             </button>
@@ -384,14 +451,14 @@ export default function AppShell({ children }) {
 
           <span
             title="Exit Safety Lock monitors pending offline sync records"
-            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
+            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap shrink-0 ${
               pendingSyncCount > 0
                 ? 'bg-blue-50 border-blue-200 text-[#0F3D91]'
                 : 'bg-emerald-50 border-emerald-200 text-emerald-700'
             }`}
           >
             <ShieldCheck className="w-3.5 h-3.5" />
-            {pendingSyncCount > 0 ? `Safety Lock (${pendingSyncCount} Pending Sync)` : 'Safe to Exit'}
+            {pendingSyncCount > 0 ? `Safety Lock (${pendingSyncCount})` : 'Safe to Exit'}
           </span>
 
           {profile?.user?.role === 'OWNER' && (
@@ -399,7 +466,7 @@ export default function AppShell({ children }) {
               type="button"
               disabled={safeExiting}
               onClick={handleSafeExitAndBackup}
-              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer whitespace-nowrap shrink-0"
             >
               <ShieldCheck className="w-3.5 h-3.5" />
               {safeExiting ? 'Backing up...' : 'Safe Exit & Backup'}
@@ -408,7 +475,7 @@ export default function AppShell({ children }) {
 
           <Link
             to="/license"
-            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold whitespace-nowrap shrink-0 ${
               licenseInfo?.is_read_only
                 ? 'bg-red-50 border-red-300 text-red-700'
                 : licenseInfo?.renewal_alert_level === 'WARNING_3D'
@@ -426,8 +493,28 @@ export default function AppShell({ children }) {
 
           <button
             type="button"
+            onClick={toggleTheme}
+            aria-label="Toggle Dark Mode"
+            title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            className="inline-flex w-[72px] shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer whitespace-nowrap"
+          >
+            {theme === 'dark' ? (
+              <>
+                <Sun className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span>Light</span>
+              </>
+            ) : (
+              <>
+                <Moon className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+                <span>Dark</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={handleLogout}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer whitespace-nowrap shrink-0"
           >
             <LogOut className="w-3.5 h-3.5" />
             Logout
@@ -451,30 +538,94 @@ export default function AppShell({ children }) {
       )}
 
       {/* Body with Left Sidebar */}
-      <div className="flex-1 flex">
-        <aside className="w-56 shrink-0 bg-white border-r border-slate-200 p-4 hidden md:flex flex-col gap-1">
-          <p className="px-3 pb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            Navigation
-          </p>
-          {NAV_ITEMS.filter((item) => !item.ownerOnly || profile?.user?.role === 'OWNER').map((item) => {
-            const Icon = item.icon;
-            const active =
-              location.pathname === item.to ||
-              (item.to === '/firms' && location.pathname === '/settings/firms');
-            const label = APP_NAV_LABELS[language]?.[item.to] || item.label;
-            return (
-              <Link
-                key={item.to}
-                to={item.to}
-                className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition ${
-                  active
-                    ? 'bg-[#0F3D91] text-white'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                }`}
+      <div className="flex-1 flex relative">
+        <aside
+          className={`${
+            mobileNavOpen ? 'flex fixed inset-y-0 left-0 z-40 shadow-xl w-60' : 'hidden'
+          } md:flex md:static ${
+            sidebarCollapsed ? 'md:w-16' : 'md:w-60'
+          } shrink-0 bg-white border-r border-slate-200 p-3 flex-col gap-3 overflow-y-auto transition-all duration-200`}
+        >
+          {sidebarCollapsed && (
+            <div className="hidden md:flex justify-center pb-1">
+              <button
+                type="button"
+                onClick={toggleSidebar}
+                aria-label="Expand Sidebar"
+                title="Expand Sidebar"
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer transition"
               >
-                <Icon className="w-4 h-4 shrink-0" />
-                {label}
-              </Link>
+                <PanelLeft className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+          {mobileNavOpen && (
+            <div className="flex items-center justify-between px-2 pb-1 md:hidden border-b border-slate-200">
+              <span className="text-xs font-bold text-slate-700">Menu</span>
+              <button
+                type="button"
+                onClick={() => setMobileNavOpen(false)}
+                className="p-1 text-slate-500 hover:text-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+          {NAV_GROUPS.map((group, groupIdx) => {
+            const visibleItems = group.items.filter(
+              (item) => !item.ownerOnly || profile?.user?.role === 'OWNER'
+            );
+            if (visibleItems.length === 0) return null;
+            const groupLabel =
+              APP_NAV_GROUP_LABELS[language]?.[group.key] || APP_NAV_GROUP_LABELS.en[group.key];
+            return (
+              <div key={group.key} className="space-y-1">
+                {!sidebarCollapsed && (
+                  <div className="flex items-center justify-between px-3 pb-1">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      {groupLabel}
+                    </p>
+                    {groupIdx === 0 && (
+                      <button
+                        type="button"
+                        onClick={toggleSidebar}
+                        aria-label="Collapse Sidebar"
+                        title="Collapse Sidebar"
+                        className="hidden md:inline-flex p-1 rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer transition"
+                      >
+                        <PanelLeft className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                )}
+                {visibleItems.map((item) => {
+                  const Icon = item.icon;
+                  const active = item.matchPaths
+                    ? item.matchPaths.includes(location.pathname)
+                    : location.pathname === item.to;
+                  const label = APP_NAV_LABELS[language]?.[item.to] || item.label;
+                  return (
+                    <Link
+                      key={item.to}
+                      to={item.to}
+                      title={label}
+                      onClick={() => setMobileNavOpen(false)}
+                      className={`flex items-center ${
+                        sidebarCollapsed ? 'justify-center px-2' : 'gap-2.5 px-3'
+                      } rounded-lg py-2 text-xs font-semibold transition ${
+                        active
+                          ? 'bg-[#0F3D91] text-white shadow-sm'
+                          : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" />
+                      {!sidebarCollapsed && <span className="truncate">{label}</span>}
+                    </Link>
+                  );
+                })}
+              </div>
             );
           })}
         </aside>

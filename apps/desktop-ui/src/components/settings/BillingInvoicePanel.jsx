@@ -356,6 +356,12 @@ export default function BillingInvoicePanel({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <a
+              href="/sales/templates"
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#0F3D91] text-white text-xs font-semibold hover:bg-[#0c3176]"
+            >
+              <LayoutTemplate className="w-3.5 h-3.5" /> Open Full Visual Customizer &rarr;
+            </a>
             <button
               type="button"
               disabled={!canManage}

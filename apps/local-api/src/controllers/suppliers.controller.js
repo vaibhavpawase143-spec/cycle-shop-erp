@@ -1,6 +1,21 @@
 const crypto = require('crypto');
 const { withShopRls } = require('../middleware/authRls');
 
+function normalizeSupplierType(raw) {
+  const upper = String(raw || 'Distributor').trim().toUpperCase();
+  if (upper === 'MANUFACTURER') return 'Manufacturer';
+  if (upper === 'DISTRIBUTOR') return 'Distributor';
+  if (upper === 'WHOLESALER') return 'Wholesaler';
+  if (upper === 'IMPORTER') return 'Importer';
+  return 'Other';
+}
+
+function currentIndianFy() {
+  const now = new Date();
+  const start = now.getMonth() + 1 >= 4 ? now.getFullYear() : now.getFullYear() - 1;
+  return `${start}-${String((start + 1) % 100).padStart(2, '0')}`;
+}
+
 async function enqueueSync(client, shopId, entityType, entityId, operation, payload) {
   await client.query(
     `INSERT INTO sync_queue (id, shop_id, entity_type, entity_id, operation, payload, status)
@@ -73,17 +88,23 @@ async function listSuppliers(req, res) {
 
 async function createSupplier(req, res) {
   const { shop_id: shopId, firm_id: tokenFirmId } = req.user;
+  const body = req.body || {};
   const {
     parent_supplier_id = null,
     name,
+    supplier_name,
     branch_name = '',
-    supplier_type = 'DISTRIBUTOR',
+    supplier_type = 'Distributor',
+    contact_person = '',
     gstin = '',
     pan = '',
     msme_udyam_no = '',
     state = 'Maharashtra',
     city = '',
+    pincode = '',
     phone = '',
+    mobile = '',
+    whatsapp = '',
     email = '',
     address = '',
     credit_days = 45,
@@ -91,31 +112,47 @@ async function createSupplier(req, res) {
     account_no = '',
     ifsc_code = '',
     upi_id = '',
+    bank_details_json = {},
     opening_balance = 0,
-  } = req.body || {};
+    balance_type = 'PAYABLE',
+  } = body;
 
-  const cleanName = String(name || '').trim();
+  const cleanName = String(supplier_name || name || '').trim();
   if (!cleanName) {
     return res.status(400).json({ error: 'Supplier name is required' });
   }
 
+  const normalizedType = normalizeSupplierType(supplier_type);
+  const cleanPhone = String(mobile || phone || '').trim() || null;
+  const cleanBank = {
+    bank_name: String(bank_details_json?.bank_name || bank_name || '').trim(),
+    account_holder: String(bank_details_json?.account_holder || cleanName).trim(),
+    account_no: String(bank_details_json?.account_no || account_no || '').trim(),
+    ifsc_code: String(bank_details_json?.ifsc_code || ifsc_code || '').trim().toUpperCase(),
+    branch: String(bank_details_json?.branch || '').trim(),
+    upi_id: String(bank_details_json?.upi_id || upi_id || '').trim(),
+  };
+
   const supplierId = crypto.randomUUID();
   const openBal = Number(opening_balance) || 0;
+  const balType = String(balance_type || 'PAYABLE').toUpperCase() === 'ADVANCE' ? 'ADVANCE' : 'PAYABLE';
 
   try {
     const supplier = await withShopRls(shopId, async (client) => {
       const r = await client.query(
         `INSERT INTO suppliers (
-           id, shop_id, parent_supplier_id, name, branch_name, supplier_type,
-           gstin, pan, msme_udyam_no, state, city, phone, email, address,
-           credit_days, bank_name, account_no, ifsc_code, upi_id,
-           opening_balance, current_balance, is_active
+           id, shop_id, parent_supplier_id, name, supplier_name, branch_name, supplier_type,
+           contact_person, gstin, pan, msme_udyam_no, state, city, pincode,
+           phone, mobile, whatsapp, email, address, credit_days,
+           bank_name, account_no, ifsc_code, upi_id, bank_details_json,
+           opening_balance, current_balance, balance_type, is_active, sync_status
          )
          VALUES (
-           $1, $2, $3, $4, $5, $6,
-           $7, $8, $9, $10, $11, $12, $13, $14,
-           $15, $16, $17, $18, $19,
-           $20, $20, TRUE
+           $1, $2, $3, $4, $4, $5, $6,
+           $7, $8, $9, $10, $11, $12, $13,
+           $14, $14, $15, $16, $17, $18,
+           $19, $20, $21, $22, $23::jsonb,
+           $24, $24, $25, TRUE, 'PENDING'
          )
          RETURNING *`,
         [
@@ -124,21 +161,26 @@ async function createSupplier(req, res) {
           parent_supplier_id || null,
           cleanName,
           String(branch_name || '').trim() || null,
-          supplier_type,
+          normalizedType,
+          String(contact_person || '').trim() || null,
           String(gstin || '').trim().toUpperCase() || null,
           String(pan || '').trim().toUpperCase() || null,
           String(msme_udyam_no || '').trim().toUpperCase() || null,
           String(state || 'Maharashtra').trim(),
           String(city || '').trim() || null,
-          String(phone || '').trim() || null,
+          String(pincode || '').trim() || null,
+          cleanPhone,
+          String(whatsapp || '').trim() || cleanPhone,
           String(email || '').trim() || null,
           String(address || '').trim() || null,
           Number(credit_days) || 45,
-          String(bank_name || '').trim() || null,
-          String(account_no || '').trim() || null,
-          String(ifsc_code || '').trim().toUpperCase() || null,
-          String(upi_id || '').trim() || null,
+          cleanBank.bank_name || null,
+          cleanBank.account_no || null,
+          cleanBank.ifsc_code || null,
+          cleanBank.upi_id || null,
+          JSON.stringify(cleanBank),
           openBal.toFixed(2),
+          balType,
         ]
       );
 
@@ -150,17 +192,24 @@ async function createSupplier(req, res) {
             [shopId, firmId]
           );
           if (accRes.rows[0]?.id) {
+            const desc = `Opening Balance (${cleanName})`;
             await client.query(
-              `INSERT INTO ledger_entries (id, shop_id, firm_id, account_id, entry_date, reference_type, reference_id, debit_amount, credit_amount, description)
-               VALUES ($1, $2, $3, $4, CURRENT_DATE, 'SUPPLIER_OPENING', $5, 0, $6, $7)`,
+              `INSERT INTO ledger_entries (
+                 id, shop_id, firm_id, account_id, financial_year,
+                 party_type, party_id, entry_date, reference_type, reference_id,
+                 debit_amount, credit_amount, description, narration
+               )
+               VALUES ($1, $2, $3, $4, $5, 'SUPPLIER', $6, CURRENT_DATE, 'SUPPLIER_OPENING', $6, $7, $8, $9, $9)`,
               [
                 crypto.randomUUID(),
                 shopId,
                 firmId,
                 accRes.rows[0].id,
+                currentIndianFy(),
                 supplierId,
-                openBal.toFixed(2),
-                `Opening Balance (${cleanName})`,
+                balType === 'ADVANCE' ? openBal.toFixed(2) : '0.00',
+                balType === 'PAYABLE' ? openBal.toFixed(2) : '0.00',
+                desc,
               ]
             );
           }
@@ -174,7 +223,7 @@ async function createSupplier(req, res) {
     return res.status(201).json({ supplier });
   } catch (err) {
     console.error('createSupplier error:', err);
-    return res.status(500).json({ error: 'Failed to create supplier' });
+    return res.status(500).json({ error: err.message || 'Failed to create supplier' });
   }
 }
 
@@ -192,10 +241,21 @@ async function updateSupplier(req, res) {
       if (existing.rows.length === 0) return null;
       const curr = existing.rows[0];
 
+      const cleanName =
+        body.supplier_name !== undefined || body.name !== undefined
+          ? String(body.supplier_name ?? body.name ?? '').trim() || curr.supplier_name || curr.name
+          : curr.supplier_name || curr.name;
+      const cleanPhone =
+        body.mobile !== undefined || body.phone !== undefined
+          ? String(body.mobile ?? body.phone ?? '').trim() || null
+          : curr.mobile || curr.phone;
+      const normalizedType = normalizeSupplierType(body.supplier_type || curr.supplier_type);
+
       const r = await client.query(
         `UPDATE suppliers
          SET parent_supplier_id = $1,
              name = $2,
+             supplier_name = $2,
              branch_name = $3,
              supplier_type = $4,
              gstin = $5,
@@ -204,6 +264,7 @@ async function updateSupplier(req, res) {
              state = $8,
              city = $9,
              phone = $10,
+             mobile = $10,
              email = $11,
              address = $12,
              credit_days = $13,
@@ -211,14 +272,15 @@ async function updateSupplier(req, res) {
              account_no = $15,
              ifsc_code = $16,
              upi_id = $17,
-             updated_at = NOW()
+             updated_at = NOW(),
+             sync_status = 'PENDING'
          WHERE id = $18 AND shop_id = $19
          RETURNING *`,
         [
           body.parent_supplier_id !== undefined ? body.parent_supplier_id || null : curr.parent_supplier_id,
-          body.name !== undefined ? String(body.name).trim() : curr.name,
+          cleanName,
           body.branch_name !== undefined ? String(body.branch_name || '').trim() || null : curr.branch_name,
-          body.supplier_type || curr.supplier_type,
+          normalizedType,
           body.gstin !== undefined ? String(body.gstin || '').trim().toUpperCase() || null : curr.gstin,
           body.pan !== undefined ? String(body.pan || '').trim().toUpperCase() || null : curr.pan,
           body.msme_udyam_no !== undefined
@@ -226,7 +288,7 @@ async function updateSupplier(req, res) {
             : curr.msme_udyam_no,
           body.state !== undefined ? String(body.state).trim() : curr.state,
           body.city !== undefined ? String(body.city || '').trim() || null : curr.city,
-          body.phone !== undefined ? String(body.phone || '').trim() || null : curr.phone,
+          cleanPhone,
           body.email !== undefined ? String(body.email || '').trim() || null : curr.email,
           body.address !== undefined ? String(body.address || '').trim() || null : curr.address,
           body.credit_days !== undefined ? Number(body.credit_days) : curr.credit_days,
@@ -321,11 +383,16 @@ async function mapSupplierBrand(req, res) {
         const bRes = await client.query(`SELECT company_id FROM brands WHERE id = $1`, [brand_id]);
         resolvedCompanyId = bRes.rows[0]?.company_id || null;
       }
+      if (!resolvedCompanyId) {
+        const err = new Error('Selected brand or company not found');
+        err.statusCode = 404;
+        throw err;
+      }
 
       const r = await client.query(
-        `INSERT INTO supplier_brand_map (id, shop_id, supplier_id, company_id, brand_id)
-         VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (shop_id, supplier_id, brand_id) DO UPDATE SET company_id = EXCLUDED.company_id
+        `INSERT INTO supplier_brand_map (id, shop_id, supplier_id, company_id, brand_id, is_active)
+         VALUES ($1, $2, $3, $4, $5, TRUE)
+         ON CONFLICT (shop_id, supplier_id, company_id, brand_id) DO UPDATE SET is_active = TRUE, updated_at = NOW()
          RETURNING *`,
         [mapId, shopId, id, resolvedCompanyId, brand_id]
       );
