@@ -631,6 +631,269 @@ async function switchShop(req, res) {
   }
 }
 
+async function startFreeTrial(req, res) {
+  const client = await pool.connect();
+  const ownerId = crypto.randomUUID();
+  const shopId = crypto.randomUUID();
+  const firmId = crypto.randomUUID();
+  const userId = crypto.randomUUID();
+  const licenseId = crypto.randomUUID();
+
+  try {
+    await client.query('BEGIN');
+
+    const randSuffix = crypto.randomBytes(3).toString('hex').toUpperCase();
+    const shopCode = `CSM-DEMO-${randSuffix}`;
+    const demoPhone = `999${Math.floor(1000000 + Math.random() * 8999999)}`;
+    const passwordHash = await bcrypt.hash('Demo@123', 10);
+
+    await client.query(
+      `INSERT INTO owners (id, full_name, email, phone, password_hash)
+       VALUES ($1, 'Demo Owner', NULL, $2, $3)`,
+      [ownerId, demoPhone, passwordHash]
+    );
+
+    const shopRes = await client.query(
+      `INSERT INTO shops (
+         id, owner_id, name, code, phone, city, state, state_code, shop_type, gst_status, account_type, demo_seeded
+       )
+       VALUES ($1, $2, 'Demo Cycle Mart', $3, $4, 'Pune', 'Maharashtra', '27', 'Retail', 'Regular', 'TRIAL_DEMO', TRUE)
+       RETURNING id, owner_id, name, code AS shop_code, phone, city, state, state_code, shop_type, gst_status, account_type, demo_seeded, created_at`,
+      [shopId, ownerId, shopCode, demoPhone]
+    );
+    const shop = shopRes.rows[0];
+
+    await client.query("SELECT set_config('app.current_shop_id', $1, true)", [shopId]);
+
+    const firmRes = await client.query(
+      `INSERT INTO firms (id, owner_id, legal_name, trade_name, gst_registration_type, gstin, state, state_code, address)
+       VALUES ($1, $2, 'Demo Cycle Mart', 'Demo Cycle Mart', 'REGULAR', '27AABCD1234F1Z5', 'Maharashtra', '27', 'Pune, Maharashtra')
+       RETURNING id, legal_name, trade_name, gst_registration_type, gstin, state, state_code`,
+      [firmId, ownerId]
+    );
+    const firm = firmRes.rows[0];
+
+    await client.query(
+      `INSERT INTO shop_firm_map (id, shop_id, firm_id, is_default)
+       VALUES ($1, $2, $3, TRUE)`,
+      [crypto.randomUUID(), shopId, firmId]
+    );
+
+    await client.query(
+      `INSERT INTO roles (name, description, permissions)
+       VALUES ('OWNER', 'Full access across shop & firms', '{"all": true}'::jsonb)
+       ON CONFLICT (name) DO NOTHING`
+    );
+    const roleRes = await client.query(`SELECT id, name FROM roles WHERE name = 'OWNER' LIMIT 1`);
+    const role = roleRes.rows[0];
+
+    const userRes = await client.query(
+      `INSERT INTO users (id, shop_id, owner_id, role_id, full_name, username, phone, password_hash)
+       VALUES ($1, $2, $3, $4, 'Demo Owner', $5, $5, $6)
+       RETURNING id, shop_id, owner_id, full_name, username, phone`,
+      [userId, shopId, ownerId, role.id, demoPhone, passwordHash]
+    );
+    const user = userRes.rows[0];
+
+    await client.query(
+      `INSERT INTO user_shop_access (id, user_id, shop_id, role_id, is_default)
+       VALUES ($1, $2, $3, $4, TRUE)`,
+      [crypto.randomUUID(), userId, shopId, role.id]
+    );
+
+    await client.query(
+      `INSERT INTO accounts (id, shop_id, firm_id, name, account_name, account_type, opening_balance, current_balance, is_default)
+       VALUES ($1, $2, $3, 'Main Cash Counter', 'Main Cash Counter', 'CASH', 25000, 25000, TRUE),
+              ($4, $2, $3, 'Shop UPI QR', 'Shop UPI QR', 'UPI', 15000, 15000, FALSE)`,
+      [crypto.randomUUID(), shopId, firmId, crypto.randomUUID()]
+    );
+
+    const licenseKey = `CPRO-TRIAL-${randSuffix.slice(0, 4)}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const licenseRes = await client.query(
+      `INSERT INTO licenses (
+         id, owner_id, shop_id, license_key, plan_name, plan_type, status,
+         trial_starts_at, trial_ends_at, start_date, expiry_date, max_users, max_devices
+       )
+       VALUES ($1, $2, $3, $4, 'TRIAL_7D', 'TRIAL_7D', 'ACTIVE', NOW(), NOW() + INTERVAL '7 days', NOW(), NOW() + INTERVAL '7 days', 3, 2)
+       RETURNING *`,
+      [licenseId, ownerId, shopId, licenseKey]
+    );
+
+    // Pre-seed Demo Company Catalog, Stock Units (with Frame Numbers), Supplier & Customer
+    const catBikeId = crypto.randomUUID();
+    const catEBikeId = crypto.randomUUID();
+    await client.query(
+      `INSERT INTO categories (id, shop_id, name, is_e_cycle_category, is_active)
+       VALUES ($1, $3, 'Standard Bicycles', FALSE, TRUE),
+              ($2, $3, 'Electric Cycles (E-Cycles)', TRUE, TRUE)`,
+      [catBikeId, catEBikeId, shopId]
+    );
+
+    const compId = crypto.randomUUID();
+    await client.query(
+      `INSERT INTO companies (id, shop_id, name, is_active) VALUES ($1, $2, 'CyclePro Demo Brands', TRUE)`,
+      [compId, shopId]
+    );
+
+    const bHeroId = crypto.randomUUID();
+    const bFireId = crypto.randomUUID();
+    const bTataId = crypto.randomUUID();
+    await client.query(
+      `INSERT INTO brands (id, shop_id, company_id, name, is_active)
+       VALUES ($1, $4, $5, 'Hero', TRUE),
+              ($2, $4, $5, 'Firefox', TRUE),
+              ($3, $4, $5, 'Tata Stryder', TRUE)`,
+      [bHeroId, bFireId, bTataId, shopId, compId]
+    );
+
+    const m1Id = crypto.randomUUID();
+    const m2Id = crypto.randomUUID();
+    const m3Id = crypto.randomUUID();
+    await client.query(
+      `INSERT INTO cycle_models (
+         id, shop_id, company_id, brand_id, category_id, name,
+         is_e_cycle, is_electric, hsn_code, gst_rate, warranty_months, unit_uqc,
+         variant_size, variant_color, gear_type, is_active
+       )
+       VALUES
+         ($1, $4, $5, $6, $9, 'Hero Sprint 26T', FALSE, FALSE, '87120010', 5.00, 12, 'PCS', '26T', 'Neon Red', 'SINGLE_SPEED', TRUE),
+         ($2, $4, $5, $7, $9, 'Firefox Bad Attitude 29T', FALSE, FALSE, '87120010', 12.00, 12, 'PCS', '29T', 'Matte Black', 'MULTI_GEAR', TRUE),
+         ($3, $4, $5, $8, $10, 'Tata Stryder E-Cycle', TRUE, TRUE, '87116010', 5.00, 24, 'PCS', '27.5T', 'Electric Blue', 'ELECTRIC', TRUE)`,
+      [m1Id, m2Id, m3Id, shopId, compId, bHeroId, bFireId, bTataId, catBikeId, catEBikeId]
+    );
+
+    const v1Id = crypto.randomUUID();
+    const v2Id = crypto.randomUUID();
+    const v3Id = crypto.randomUUID();
+    await client.query(
+      `INSERT INTO cycle_variants (
+         id, shop_id, model_id, size, wheel_size, color, sku_code, sku,
+         mrp, default_selling_price, min_stock_alert, is_active
+       )
+       VALUES
+         ($1, $4, $5, '26T', '26T', 'Neon Red', 'DEMO-HERO-26T', 'DEMO-HERO-26T', 9500, 8800, 2, TRUE),
+         ($2, $4, $6, '29T', '29T', 'Matte Black', 'DEMO-FIRE-29T', 'DEMO-FIRE-29T', 24500, 22900, 2, TRUE),
+         ($3, $4, $7, '27.5T', '27.5T', 'Electric Blue', 'DEMO-TATA-ECYCLE', 'DEMO-TATA-ECYCLE', 34999, 32500, 1, TRUE)`,
+      [v1Id, v2Id, v3Id, shopId, m1Id, m2Id, m3Id]
+    );
+
+    await client.query(
+      `INSERT INTO cycle_units (
+         id, shop_id, firm_id, variant_id, frame_number, hsn_code,
+         battery_no, charger_no, motor_no, battery_serial, charger_serial, motor_serial,
+         purchase_price, gst_amount, transport_cost, fitting_cost, lock_bell_cost, accessories_cost,
+         mrp, selling_price, condition, status, notes
+       )
+       VALUES
+         ($1, $5, $6, $7, $10, '87120010', NULL, NULL, NULL, NULL, NULL, NULL, 7100, 355, 150, 100, 150, 150, 9500, 8800, 'NEW', 'AVAILABLE', 'Demo Seeded Unit'),
+         ($2, $5, $6, $7, $11, '87120010', NULL, NULL, NULL, NULL, NULL, NULL, 7100, 355, 150, 100, 150, 150, 9500, 8800, 'NEW', 'AVAILABLE', 'Demo Seeded Unit'),
+         ($3, $5, $6, $8, $12, '87120010', NULL, NULL, NULL, NULL, NULL, NULL, 18500, 2220, 200, 150, 150, 150, 24500, 22900, 'NEW', 'AVAILABLE', 'Demo Seeded Unit'),
+         ($4, $5, $6, $9, $13, '87116010', 'BAT-DEMO-901', 'CHG-DEMO-901', 'MOT-DEMO-901', 'BAT-DEMO-901', 'CHG-DEMO-901', 'MOT-DEMO-901', 26500, 1325, 300, 200, 200, 200, 34999, 32500, 'NEW', 'AVAILABLE', 'Demo Seeded E-Cycle')`,
+      [
+        crypto.randomUUID(),
+        crypto.randomUUID(),
+        crypto.randomUUID(),
+        crypto.randomUUID(),
+        shopId,
+        firmId,
+        v1Id,
+        v2Id,
+        v3Id,
+        `DEMO-${randSuffix}-01`,
+        `DEMO-${randSuffix}-02`,
+        `DEMO-${randSuffix}-03`,
+        `DEMO-${randSuffix}-E4`,
+      ]
+    );
+
+    await client.query(
+      `INSERT INTO suppliers (id, shop_id, name, phone, city, state, state_code, supplier_type, is_active)
+       VALUES ($1, $2, 'Bharat Cycle Distributors (Demo)', '9820011223', 'Mumbai', 'Maharashtra', '27', 'DISTRIBUTOR', TRUE)`,
+      [crypto.randomUUID(), shopId]
+    );
+
+    await client.query(
+      `INSERT INTO customers (id, shop_id, name, full_name, phone, mobile, city, state, is_active)
+       VALUES ($1, $2, 'Aarav Kulkarni (Demo)', 'Aarav Kulkarni (Demo)', '9822011223', '9822011223', 'Pune', 'Maharashtra', TRUE)`,
+      [crypto.randomUUID(), shopId]
+    );
+
+    await client.query('COMMIT');
+
+    const token = signAuthToken({
+      userId,
+      ownerId,
+      shopId,
+      firmId,
+      role: 'OWNER',
+    });
+
+    return res.status(201).json({
+      token,
+      user: { ...user, role: 'OWNER' },
+      active_shop: shop,
+      active_firm_id: firm.id,
+      license: licenseRes.rows[0],
+      demo_seeded: true,
+    });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    console.error('startFreeTrial error:', err);
+    return res.status(500).json({ error: 'Failed to start instant free trial' });
+  } finally {
+    client.release();
+  }
+}
+
+async function convertTrialToRegistered(req, res) {
+  const { shop_id: shopId, role } = req.user;
+  if (role !== 'OWNER') {
+    return res.status(403).json({ error: 'Only Owner can convert a trial shop into a registered shop' });
+  }
+  const {
+    shop_name,
+    city = 'Pune',
+    state = 'Maharashtra',
+    gst_status = 'Regular',
+    gstin = '',
+    phone = '',
+  } = req.body || {};
+
+  const cleanName = String(shop_name || '').trim();
+  if (!cleanName) {
+    return res.status(400).json({ error: 'shop_name is required to register your shop' });
+  }
+  const stateCode = STATE_CODE_MAP[state] || '27';
+  const cleanGstin = gst_status === 'Non-GST' ? null : String(gstin || '').trim().toUpperCase() || null;
+
+  try {
+    const shop = await withShopRls(shopId, async (client) => {
+      const r = await client.query(
+        `UPDATE shops
+         SET name = $1,
+             legal_name = $1,
+             city = $2,
+             state = $3,
+             state_code = $4,
+             gst_status = $5,
+             gstin = $6,
+             phone = COALESCE(NULLIF($7, ''), phone),
+             account_type = 'REGISTERED',
+             updated_at = NOW()
+         WHERE id = $8
+         RETURNING id, name, code AS shop_code, city, state, gst_status, gstin, account_type`,
+        [cleanName, String(city).trim(), String(state).trim(), stateCode, gst_status, cleanGstin, String(phone || '').trim(), shopId]
+      );
+      return r.rows[0] || null;
+    });
+    if (!shop) return res.status(404).json({ error: 'Shop not found' });
+    return res.json({ shop });
+  } catch (err) {
+    console.error('convertTrialToRegistered error:', err);
+    return res.status(500).json({ error: 'Failed to convert trial shop' });
+  }
+}
+
 module.exports = {
   sendOtp,
   verifyOtp,
@@ -639,4 +902,6 @@ module.exports = {
   getMe,
   requestShopClosure,
   switchShop,
+  startFreeTrial,
+  convertTrialToRegistered,
 };

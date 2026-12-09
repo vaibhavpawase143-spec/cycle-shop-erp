@@ -96,6 +96,8 @@ async function getOverview(req, res) {
       pool.query(
         `SELECT
            COUNT(*)::int AS total_shops,
+           COUNT(*) FILTER (WHERE COALESCE(s.account_type, 'REGISTERED') = 'REGISTERED')::int AS actual_registered_shops_count,
+           COUNT(*) FILTER (WHERE s.account_type = 'TRIAL_DEMO')::int AS trial_demo_shops_count,
            COUNT(*) FILTER (WHERE l.plan_type = 'TRIAL_7D' AND l.status IN ('TRIAL', 'ACTIVE'))::int AS active_trials,
            COUNT(*) FILTER (WHERE l.plan_type != 'TRIAL_7D' AND l.status = 'ACTIVE')::int AS active_paid_licenses
          FROM shops s
@@ -125,6 +127,8 @@ async function getOverview(req, res) {
     return res.json({
       kpis: {
         total_shops: kpiRes.rows[0]?.total_shops || 0,
+        actual_registered_shops_count: kpiRes.rows[0]?.actual_registered_shops_count || 0,
+        trial_demo_shops_count: kpiRes.rows[0]?.trial_demo_shops_count || 0,
         active_trials: kpiRes.rows[0]?.active_trials || 0,
         active_paid_licenses: kpiRes.rows[0]?.active_paid_licenses || 0,
         pending_approvals: pendingRes.rows[0]?.pending_approvals || 0,
@@ -141,11 +145,12 @@ async function getOverview(req, res) {
 async function listShops(req, res) {
   const search = String(req.query.search || '').trim();
   const status = String(req.query.status || '').trim().toUpperCase() || null;
+  const accountType = String(req.query.account_type || '').trim().toUpperCase() || null;
 
   try {
     const r = await pool.query(
       `SELECT s.id, s.code AS shop_code, s.name AS shop_name, s.city, s.state,
-              s.gst_status, s.status, s.created_at,
+              s.gst_status, s.status, s.account_type, s.demo_seeded, s.created_at,
               o.full_name AS owner_name, o.phone AS owner_mobile,
               l.plan_type, COALESCE(l.expiry_date, l.trial_ends_at) AS expiry_date,
               l.status AS license_status
@@ -153,16 +158,17 @@ async function listShops(req, res) {
        JOIN owners o ON o.id = s.owner_id
        LEFT JOIN licenses l ON l.shop_id = s.id
        WHERE ($1::varchar IS NULL OR s.status = $1::varchar)
+         AND ($2::varchar IS NULL OR COALESCE(s.account_type, 'REGISTERED') = $2::varchar)
          AND (
-           $2 = ''
-           OR s.name ILIKE '%' || $2 || '%'
-           OR s.code ILIKE '%' || $2 || '%'
-           OR o.full_name ILIKE '%' || $2 || '%'
-           OR o.phone ILIKE '%' || $2 || '%'
-           OR COALESCE(s.state, '') ILIKE '%' || $2 || '%'
+           $3 = ''
+           OR s.name ILIKE '%' || $3 || '%'
+           OR s.code ILIKE '%' || $3 || '%'
+           OR o.full_name ILIKE '%' || $3 || '%'
+           OR o.phone ILIKE '%' || $3 || '%'
+           OR COALESCE(s.state, '') ILIKE '%' || $3 || '%'
          )
        ORDER BY s.created_at DESC`,
-      [status, search]
+      [status, accountType, search]
     );
     return res.json({ shops: r.rows });
   } catch (err) {

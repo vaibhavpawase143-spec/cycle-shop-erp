@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Lock, Phone, AlertCircle, ArrowRight } from 'lucide-react';
+import { Lock, Phone, AlertCircle, ArrowRight, Sparkles } from 'lucide-react';
 import AuthLayout from '../components/AuthLayout';
 import apiClient from '../api/client';
 
@@ -9,7 +9,22 @@ export default function LoginPage() {
   const [mobile, setMobile] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
+  const [trialLoading, setTrialLoading] = useState(false);
   const [error, setError] = useState('');
+
+  async function handleStartFreeTrial() {
+    setError('');
+    setTrialLoading(true);
+    try {
+      const { data } = await apiClient.post('/auth/start-free-trial');
+      localStorage.setItem('token', data.token);
+      navigate('/dashboard', { replace: true });
+    } catch (err) {
+      setError(err.response?.data?.error || 'Could not launch instant demo trial.');
+    } finally {
+      setTrialLoading(false);
+    }
+  }
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -40,6 +55,24 @@ export default function LoginPage() {
           <span>{error}</span>
         </div>
       )}
+
+      <div className="mb-6 rounded-xl border border-indigo-200 bg-indigo-50/70 p-4 space-y-2.5">
+        <p className="text-xs font-bold text-indigo-950">
+          Want to explore CyclePro ERP immediately with zero registration?
+        </p>
+        <button
+          type="button"
+          disabled={trialLoading}
+          onClick={handleStartFreeTrial}
+          className="w-full flex items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 transition cursor-pointer shadow-xs"
+        >
+          <Sparkles className="w-4 h-4" />
+          {trialLoading ? 'Provisioning Demo Company...' : 'Start Free Trial (Instant Demo Company)'}
+        </button>
+        <p className="text-[11px] text-indigo-800 text-center">
+          Opens a pre-seeded 7-day Demo Showroom with cycles, Frame Nos., E-Cycle serials &amp; POS ready.
+        </p>
+      </div>
 
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
@@ -87,16 +120,13 @@ export default function LoginPage() {
         </button>
       </form>
 
-      <p className="mt-6 text-center text-sm text-slate-600">
-        New cycle shop owner?{' '}
-        <Link to="/register" className="font-semibold text-[#0F3D91] hover:underline">
-          Register &amp; Start 7-Day Free Trial
+      <div className="mt-6 pt-4 border-t border-slate-200 flex items-center justify-between text-xs">
+        <Link to="/register" className="text-slate-500 hover:text-[#0F3D91] hover:underline">
+          Register Actual Shop
         </Link>
-      </p>
-      <div className="mt-4 pt-4 border-t border-slate-200 text-center">
         <Link
           to="/super-admin/login"
-          className="text-xs font-semibold text-slate-500 hover:text-indigo-700 transition-colors"
+          className="font-semibold text-slate-500 hover:text-indigo-700 transition-colors"
         >
           Platform Super Admin Login &rarr;
         </Link>

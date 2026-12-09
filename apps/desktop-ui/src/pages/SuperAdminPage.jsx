@@ -49,6 +49,7 @@ export default function SuperAdminPage() {
   const [shops, setShops] = useState([]);
   const [shopSearch, setShopSearch] = useState('');
   const [shopStatusFilter, setShopStatusFilter] = useState('');
+  const [shopCategoryTab, setShopCategoryTab] = useState('REGISTERED'); // 'REGISTERED' | 'TRIAL_DEMO'
   const [approvals, setApprovals] = useState({ ownership_transfers: [], shop_closures: [] });
   const [licenseKeys, setLicenseKeys] = useState([]);
   const [newPlanType, setNewPlanType] = useState('YEARLY');
@@ -247,12 +248,16 @@ export default function SuperAdminPage() {
 
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="rounded-xl border border-slate-200 bg-white p-4">
-            <p className="text-xs font-semibold text-slate-500">Total Registered Shops</p>
-            <p className="mt-1 text-2xl font-bold text-slate-900">{kpis.total_shops}</p>
+            <p className="text-xs font-semibold text-slate-500">Actual Registered Shops</p>
+            <p className="mt-1 text-2xl font-bold text-slate-900">
+              {kpis.actual_registered_shops_count ?? kpis.total_shops}
+            </p>
           </div>
           <div className="rounded-xl border border-slate-200 bg-white p-4">
-            <p className="text-xs font-semibold text-slate-500">Active 7-Day Trials</p>
-            <p className="mt-1 text-2xl font-bold text-amber-600">{kpis.active_trials}</p>
+            <p className="text-xs font-semibold text-slate-500">Trial-Based / Demo Shops</p>
+            <p className="mt-1 text-2xl font-bold text-amber-600">
+              {kpis.trial_demo_shops_count ?? kpis.active_trials}
+            </p>
           </div>
           <div className="rounded-xl border border-slate-200 bg-white p-4">
             <p className="text-xs font-semibold text-slate-500">Active Paid Licenses</p>
@@ -292,6 +297,31 @@ export default function SuperAdminPage() {
           </div>
         ) : activeTab === 'shops' ? (
           <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShopCategoryTab('REGISTERED')}
+                className={`rounded-lg px-4 py-2 text-xs font-bold transition cursor-pointer ${
+                  shopCategoryTab === 'REGISTERED'
+                    ? 'bg-indigo-600 text-white'
+                    : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                Actual Registered Shops ({shops.filter((s) => (s.account_type || 'REGISTERED') === 'REGISTERED').length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setShopCategoryTab('TRIAL_DEMO')}
+                className={`rounded-lg px-4 py-2 text-xs font-bold transition cursor-pointer ${
+                  shopCategoryTab === 'TRIAL_DEMO'
+                    ? 'bg-amber-600 text-white'
+                    : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                Trial-Based / Demo Shops ({shops.filter((s) => s.account_type === 'TRIAL_DEMO').length})
+              </button>
+            </div>
+
             <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white p-4">
               <div className="relative flex-1 min-w-[220px]">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -335,7 +365,13 @@ export default function SuperAdminPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {shops.map((s) => (
+                  {shops
+                    .filter((s) => (s.account_type || 'REGISTERED') === shopCategoryTab)
+                    .map((s) => {
+                      const daysLeft = s.expiry_date
+                        ? Math.max(0, Math.ceil((new Date(s.expiry_date).getTime() - Date.now()) / 86400000))
+                        : 0;
+                      return (
                     <tr key={s.id}>
                       <td className="px-4 py-3">
                         <p className="font-bold text-slate-900">{s.shop_name}</p>
@@ -355,7 +391,7 @@ export default function SuperAdminPage() {
                         </span>
                         {s.expiry_date && (
                           <p className="mt-1 text-[11px] text-slate-500">
-                            Exp: {new Date(s.expiry_date).toLocaleDateString()}
+                            Exp: {new Date(s.expiry_date).toLocaleDateString()} ({daysLeft}d left)
                           </p>
                         )}
                       </td>
@@ -373,6 +409,18 @@ export default function SuperAdminPage() {
                         </span>
                       </td>
                       <td className="px-4 py-3 text-right space-x-2">
+                        {s.account_type === 'TRIAL_DEMO' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTargetShopId(s.id);
+                              setActiveTab('licenses');
+                            }}
+                            className="rounded-lg bg-indigo-600 px-3 py-1.5 font-semibold text-white hover:bg-indigo-700 cursor-pointer"
+                          >
+                            Bind License Key
+                          </button>
+                        )}
                         {s.status !== 'ACTIVE' && (
                           <button
                             type="button"
@@ -395,7 +443,8 @@ export default function SuperAdminPage() {
                         )}
                       </td>
                     </tr>
-                  ))}
+                      );
+                    })}
                 </tbody>
               </table>
             </div>

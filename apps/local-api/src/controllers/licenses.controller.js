@@ -37,7 +37,7 @@ async function getCurrentLicense(req, res) {
         [shopId]
       );
       const shopRes = await client.query(
-        `SELECT code, name FROM shops WHERE id = $1 LIMIT 1`,
+        `SELECT code, name, account_type, demo_seeded FROM shops WHERE id = $1 LIMIT 1`,
         [shopId]
       );
       const shopRow = shopRes.rows[0] || {};
@@ -61,6 +61,8 @@ async function getCurrentLicense(req, res) {
         return {
           shop_code: shopRow.code || null,
           shop_name: shopRow.name || null,
+          account_type: shopRow.account_type || 'REGISTERED',
+          demo_seeded: Boolean(shopRow.demo_seeded),
           ...supportInfo,
           license: null,
           days_remaining: 0,
@@ -97,6 +99,8 @@ async function getCurrentLicense(req, res) {
       return {
         shop_code: shopRow.code || null,
         shop_name: shopRow.name || null,
+        account_type: shopRow.account_type || 'REGISTERED',
+        demo_seeded: Boolean(shopRow.demo_seeded),
         ...supportInfo,
         license: {
           ...lic,
@@ -171,6 +175,13 @@ async function activateLicense(req, res) {
          SET is_redeemed = TRUE, redeemed_shop_id = $1, redeemed_at = NOW()
          WHERE id = $2`,
         [shopId, keyRow.id]
+      );
+
+      await client.query(
+        `UPDATE shops
+         SET account_type = 'REGISTERED', updated_at = NOW()
+         WHERE id = $1`,
+        [shopId]
       );
 
       const licRes = await client.query(

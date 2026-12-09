@@ -522,6 +522,21 @@ export default function AppShell({ children }) {
         </div>
       </header>
 
+      {/* Free Trial Demo Company Mode Banner */}
+      {!licenseInfo?.is_read_only && licenseInfo?.account_type === 'TRIAL_DEMO' && (
+        <div className="bg-indigo-600 text-white px-6 py-2 text-xs font-semibold flex flex-wrap items-center justify-between gap-2">
+          <span>
+            Free Trial — Demo Company Mode ({licenseInfo?.days_remaining ?? trialDays} day(s) left). Explore POS, stock, barcode labels &amp; reports freely.
+          </span>
+          <Link
+            to="/license"
+            className="rounded bg-white text-indigo-700 px-3 py-1 font-bold hover:bg-indigo-50"
+          >
+            Register Actual Shop / Activate License
+          </Link>
+        </div>
+      )}
+
       {/* Red Read-Only Mode Banner when License Expired */}
       {licenseInfo?.is_read_only && (
         <div className="bg-red-600 text-white px-6 py-2 text-xs font-semibold flex flex-wrap items-center justify-between gap-2">

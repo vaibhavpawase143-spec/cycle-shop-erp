@@ -41,6 +41,15 @@ function LicenseContent() {
   const [closureModalOpen, setClosureModalOpen] = useState(false);
   const [closureReason, setClosureReason] = useState('');
   const [closureSubmitting, setClosureSubmitting] = useState(false);
+  const [convertModalOpen, setConvertModalOpen] = useState(false);
+  const [convertForm, setConvertForm] = useState({
+    shop_name: '',
+    city: 'Pune',
+    state: 'Maharashtra',
+    gst_status: 'Regular',
+    gstin: '',
+  });
+  const [converting, setConverting] = useState(false);
 
   function notify(type, text) {
     setFeedback({ type, text });
@@ -159,6 +168,33 @@ function LicenseContent() {
             <CheckCircle2 className="w-4 h-4 shrink-0" />
           )}
           <span>{feedback.text}</span>
+        </div>
+      )}
+
+      {data?.account_type === 'TRIAL_DEMO' && (
+        <div className="rounded-xl border border-indigo-200 bg-indigo-50 p-4 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="text-sm font-bold text-indigo-950">Free Trial — Demo Company Mode</p>
+            <p className="text-xs text-indigo-800">
+              You are exploring a pre-seeded Demo Showroom. Convert to your Actual Registered Shop or activate a License Key anytime.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setConvertModalOpen(true)}
+              className="rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 cursor-pointer"
+            >
+              Register Actual Shop
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('activate')}
+              className="rounded-lg border border-indigo-300 bg-white px-3.5 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 cursor-pointer"
+            >
+              Activate License Key
+            </button>
+          </div>
         </div>
       )}
 
@@ -483,6 +519,98 @@ function LicenseContent() {
               </div>
             </form>
           </div>
+        </div>
+      )}
+
+      {convertModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <form
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl space-y-3 text-xs"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setConverting(true);
+              try {
+                await apiClient.post('/auth/convert-trial-to-registered', convertForm);
+                setConvertModalOpen(false);
+                await loadLicense();
+                notify('success', 'Your shop has been converted to an Actual Registered Shop!');
+              } catch (err) {
+                notify('error', err.response?.data?.error || 'Failed to register shop');
+              } finally {
+                setConverting(false);
+              }
+            }}
+          >
+            <div className="flex items-start justify-between">
+              <h3 className="text-base font-bold text-slate-900">Register Actual Shop</h3>
+              <button type="button" onClick={() => setConvertModalOpen(false)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Actual Shop Name *</label>
+              <input
+                type="text"
+                required
+                value={convertForm.shop_name}
+                onChange={(e) => setConvertForm({ ...convertForm, shop_name: e.target.value })}
+                placeholder="e.g. Patil Cycle Showroom"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">City</label>
+                <input
+                  type="text"
+                  value={convertForm.city}
+                  onChange={(e) => setConvertForm({ ...convertForm, city: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">State</label>
+                <input
+                  type="text"
+                  value={convertForm.state}
+                  onChange={(e) => setConvertForm({ ...convertForm, state: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">GST Status</label>
+                <select
+                  value={convertForm.gst_status}
+                  onChange={(e) => setConvertForm({ ...convertForm, gst_status: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 bg-white"
+                >
+                  <option value="Regular">Regular</option>
+                  <option value="Composition">Composition</option>
+                  <option value="Non-GST">Non-GST</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">GSTIN (Optional)</label>
+                <input
+                  type="text"
+                  maxLength={15}
+                  value={convertForm.gstin}
+                  onChange={(e) => setConvertForm({ ...convertForm, gstin: e.target.value.toUpperCase() })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono uppercase"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setConvertModalOpen(false)} className="rounded-lg border border-slate-300 px-4 py-2 font-semibold text-slate-700 cursor-pointer">
+                Cancel
+              </button>
+              <button type="submit" disabled={converting} className="rounded-lg bg-indigo-600 px-4 py-2 font-semibold text-white cursor-pointer">
+                {converting ? 'Saving...' : 'Convert to Registered Shop'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>
