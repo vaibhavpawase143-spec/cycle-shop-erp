@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Bell, Database, MessageSquare, Save, ShieldCheck, Sliders, Trash2, X } from 'lucide-react';
+import { AlertTriangle, Bell, CheckCircle2, Database, Lock, MessageSquare, Save, ShieldCheck, Sliders, Trash2, X } from 'lucide-react';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { SETTINGS_COMPONENT_STRINGS } from '../../i18n/settingsComponentStrings';
 
@@ -278,15 +278,22 @@ export function AdvancedDiagnosticsPanel({
   advanced,
   systemInfo,
   canManage,
+  isOwner = false,
   onSave,
   onClearSyncCache,
   onRefreshSystemInfo,
+  onResetTransactionalData,
   saving,
 }) {
   const { language } = useLanguage();
   const s = SETTINGS_COMPONENT_STRINGS[language] || SETTINGS_COMPONENT_STRINGS.en;
   const [form, setForm] = useState(advanced || {});
   const [dangerModal, setDangerModal] = useState(false);
+  const [resetModalOpen, setResetModalOpen] = useState(false);
+  const [confirmText, setConfirmText] = useState('');
+  const [ownerPassword, setOwnerPassword] = useState('');
+  const [resetSubmitting, setResetSubmitting] = useState(false);
+  const [resetError, setResetError] = useState('');
 
   useEffect(() => {
     setForm(advanced || {});
@@ -463,6 +470,137 @@ export function AdvancedDiagnosticsPanel({
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Owner-Only Safe Transactional Data Clean / Reset */}
+      {isOwner && (
+        <div className="bg-white border-2 border-amber-300 rounded-xl p-5 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-amber-200 pb-3">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-5 h-5 text-amber-600" />
+                <h3 className="text-base font-bold text-slate-900">{s.dataMgmtTitle}</h3>
+              </div>
+              <p className="text-xs text-slate-600">{s.dataMgmtSubtitle}</p>
+            </div>
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 text-[11px] font-semibold text-emerald-800">
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+              {s.autoBackupBadge}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+            <div className="rounded-lg border border-rose-200 bg-rose-50/70 p-3 space-y-1">
+              <div className="font-bold text-rose-900">{s.willClearTitle}</div>
+              <p className="text-rose-800 leading-relaxed">{s.willClearList}</p>
+            </div>
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 space-y-1">
+              <div className="font-bold text-emerald-900 flex items-center gap-1">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                {s.willPreserveTitle}
+              </div>
+              <p className="text-emerald-800 leading-relaxed">{s.willPreserveList}</p>
+            </div>
+          </div>
+
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => {
+                setResetError('');
+                setConfirmText('');
+                setOwnerPassword('');
+                setResetModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-4 py-2 text-xs font-bold text-white hover:bg-rose-700 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              {s.cleanDataBtn}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {resetModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!onResetTransactionalData) return;
+              setResetError('');
+              setResetSubmitting(true);
+              try {
+                await onResetTransactionalData({
+                  confirmation_text: confirmText.trim(),
+                  current_password: ownerPassword,
+                });
+                setResetModalOpen(false);
+                setConfirmText('');
+                setOwnerPassword('');
+              } catch (err) {
+                setResetError(err.response?.data?.error || err.message || 'Reset failed');
+              } finally {
+                setResetSubmitting(false);
+              }
+            }}
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Lock className="w-4 h-4 text-rose-600" />
+                <h3 className="font-bold text-slate-900 text-sm">{s.resetModalTitle}</h3>
+              </div>
+              <button type="button" onClick={() => setResetModalOpen(false)} className="cursor-pointer">
+                <X className="w-4 h-4 text-slate-400" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 text-xs">
+              <p className="text-slate-600 leading-relaxed">{s.resetModalWarn}</p>
+              {resetError && (
+                <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-rose-700 font-medium">
+                  {resetError}
+                </div>
+              )}
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">{s.typeResetLabel}</label>
+                <input
+                  type="text"
+                  required
+                  value={confirmText}
+                  onChange={(e) => setConfirmText(e.target.value)}
+                  placeholder="RESET"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono uppercase"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">{s.ownerPasswordLabel}</label>
+                <input
+                  type="password"
+                  required
+                  value={ownerPassword}
+                  onChange={(e) => setOwnerPassword(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                />
+              </div>
+            </div>
+            <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setResetModalOpen(false)}
+                className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                {s.cancelBtn}
+              </button>
+              <button
+                type="submit"
+                disabled={resetSubmitting || confirmText.trim() !== 'RESET' || !ownerPassword}
+                className="px-4 py-2 rounded-lg bg-rose-600 text-white text-xs font-bold hover:bg-rose-700 disabled:opacity-50 cursor-pointer"
+              >
+                {resetSubmitting ? s.resettingBtn : s.confirmResetBtn}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

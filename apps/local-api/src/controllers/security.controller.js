@@ -183,7 +183,7 @@ async function uploadToGoogleDrive(config, shopCode, fileName, fileBuffer) {
 
 async function performEncryptedBackupAndCloudUpload(
   client,
-  { shopId, userId, firmId, backupType, triggerSource, ipAddress }
+  { shopId, userId, firmId, backupType, triggerSource, ipAddress, filePrefix = 'cyclepro' }
 ) {
   const shopRes = await client.query(`SELECT code, name FROM shops WHERE id = $1 LIMIT 1`, [shopId]);
   const shopCode = shopRes.rows[0]?.code || shopId.slice(0, 8);
@@ -270,7 +270,8 @@ async function performEncryptedBackupAndCloudUpload(
   fs.mkdirSync(shopBackupDir, { recursive: true });
 
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const fileName = `cyclepro_${shopCode}_${stamp}.enc`;
+  const safePrefix = String(filePrefix || 'cyclepro').replace(/[^a-zA-Z0-9_-]/g, '');
+  const fileName = `${safePrefix}_${shopCode}_${stamp}.enc`;
   const filePath = path.join(shopBackupDir, fileName);
   fs.writeFileSync(filePath, encryptedBuf);
 

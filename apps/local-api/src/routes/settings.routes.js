@@ -26,5 +26,6 @@ router.put('/user-preferences', controller.saveUserPreferences);
 // Diagnostics & Local Printer Detection
 router.get('/system-info', controller.getSystemInfo);
 router.post('/system-info/clear-cache', controller.clearSyncCache);
+router.post('/reset-transactional-data', controller.resetTransactionalData);
 
 module.exports = router;

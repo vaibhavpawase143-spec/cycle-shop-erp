@@ -351,6 +351,7 @@ function SettingsContent({ reloadProfile }) {
               advanced={shopSettings?.advanced}
               systemInfo={systemInfo}
               canManage={canManage}
+              isOwner={Boolean(access?.is_owner)}
               saving={saving}
               onSave={(patch) => runAction(() => updateShopSection('advanced', patch))}
               onRefreshSystemInfo={() => loadSystemInfo()}
@@ -361,6 +362,19 @@ function SettingsContent({ reloadProfile }) {
                   return res;
                 }, strings.syncCachePurged)
               }
+              onResetTransactionalData={async ({ confirmation_text, current_password }) => {
+                const { data } = await apiClient.post('/settings/reset-transactional-data', {
+                  confirmation_text,
+                  current_password,
+                });
+                setError('');
+                setNotice(
+                  `${data.message} (${data.backup_file})`
+                );
+                await Promise.all([refreshSettings(), loadSystemInfo()]);
+                if (typeof reloadProfile === 'function') await reloadProfile();
+                return data;
+              }}
             />
           )}
         </section>
