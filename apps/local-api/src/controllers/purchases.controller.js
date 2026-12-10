@@ -391,25 +391,22 @@ async function createPurchase(req, res) {
         paidAmt <= 0 ? 'UNPAID' : paidAmt >= totalAmount ? 'PAID' : 'PARTIAL';
 
       // 1. Insert Purchase header
-      const balanceAmt = Math.max(0, totalAmount - paidAmt);
       const pRes = await client.query(
         `INSERT INTO purchases (
-           id, shop_id, firm_id, supplier_id, internal_pur_no, invoice_number, supplier_invoice_no,
+           id, shop_id, firm_id, supplier_id, internal_pur_no, invoice_number,
            purchase_date, invoice_date, credit_days, due_date, shipped_to_address,
            place_of_supply, reverse_charge, irn, ack_no, ack_date, eway_bill_no,
-           gst_mode, subtotal, taxable_amount, gst_total, cgst_total, sgst_total, igst_total,
-           cgst_amount, sgst_amount, igst_amount,
-           transport_total, freight_forwarding_charges, total_amount, grand_total, paid_amount, balance_amount,
-           payment_terms, payment_status, notes, created_by
+           gst_mode, subtotal, gst_total, cgst_total, sgst_total, igst_total,
+           transport_total, freight_forwarding_charges, total_amount, paid_amount,
+           payment_status, notes, created_by
          )
          VALUES (
-           $1, $2, $3, $4, $5, $6, $6,
+           $1, $2, $3, $4, $5, $6,
            $7::date, $7::date, $8, $9::date, $10,
            $11, $12, $13, $14, $15::date, $16,
-           $17, $18, $18, $19, $20, $21, $22,
-           $20, $21, $22,
-           $23, $24, $25, $25, $26, $27,
-           $28, $29, $30, $31
+           $17, $18, $19, $20, $21, $22,
+           $23, $24, $25, $26,
+           $27, $28, $29
          )
          RETURNING *`,
         [
@@ -439,8 +436,6 @@ async function createPurchase(req, res) {
           Number(freight_forwarding_charges) || 0,
           totalAmount.toFixed(2),
           paidAmt.toFixed(2),
-          balanceAmt.toFixed(2),
-          paidAmt >= totalAmount ? 'Cash' : 'Credit',
           paymentStatus,
           String(notes || '').trim() || null,
           userId,
@@ -465,15 +460,15 @@ async function createPurchase(req, res) {
         await client.query(
           `INSERT INTO purchase_items (
              id, shop_id, purchase_id, variant_id, hsn_code, unit_uqc,
-             quantity, invoiced_qty, received_qty, unit_price, purchase_rate, discount_percent,
+             quantity, invoiced_qty, received_qty, unit_price, discount_percent,
              gst_rate, gst_amount, cgst_amount, sgst_amount, igst_amount,
-             transport_cost_per_unit, fitting_cost_per_unit, accessories_cost_per_unit, total_amount, line_total
+             transport_cost_per_unit, fitting_cost_per_unit, accessories_cost_per_unit, total_amount
            )
            VALUES (
              $1, $2, $3, $4, $5, 'PCS',
-             $6, $6, $7, $8, $8, $9,
+             $6, $6, $7, $8, $9,
              $10, $11, $12, $13, $14,
-             $15, $16, $17, $18, $18
+             $15, $16, $17, $18
            )`,
           [
             itemId,

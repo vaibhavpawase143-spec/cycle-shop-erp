@@ -2,12 +2,10 @@ const crypto = require('crypto');
 const { withShopRls } = require('../middleware/authRls');
 
 function normalizeSupplierType(raw) {
-  const upper = String(raw || 'Distributor').trim().toUpperCase();
-  if (upper === 'MANUFACTURER') return 'Manufacturer';
-  if (upper === 'DISTRIBUTOR') return 'Distributor';
-  if (upper === 'WHOLESALER') return 'Wholesaler';
-  if (upper === 'IMPORTER') return 'Importer';
-  return 'Other';
+  const upper = String(raw || 'DISTRIBUTOR').trim().toUpperCase();
+  if (upper === 'MANUFACTURER') return 'MANUFACTURER';
+  if (upper === 'WHOLESALER') return 'WHOLESALER';
+  return 'DISTRIBUTOR';
 }
 
 function currentIndianFy() {
@@ -121,6 +119,10 @@ async function createSupplier(req, res) {
   if (!cleanName) {
     return res.status(400).json({ error: 'Supplier name is required' });
   }
+  const cleanGstin = String(gstin || '').trim().toUpperCase();
+  if (cleanGstin && !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(cleanGstin)) {
+    return res.status(400).json({ error: 'Valid 15-character GSTIN is required' });
+  }
 
   const normalizedType = normalizeSupplierType(supplier_type);
   const cleanPhone = String(mobile || phone || '').trim() || null;
@@ -141,18 +143,18 @@ async function createSupplier(req, res) {
     const supplier = await withShopRls(shopId, async (client) => {
       const r = await client.query(
         `INSERT INTO suppliers (
-           id, shop_id, parent_supplier_id, name, supplier_name, branch_name, supplier_type,
-           contact_person, gstin, pan, msme_udyam_no, state, city, pincode,
-           phone, mobile, whatsapp, email, address, credit_days,
-           bank_name, account_no, ifsc_code, upi_id, bank_details_json,
-           opening_balance, current_balance, balance_type, is_active, sync_status
+           id, shop_id, parent_supplier_id, name, branch_name, supplier_type,
+           gstin, pan, msme_udyam_no, state, city,
+           phone, email, address, credit_days,
+           bank_name, account_no, ifsc_code, upi_id,
+           opening_balance, current_balance, is_active
          )
          VALUES (
-           $1, $2, $3, $4, $4, $5, $6,
-           $7, $8, $9, $10, $11, $12, $13,
-           $14, $14, $15, $16, $17, $18,
-           $19, $20, $21, $22, $23::jsonb,
-           $24, $24, $25, TRUE, 'PENDING'
+           $1, $2, $3, $4, $5, $6,
+           $7, $8, $9, $10, $11,
+           $12, $13, $14, $15,
+           $16, $17, $18, $19,
+           $20, $20, TRUE
          )
          RETURNING *`,
         [
@@ -162,15 +164,12 @@ async function createSupplier(req, res) {
           cleanName,
           String(branch_name || '').trim() || null,
           normalizedType,
-          String(contact_person || '').trim() || null,
-          String(gstin || '').trim().toUpperCase() || null,
+          cleanGstin || null,
           String(pan || '').trim().toUpperCase() || null,
           String(msme_udyam_no || '').trim().toUpperCase() || null,
           String(state || 'Maharashtra').trim(),
           String(city || '').trim() || null,
-          String(pincode || '').trim() || null,
           cleanPhone,
-          String(whatsapp || '').trim() || cleanPhone,
           String(email || '').trim() || null,
           String(address || '').trim() || null,
           Number(credit_days) || 45,
@@ -178,9 +177,7 @@ async function createSupplier(req, res) {
           cleanBank.account_no || null,
           cleanBank.ifsc_code || null,
           cleanBank.upi_id || null,
-          JSON.stringify(cleanBank),
           openBal.toFixed(2),
-          balType,
         ]
       );
 
@@ -255,7 +252,6 @@ async function updateSupplier(req, res) {
         `UPDATE suppliers
          SET parent_supplier_id = $1,
              name = $2,
-             supplier_name = $2,
              branch_name = $3,
              supplier_type = $4,
              gstin = $5,
@@ -264,7 +260,6 @@ async function updateSupplier(req, res) {
              state = $8,
              city = $9,
              phone = $10,
-             mobile = $10,
              email = $11,
              address = $12,
              credit_days = $13,
@@ -272,8 +267,7 @@ async function updateSupplier(req, res) {
              account_no = $15,
              ifsc_code = $16,
              upi_id = $17,
-             updated_at = NOW(),
-             sync_status = 'PENDING'
+             updated_at = NOW()
          WHERE id = $18 AND shop_id = $19
          RETURNING *`,
         [

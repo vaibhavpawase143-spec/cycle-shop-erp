@@ -1123,7 +1123,7 @@ async function runCoreReport(req, res) {
           [shopIds, fromDate, toDate, firmId]
         );
         const cogsSum = await client.query(
-          `SELECT COALESCE(SUM(COALESCE(cu.landing_cost, cu.purchase_price, 0) * COALESCE(sitem.quantity, sitem.qty, 1)), 0) AS total_cogs
+          `SELECT COALESCE(SUM(COALESCE(NULLIF(cu.landing_cost, 0), NULLIF(cu.purchase_price, 0), 0) * COALESCE(sitem.quantity, sitem.qty, 1)), 0) AS total_cogs
            FROM sales_items sitem
            JOIN sales_invoices si ON si.id = COALESCE(sitem.sales_invoice_id, sitem.invoice_id)
            LEFT JOIN cycle_units cu ON cu.id = sitem.cycle_unit_id

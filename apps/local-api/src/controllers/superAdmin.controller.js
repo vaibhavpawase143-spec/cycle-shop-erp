@@ -186,6 +186,9 @@ async function updateShopStatus(req, res) {
   const status = String(req.body?.status || '').trim().toUpperCase();
   const { super_admin_id: adminId } = req.superAdmin;
 
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(id || ''))) {
+    return res.status(400).json({ error: 'Invalid shop ID' });
+  }
   if (!['ACTIVE', 'SUSPENDED', 'CLOSED'].includes(status)) {
     return res.status(400).json({ error: 'status must be ACTIVE, SUSPENDED, or CLOSED' });
   }
@@ -195,7 +198,7 @@ async function updateShopStatus(req, res) {
     await client.query('BEGIN');
     const r = await client.query(
       `UPDATE shops
-       SET status = $1, is_active = ($1 = 'ACTIVE'), updated_at = NOW()
+       SET status = $1::varchar, is_active = ($1::text = 'ACTIVE'), updated_at = NOW()
        WHERE id = $2
        RETURNING id, code AS shop_code, name AS shop_name, status`,
       [status, id]

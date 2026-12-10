@@ -181,7 +181,8 @@ function calculateSalesTotals({
   const cardAmt = Math.max(0, toNumber(splitPayments.card_amount || 0));
 
   const totalCollectedNow = toNumber(cashAmt + upiAmt + bankAmt + cardAmt);
-  const totalSettled = toNumber(Math.min(grandTotal, advAdj + totalCollectedNow));
+  const rawTotalSettled = toNumber(advAdj + totalCollectedNow);
+  const totalSettled = toNumber(Math.min(grandTotal, rawTotalSettled));
   const balanceAmount = toNumber(Math.max(0, grandTotal - totalSettled));
   const paymentStatus = balanceAmount === 0 && grandTotal > 0 ? 'PAID' : totalSettled > 0 ? 'PARTIAL' : 'UNPAID';
 
@@ -212,6 +213,7 @@ function calculateSalesTotals({
     upi_amount: upiAmt,
     bank_amount: bankAmt,
     card_amount: cardAmt,
+    raw_total_settled: rawTotalSettled,
     paid_amount: totalSettled,
     balance_amount: balanceAmount,
     payment_status: paymentStatus,
@@ -785,9 +787,9 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
       throw err;
     }
 
-    if (calc.paid_amount + calc.advance_adjusted > calc.grand_total + 0.01) {
+    if (calc.raw_total_settled > calc.grand_total + 0.01) {
       const err = new Error(
-        `Total paid amount (₹${(calc.paid_amount + calc.advance_adjusted).toFixed(2)}) cannot exceed Grand Total (₹${calc.grand_total.toFixed(2)})`
+        `Total paid amount (₹${calc.raw_total_settled.toFixed(2)}) cannot exceed Grand Total (₹${calc.grand_total.toFixed(2)})`
       );
       err.statusCode = 400;
       throw err;
