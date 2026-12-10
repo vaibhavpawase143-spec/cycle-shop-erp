@@ -149,20 +149,34 @@ const WALKTHROUGH_MODULES = [
   },
 ];
 
+const API_ORIGIN = (apiClient.defaults.baseURL || 'http://localhost:5000/api').replace(/\/api\/?$/, '');
+
+function resolveHelpVideoUrl(url) {
+  if (!url) return '';
+  if (/^https?:\/\//i.test(url) || url.startsWith('data:') || url.startsWith('blob:')) {
+    return url;
+  }
+  if (url.startsWith('/')) {
+    return `${API_ORIGIN}${url}`;
+  }
+  return url;
+}
+
 function getEmbedInfo(url) {
-  if (!url) return { kind: 'none', src: '' };
-  const ytMatch = url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/)([A-Za-z0-9_-]{6,})/);
+  const resolvedUrl = resolveHelpVideoUrl(url);
+  if (!resolvedUrl) return { kind: 'none', src: '' };
+  const ytMatch = resolvedUrl.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/)([A-Za-z0-9_-]{6,})/);
   if (ytMatch) {
     return { kind: 'iframe', src: `https://www.youtube.com/embed/${ytMatch[1]}?autoplay=1` };
   }
-  const driveMatch = url.match(/drive\.google\.com\/file\/d\/([^/]+)/);
+  const driveMatch = resolvedUrl.match(/drive\.google\.com\/file\/d\/([^/]+)/);
   if (driveMatch) {
     return { kind: 'iframe', src: `https://drive.google.com/file/d/${driveMatch[1]}/preview` };
   }
-  if (/\.(mp4|webm|ogg)(\?.*)?$/i.test(url)) {
-    return { kind: 'video', src: url };
+  if (/\.(mp4|webm|ogg|mov)(\?.*)?$/i.test(resolvedUrl) || resolvedUrl.includes('/uploads/help-videos/') || resolvedUrl.includes('/bundled-help-videos/')) {
+    return { kind: 'video', src: resolvedUrl };
   }
-  return { kind: 'external', src: url };
+  return { kind: 'external', src: resolvedUrl };
 }
 
 export default function HelpAndGuidePage() {
@@ -173,11 +187,23 @@ export default function HelpAndGuidePage() {
   const [downloadingManual, setDownloadingManual] = useState(false);
   const [manualNotice, setManualNotice] = useState('');
   const [activeVideo, setActiveVideo] = useState(null);
+  const [videoLangByModule, setVideoLangByModule] = useState({});
+
+  function getModuleVideoLang(modId) {
+    return videoLangByModule[modId] || (language === 'mr' ? 'mr' : 'en');
+  }
+
+  function setModuleVideoLang(modId, nextLang) {
+    setVideoLangByModule((prev) => ({
+      ...prev,
+      [modId]: nextLang === 'mr' ? 'mr' : 'en',
+    }));
+  }
 
   useEffect(() => {
     let mounted = true;
     apiClient
-      .get('/system/help-resources')
+      .get(`/system/help-resources?lang=${language || 'en'}`)
       .then((res) => {
         if (mounted) setResources(res.data || null);
       })
@@ -190,7 +216,7 @@ export default function HelpAndGuidePage() {
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [language]);
 
   async function handleOpenUserManual() {
     setManualNotice('');
@@ -230,9 +256,9 @@ export default function HelpAndGuidePage() {
     }
   }
 
-  const videoMap = {};
+  const videoResourceMap = {};
   for (const v of resources?.videos || []) {
-    videoMap[v.id] = v.video_url;
+    videoResourceMap[v.id] = v;
   }
 
   return (
@@ -330,15 +356,15 @@ export default function HelpAndGuidePage() {
             </div>
             <div className="text-xs text-slate-600 space-y-1">
               <p className="flex items-center gap-1.5">
-                <Phone className="w-3.5 h-3.5 text-slate-400" />
-                <span>{resources?.support?.phone || '+91 90000 00000'}</span>
+                <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                <span>{resources?.support?.phone || '7666084107, 9604231760, 9699353648'}</span>
               </p>
               <p className="flex items-center gap-1.5">
-                <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
-                <span>WhatsApp: {resources?.support?.whatsapp || '+91 90000 00000'}</span>
+                <MessageCircle className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span>WhatsApp: {resources?.support?.whatsapp || '7666084107, 9604231760, 9699353648'}</span>
               </p>
               <p className="flex items-center gap-1.5">
-                <Mail className="w-3.5 h-3.5 text-slate-400" />
+                <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                 <span>{resources?.support?.email || 'admin@cyclepro.in'}</span>
               </p>
             </div>
@@ -348,9 +374,17 @@ export default function HelpAndGuidePage() {
         {/* 7 Module Walkthrough Cards */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {WALKTHROUGH_MODULES.map((mod) => {
-            const videoUrl = videoMap[mod.id] || null;
             const steps = mr ? mod.stepsMr : mod.stepsEn;
             const title = mr ? mod.titleMr : mod.titleEn;
+            const cardVideoLang = getModuleVideoLang(mod.id);
+            const modResource = videoResourceMap[mod.id];
+            const enUrl = modResource?.videos_by_lang?.en?.url || modResource?.video_url_en || null;
+            const mrUrl = modResource?.videos_by_lang?.mr?.url || modResource?.video_url_mr || null;
+            const selectedEntryUrl =
+              modResource?.videos_by_lang?.[cardVideoLang]?.url ||
+              (cardVideoLang === 'mr' ? mrUrl : enUrl) ||
+              modResource?.video_url ||
+              null;
 
             return (
               <div
@@ -366,42 +400,65 @@ export default function HelpAndGuidePage() {
                     </span>
                   </div>
 
-                  {/* Video Player / Ready-to-Attach Banner */}
-                  {videoUrl ? (
-                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-2 text-xs font-semibold text-emerald-800">
-                        <Video className="w-4 h-4 text-emerald-600 shrink-0" />
-                        <span>{mr ? 'रेकॉर्ड केलेला डेमो व्हिडिओ उपलब्ध आहे' : 'Recorded Demo Video Available'}</span>
+                  {/* Video Player & Video Voice Language Selector */}
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-emerald-800">
+                      <Video className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>
+                        {cardVideoLang === 'mr'
+                          ? mr
+                            ? 'मराठी गाईड व्हिडिओ तयार आहे'
+                            : 'Marathi Guide Video Ready'
+                          : mr
+                            ? 'English गाईड व्हिडिओ तयार आहे'
+                            : 'English Walkthrough Video Ready'}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <div
+                        className="inline-flex items-center rounded-lg border border-slate-200 bg-white p-0.5 shadow-2xs"
+                        role="group"
+                        aria-label={mr ? 'व्हिडिओ आवाज भाषा' : 'Video Voice Language'}
+                      >
+                        {[
+                          { key: 'en', label: 'EN' },
+                          { key: 'mr', label: 'मराठी' },
+                        ].map((opt) => {
+                          const selected = cardVideoLang === opt.key;
+                          return (
+                            <button
+                              key={opt.key}
+                              type="button"
+                              onClick={() => setModuleVideoLang(mod.id, opt.key)}
+                              className={`rounded-md px-2.5 py-1 text-[11px] font-bold transition cursor-pointer ${
+                                selected
+                                  ? 'bg-[#0F3D91] text-white shadow-xs'
+                                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
                       </div>
+
                       <button
                         type="button"
-                        onClick={() => setActiveVideo({ title, url: videoUrl, steps, id: mod.id })}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#0c3176] cursor-pointer shrink-0"
+                        onClick={() => setActiveVideo({ id: mod.id })}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#0c3176] cursor-pointer"
                       >
                         <PlayCircle className="w-3.5 h-3.5" />
-                        {mr ? 'व्हिडिओ पहा' : 'Watch Video'}
+                        {selectedEntryUrl
+                          ? cardVideoLang === 'mr'
+                            ? 'मराठी व्हिडिओ पहा'
+                            : 'Watch English Video'
+                          : mr
+                            ? 'गाईड उघडा'
+                            : 'Watch / Preview'}
                       </button>
                     </div>
-                  ) : (
-                    <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3 py-2.5 flex items-center justify-between gap-2 text-xs text-slate-600">
-                      <div className="flex items-center gap-2">
-                        <Video className="w-4 h-4 text-slate-400 shrink-0" />
-                        <span>
-                          {mr
-                            ? `डेमो व्हिडिओ जोडण्यासाठी तयार आहे (DEMO_VIDEO_${mod.id}_URL)`
-                            : `Demo video ready to attach (DEMO_VIDEO_${mod.id}_URL)`}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setActiveVideo({ title, url: null, steps, id: mod.id })}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-[#0F3D91] hover:bg-blue-50 cursor-pointer shrink-0"
-                      >
-                        <PlayCircle className="w-3.5 h-3.5" />
-                        {mr ? 'गाईड उघडा' : 'Watch / Preview'}
-                      </button>
-                    </div>
-                  )}
+                  </div>
 
                   <ol className="space-y-1.5 text-xs text-slate-700 list-decimal list-inside">
                     {steps.map((step, i) => (
@@ -431,98 +488,147 @@ export default function HelpAndGuidePage() {
       </div>
 
       {/* Video Player Modal */}
-      {activeVideo && (
-        <div
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setActiveVideo(null);
-          }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4"
-        >
-          <div className="bg-white rounded-2xl max-w-3xl w-full overflow-hidden shadow-2xl">
-            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3">
-              <h3 className="text-sm font-bold text-slate-900 truncate">{activeVideo.title}</h3>
-              <button
-                type="button"
-                onClick={() => setActiveVideo(null)}
-                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-4 bg-slate-950">
-              {(() => {
-                if (!activeVideo.url) {
+      {activeVideo && (() => {
+        const modObj = WALKTHROUGH_MODULES.find((m) => m.id === activeVideo.id) || WALKTHROUGH_MODULES[0];
+        const modResource = videoResourceMap[modObj.id];
+        const activeModalLang = getModuleVideoLang(modObj.id);
+        const modalMr = activeModalLang === 'mr';
+        const modalTitle = modalMr ? modObj.titleMr : modObj.titleEn;
+        const modalSteps = modalMr ? modObj.stepsMr : modObj.stepsEn;
+        const chosenEntry = modResource?.videos_by_lang?.[activeModalLang];
+        const fallbackEntry = modResource?.videos_by_lang?.[activeModalLang === 'mr' ? 'en' : 'mr'];
+        const activeUrl = chosenEntry?.url || fallbackEntry?.url || null;
+        const usingFallbackLang = !chosenEntry?.url && Boolean(fallbackEntry?.url);
+
+        return (
+          <div
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setActiveVideo(null);
+            }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/75 p-4 backdrop-blur-sm"
+          >
+            <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-4xl w-full overflow-hidden shadow-2xl border border-slate-200 dark:border-slate-700">
+              <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">{modalTitle}</h3>
+                  {usingFallbackLang && (
+                    <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                      {modalMr
+                        ? 'निवडलेल्या भाषेचा व्हिडिओ नसल्याने पर्यायी भाषा चालू आहे.'
+                        : 'Selected language video missing; showing alternate language.'}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <div className="inline-flex items-center rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 border border-slate-200 dark:border-slate-700">
+                    {[
+                      { key: 'en', label: 'English' },
+                      { key: 'mr', label: 'मराठी' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={() => setModuleVideoLang(modObj.id, opt.key)}
+                        className={`rounded-md px-2.5 py-1 text-xs font-bold transition cursor-pointer ${
+                          activeModalLang === opt.key
+                            ? 'bg-[#0F3D91] text-white shadow-sm'
+                            : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveVideo(null)}
+                    className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-4 bg-slate-950">
+                {(() => {
+                  if (!activeUrl) {
+                    return (
+                      <div className="p-6 bg-slate-900 rounded-xl text-white space-y-4">
+                        <div className="flex items-center gap-2 text-amber-300 text-xs font-semibold">
+                          <Video className="w-4 h-4" />
+                          <span>
+                            {modalMr
+                              ? 'या भाषेसाठी अद्याप व्हिडिओ उपलब्ध नाही.'
+                              : 'Video is not available for this language yet.'}
+                          </span>
+                        </div>
+                        <ol className="space-y-2 text-xs text-slate-200 list-decimal list-inside">
+                          {modalSteps.map((st, idx) => (
+                            <li key={idx}>{st}</li>
+                          ))}
+                        </ol>
+                        <div className="pt-2 flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={handleOpenUserManual}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-bold text-white hover:bg-[#0c3176] cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            {modalMr ? 'युजर मॅन्युअल PDF उघडा' : 'Open User Manual (PDF)'}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  }
+                  const embed = getEmbedInfo(activeUrl);
+                  if (embed.kind === 'iframe') {
+                    return (
+                      <iframe
+                        key={embed.src}
+                        title={modalTitle}
+                        src={embed.src}
+                        className="w-full aspect-video rounded-lg"
+                        allow="autoplay; fullscreen"
+                        allowFullScreen
+                      />
+                    );
+                  }
+                  if (embed.kind === 'video') {
+                    return (
+                      <video
+                        key={embed.src}
+                        src={embed.src}
+                        controls
+                        autoPlay
+                        playsInline
+                        className="w-full aspect-video rounded-lg bg-black"
+                      />
+                    );
+                  }
                   return (
-                    <div className="p-6 bg-slate-900 rounded-xl text-white space-y-4">
-                      <div className="flex items-center gap-2 text-amber-300 text-xs font-semibold">
-                        <Video className="w-4 h-4" />
-                        <span>
-                          {mr
-                            ? `बाह्य डेमो व्हिडिओ लिंक अद्याप जोडलेली नाही (DEMO_VIDEO_${activeVideo.id}_URL).`
-                            : `External demo video URL is not attached yet (DEMO_VIDEO_${activeVideo.id}_URL in .env).`}
-                        </span>
-                      </div>
-                      <ol className="space-y-2 text-xs text-slate-200 list-decimal list-inside">
-                        {(activeVideo.steps || []).map((st, idx) => (
-                          <li key={idx}>{st}</li>
-                        ))}
-                      </ol>
-                      <div className="pt-2 flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          onClick={handleOpenUserManual}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-bold text-white hover:bg-[#0c3176] cursor-pointer"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          {mr ? 'युजर मॅन्युअल PDF उघडा' : 'Open User Manual (PDF)'}
-                        </button>
-                      </div>
+                    <div className="py-12 text-center text-white space-y-3">
+                      <p className="text-xs text-slate-300">
+                        {modalMr ? 'बाह्य लिंकवर व्हिडिओ उघडा:' : 'Open external video link:'}
+                      </p>
+                      <a
+                        href={embed.src}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-bold text-white"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        {embed.src}
+                      </a>
                     </div>
                   );
-                }
-                const embed = getEmbedInfo(activeVideo.url);
-                if (embed.kind === 'iframe') {
-                  return (
-                    <iframe
-                      title={activeVideo.title}
-                      src={embed.src}
-                      className="w-full aspect-video rounded-lg"
-                      allow="autoplay; fullscreen"
-                      allowFullScreen
-                    />
-                  );
-                }
-                if (embed.kind === 'video') {
-                  return (
-                    <video
-                      src={embed.src}
-                      controls
-                      autoPlay
-                      className="w-full aspect-video rounded-lg"
-                    />
-                  );
-                }
-                return (
-                  <div className="py-12 text-center text-white space-y-3">
-                    <p className="text-xs text-slate-300">
-                      {mr ? 'बाह्य लिंकवर व्हिडिओ उघडा:' : 'Open external video link:'}
-                    </p>
-                    <a
-                      href={embed.src}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-bold text-white"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      {embed.src}
-                    </a>
-                  </div>
-                );
-              })()}
+                })()}
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </AppShell>
   );
 }

@@ -35,6 +35,10 @@ function getAvatarsDir() {
   return path.join(getDataDir(), 'uploads', 'avatars');
 }
 
+function getHelpVideosDir() {
+  return path.join(getDataDir(), 'uploads', 'help-videos');
+}
+
 function loadAppEnv() {
   const dataEnv = path.join(getDataDir(), '.env');
   const localEnv = path.join(LOCAL_API_ROOT, '.env');
@@ -53,5 +57,6 @@ module.exports = {
   getUpdatesDir,
   getVpsVaultDir,
   getAvatarsDir,
+  getHelpVideosDir,
   loadAppEnv,
 };
