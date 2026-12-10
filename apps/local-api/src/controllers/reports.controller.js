@@ -1807,9 +1807,232 @@ async function exportReport(req, res) {
   }
 }
 
+async function runAllShopCycleOverview(req, res) {
+  const { shop_id: shopId, owner_id: ownerId } = req.user;
+  const fromDate = req.query.from_date || '2020-01-01';
+  const toDate = req.query.to_date || '2099-12-31';
+  const firmId = req.query.firm_id || null;
+  const scope = req.query.scope === 'ALL_SHOPS' ? 'ALL_SHOPS' : 'SINGLE_SHOP';
+  const statusFilter = String(req.query.status || 'ALL').trim().toUpperCase();
+  const search = String(req.query.search || '').trim();
+
+  try {
+    const result = await withShopRls(shopId, async (client) => {
+      const flags = await getPermissionFlags(client, req.user);
+      let shopIds = [shopId];
+      if (scope === 'ALL_SHOPS' && ownerId) {
+        const sRes = await client.query(`SELECT id FROM shops WHERE owner_id = $1`, [ownerId]);
+        if (sRes.rows.length > 0) shopIds = sRes.rows.map((s) => s.id);
+      }
+
+      const r = await client.query(
+        `WITH unit_lifecycle AS (
+           SELECT cu.id,
+                  cu.frame_number AS frame_no,
+                  CONCAT(b.name, ' ', cm.name, CASE WHEN COALESCE(cv.size, cv.wheel_size, '') <> '' THEN ' (' || COALESCE(cv.size, cv.wheel_size) || ')' ELSE '' END) AS brand_model,
+                  COALESCE(sup.name, 'Opening / Direct Stock') AS source_supplier,
+                  COALESCE(p.internal_pur_no, p.invoice_number, '—') AS purchase_bill_no,
+                  COALESCE(p.invoice_date::date, cu.created_at::date)::text AS purchase_date,
+                  ROUND(COALESCE(NULLIF(cu.landing_cost, 0), cu.purchase_price, 0)::numeric, 2)::float8 AS purchase_cost,
+                  CASE
+                    WHEN cu.status = 'SOLD' OR sale.invoice_id IS NOT NULL THEN 'SOLD'
+                    WHEN cu.status = 'AVAILABLE' THEN 'IN_STOCK'
+                    ELSE cu.status
+                  END AS lifecycle_status,
+                  GREATEST(0, EXTRACT(DAY FROM (COALESCE(sale.sale_date_ts, cu.sold_at, NOW()) - COALESCE(p.invoice_date::timestamp, cu.created_at))))::int AS days_in_shop,
+                  COALESCE(sale.customer_name, '—') AS destination_customer,
+                  COALESCE(sale.customer_mobile, '—') AS customer_mobile,
+                  COALESCE(sale.sale_invoice_no, '—') AS sale_invoice_no,
+                  COALESCE(sale.sale_date, '—') AS sale_date,
+                  COALESCE(sale.payment_mode, '—') AS payment_mode,
+                  CASE
+                    WHEN cu.status = 'SOLD' OR sale.invoice_id IS NOT NULL
+                      THEN ROUND(COALESCE(sale.sold_price, cu.selling_price, 0)::numeric, 2)::float8
+                    ELSE NULL
+                  END AS selling_price,
+                  ROUND(COALESCE(NULLIF(cu.mrp, 0), cu.selling_price, 0)::numeric, 2)::float8 AS expected_mrp,
+                  COALESCE(sale.sale_date::date, p.invoice_date::date, cu.created_at::date) AS filter_date
+           FROM cycle_units cu
+           JOIN cycle_variants cv ON cv.id = cu.variant_id
+           JOIN cycle_models cm ON cm.id = cv.model_id
+           JOIN brands b ON b.id = cm.brand_id
+           LEFT JOIN purchase_items pi ON pi.id = cu.purchase_item_id
+           LEFT JOIN purchases p ON p.id = COALESCE(cu.purchase_id, pi.purchase_id)
+           LEFT JOIN suppliers sup ON sup.id = p.supplier_id
+           LEFT JOIN LATERAL (
+             SELECT si.id AS invoice_id,
+                    COALESCE(si.invoice_no, si.invoice_number) AS sale_invoice_no,
+                    si.invoice_date::date::text AS sale_date,
+                    si.invoice_date::timestamp AS sale_date_ts,
+                    COALESCE(c.full_name, c.name, 'Walk-in Customer') AS customer_name,
+                    COALESCE(c.mobile, c.phone, '—') AS customer_mobile,
+                    COALESCE(sitem.line_total, sitem.total_amount, sitem.selling_price, sitem.unit_price, 0) AS sold_price,
+                    CASE
+                      WHEN COALESCE(si.paid_amount, 0) <= 0 THEN 'CREDIT'
+                      WHEN (SELECT COUNT(DISTINCT pay.payment_mode) FROM payments pay WHERE pay.shop_id = si.shop_id AND COALESCE(pay.sales_invoice_id, pay.reference_id) = si.id AND COALESCE(pay.is_active, TRUE) = TRUE) > 1 THEN 'SPLIT'
+                      ELSE COALESCE((SELECT pay.payment_mode FROM payments pay WHERE pay.shop_id = si.shop_id AND COALESCE(pay.sales_invoice_id, pay.reference_id) = si.id AND COALESCE(pay.is_active, TRUE) = TRUE LIMIT 1), 'CASH')
+                    END AS payment_mode
+             FROM sales_items sitem
+             JOIN sales_invoices si ON si.id = COALESCE(sitem.sales_invoice_id, sitem.invoice_id)
+             LEFT JOIN customers c ON c.id = si.customer_id
+             WHERE sitem.cycle_unit_id = cu.id
+               AND COALESCE(si.is_active, TRUE) = TRUE
+               AND COALESCE(si.status, 'ISSUED') <> 'CANCELLED'
+               AND COALESCE(sitem.is_active, TRUE) = TRUE
+             ORDER BY si.invoice_date DESC, si.created_at DESC
+             LIMIT 1
+           ) sale ON TRUE
+           WHERE cu.shop_id = ANY($1::uuid[])
+             AND ($2::uuid IS NULL OR cu.firm_id = $2::uuid)
+         )
+         SELECT frame_no, brand_model, source_supplier, purchase_bill_no, purchase_date, purchase_cost,
+                lifecycle_status AS status, days_in_shop, destination_customer, customer_mobile,
+                sale_invoice_no, sale_date, payment_mode, selling_price, expected_mrp,
+                CASE
+                  WHEN lifecycle_status = 'SOLD' AND selling_price IS NOT NULL
+                    THEN ROUND((selling_price - purchase_cost)::numeric, 2)::float8
+                  ELSE NULL
+                END AS net_profit,
+                CASE
+                  WHEN lifecycle_status = 'SOLD' AND selling_price IS NOT NULL AND selling_price > 0
+                    THEN ROUND((((selling_price - purchase_cost) * 100.0) / selling_price)::numeric, 2)::float8
+                  ELSE NULL
+                END AS margin_percent
+         FROM unit_lifecycle
+         WHERE filter_date BETWEEN $3::date AND $4::date
+           AND (
+             $5 = ''
+             OR frame_no ILIKE '%' || $5 || '%'
+             OR brand_model ILIKE '%' || $5 || '%'
+             OR source_supplier ILIKE '%' || $5 || '%'
+             OR destination_customer ILIKE '%' || $5 || '%'
+           )
+         ORDER BY purchase_date DESC, frame_no ASC`,
+        [shopIds, firmId, fromDate, toDate, search]
+      );
+
+      const allRows = r.rows;
+      const soldAll = allRows.filter((x) => x.status === 'SOLD');
+      const inStockAll = allRows.filter((x) => x.status === 'IN_STOCK');
+
+      const totalPurchasedQty = allRows.length;
+      const totalPurchaseCost = round2(allRows.reduce((a, x) => a + Number(x.purchase_cost || 0), 0));
+      const totalSoldQty = soldAll.length;
+      const totalSellingRevenue = round2(soldAll.reduce((a, x) => a + Number(x.selling_price || 0), 0));
+      const soldPurchaseCost = round2(soldAll.reduce((a, x) => a + Number(x.purchase_cost || 0), 0));
+      const inStockQty = inStockAll.length;
+      const inStockBlockedCost = round2(inStockAll.reduce((a, x) => a + Number(x.purchase_cost || 0), 0));
+      const realizedProfitAmount = round2(totalSellingRevenue - soldPurchaseCost);
+      const realizedProfitPercent =
+        totalSellingRevenue > 0 ? round2((realizedProfitAmount * 100) / totalSellingRevenue) : 0;
+
+      const overview_cards = {
+        total_purchased_qty: totalPurchasedQty,
+        total_purchase_cost: totalPurchaseCost,
+        total_sold_qty: totalSoldQty,
+        total_selling_revenue: totalSellingRevenue,
+        in_stock_qty: inStockQty,
+        in_stock_blocked_cost: inStockBlockedCost,
+        realized_profit_amount: realizedProfitAmount,
+        realized_profit_percent: realizedProfitPercent,
+      };
+
+      let filteredRows = allRows;
+      if (statusFilter === 'SOLD') {
+        filteredRows = allRows.filter((x) => x.status === 'SOLD');
+      } else if (statusFilter === 'IN_STOCK') {
+        filteredRows = allRows.filter((x) => x.status === 'IN_STOCK');
+      } else if (statusFilter === 'LOSS') {
+        filteredRows = allRows.filter((x) => x.status === 'SOLD' && Number(x.net_profit || 0) < 0);
+      }
+
+      const columns = [
+        { key: 'frame_no', label: 'Frame No' },
+        { key: 'brand_model', label: 'Brand & Model' },
+        { key: 'source_supplier', label: 'Source Supplier' },
+        { key: 'purchase_bill_no', label: 'Purchase Bill No' },
+        { key: 'purchase_date', label: 'Purchase Date' },
+        { key: 'purchase_cost', label: 'Purchase Cost (₹)', numeric: true },
+        { key: 'status', label: 'Status' },
+        { key: 'days_in_shop', label: 'Days in Shop', numeric: true },
+        { key: 'destination_customer', label: 'Destination Customer' },
+        { key: 'customer_mobile', label: 'Mobile' },
+        { key: 'sale_invoice_no', label: 'Sale Invoice No' },
+        { key: 'sale_date', label: 'Sale Date' },
+        { key: 'payment_mode', label: 'Payment Mode' },
+        { key: 'selling_price', label: 'Selling Price (₹)', numeric: true },
+        { key: 'net_profit', label: 'Net Profit (₹)', numeric: true },
+        { key: 'margin_percent', label: 'Margin (%)', numeric: true },
+      ];
+
+      const totPurchaseCost = round2(filteredRows.reduce((a, x) => a + Number(x.purchase_cost || 0), 0));
+      const totSellingPrice = round2(
+        filteredRows
+          .filter((x) => x.status === 'SOLD')
+          .reduce((a, x) => a + Number(x.selling_price || 0), 0)
+      );
+      const totNetProfit = round2(
+        filteredRows
+          .filter((x) => x.status === 'SOLD')
+          .reduce((a, x) => a + Number(x.net_profit || 0), 0)
+      );
+
+      const totals_row = {
+        frame_no: 'Total',
+        brand_model: `${filteredRows.length} Cycles`,
+        source_supplier: '',
+        purchase_bill_no: '',
+        purchase_date: '',
+        purchase_cost: totPurchaseCost,
+        status: '',
+        days_in_shop: '',
+        destination_customer: '',
+        customer_mobile: '',
+        sale_invoice_no: '',
+        sale_date: '',
+        payment_mode: '',
+        selling_price: totSellingPrice,
+        net_profit: totNetProfit,
+        margin_percent: totSellingPrice > 0 ? round2((totNetProfit * 100) / totSellingPrice) : '',
+      };
+
+      const masked = applyColumnMasking(
+        { summary_kpis: {}, columns, rows: filteredRows, totals_row },
+        flags
+      );
+
+      return {
+        ...masked,
+        overview_cards: flags.canViewCost && flags.canViewProfit
+          ? overview_cards
+          : {
+              total_purchased_qty: totalPurchasedQty,
+              total_sold_qty: totalSoldQty,
+              total_selling_revenue: totalSellingRevenue,
+              in_stock_qty: inStockQty,
+            },
+        meta: {
+          report_key: 'all-shop-cycle-overview',
+          scope,
+          is_offline_snapshot: scope === 'ALL_SHOPS',
+          last_synced_at: new Date().toISOString(),
+          can_view_cost: flags.canViewCost,
+          can_view_profit: flags.canViewProfit,
+        },
+      };
+    });
+
+    return res.json(result);
+  } catch (err) {
+    console.error('runAllShopCycleOverview error:', err);
+    return res.status(500).json({ error: 'Failed to load All-Shop Cycle Overview report' });
+  }
+}
+
 module.exports = {
   getCatalog,
   runCoreReport,
+  runAllShopCycleOverview,
   runCustomReport,
   listTemplates,
   saveTemplate,

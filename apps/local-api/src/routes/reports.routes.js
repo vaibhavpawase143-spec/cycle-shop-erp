@@ -3,6 +3,7 @@ const { authenticateJwt } = require('../middleware/authRls');
 const {
   getCatalog,
   runCoreReport,
+  runAllShopCycleOverview,
   runCustomReport,
   listTemplates,
   saveTemplate,
@@ -15,6 +16,7 @@ const router = express.Router();
 router.use(authenticateJwt);
 
 router.get('/catalog', getCatalog);
+router.get('/all-shop-cycle-overview', runAllShopCycleOverview);
 router.get('/run/:category/:reportKey', runCoreReport);
 router.post('/custom', runCustomReport);
 router.get('/templates', listTemplates);

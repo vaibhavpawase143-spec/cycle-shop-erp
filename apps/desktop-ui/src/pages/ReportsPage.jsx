@@ -40,6 +40,9 @@ function getDateRangePreset(preset) {
     const fyYear = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
     return { from: `${fyYear}-04-01`, to: today };
   }
+  if (preset === 'ALL_TIME') {
+    return { from: '2020-01-01', to: today };
+  }
   return { from: '2020-01-01', to: today };
 }
 
@@ -60,6 +63,8 @@ function ReportsContent({ profile }) {
   const [toDate, setToDate] = useState(getDateRangePreset('FY').to);
   const [firmId, setFirmId] = useState('');
   const [scope, setScope] = useState('SINGLE_SHOP');
+  const [overviewStatus, setOverviewStatus] = useState('ALL');
+  const [overviewSearch, setOverviewSearch] = useState('');
 
   // Saved Templates & Custom Builder
   const [templates, setTemplates] = useState([]);
@@ -121,10 +126,12 @@ function ReportsContent({ profile }) {
   }, [activeCat, activeReport, fromDate, toDate, firmId, scope]);
 
   useEffect(() => {
-    if (activeCat && activeReport) {
+    if (activeReport?.key === 'all-shop-cycle-overview') {
+      runAllShopOverview();
+    } else if (activeCat && activeReport) {
       runReport(activeCat, activeReport);
     }
-  }, [fromDate, toDate, firmId, scope]);
+  }, [fromDate, toDate, firmId, scope, overviewStatus]);
 
   function handlePresetChange(nextPreset) {
     setPreset(nextPreset);
@@ -132,6 +139,35 @@ function ReportsContent({ profile }) {
       const r = getDateRangePreset(nextPreset);
       setFromDate(r.from);
       setToDate(r.to);
+    }
+  }
+
+  async function runAllShopOverview(overrideSearch = overviewSearch, overrideStatus = overviewStatus) {
+    setActiveCat('OVERVIEW');
+    setActiveReport({
+      key: 'all-shop-cycle-overview',
+      title: t.allShopOverview?.title || 'All-Shop Cycle Overview (Source -> Sale -> Profit)',
+    });
+    setLoadingReport(true);
+    try {
+      const { data } = await apiClient.get('/reports/all-shop-cycle-overview', {
+        params: {
+          from_date: fromDate,
+          to_date: toDate,
+          firm_id: firmId || undefined,
+          scope,
+          status: overrideStatus,
+          search: overrideSearch || undefined,
+        },
+      });
+      setReportResult({
+        title: t.allShopOverview?.title || 'All-Shop Cycle Overview (Source -> Sale -> Profit)',
+        ...data,
+      });
+    } catch (err) {
+      notify('error', err.response?.data?.error || t.failedReport);
+    } finally {
+      setLoadingReport(false);
     }
   }
 
@@ -272,6 +308,7 @@ function ReportsContent({ profile }) {
             { id: 'MONTH', label: t.month },
             { id: 'QUARTER', label: t.quarter },
             { id: 'FY', label: t.fy },
+            { id: 'ALL_TIME', label: t.allTime || 'All Time' },
             { id: 'CUSTOM', label: t.custom },
           ].map((p) => (
             <button
@@ -335,7 +372,11 @@ function ReportsContent({ profile }) {
           {activeReport && (
             <button
               type="button"
-              onClick={() => runReport(activeCat, activeReport)}
+              onClick={() =>
+                activeReport.key === 'all-shop-cycle-overview'
+                  ? runAllShopOverview()
+                  : runReport(activeCat, activeReport)
+              }
               className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
             >
               {t.refresh}
@@ -388,6 +429,33 @@ function ReportsContent({ profile }) {
           ))}
         </div>
       )}
+
+      {/* Primary Overview Entry: All-Shop Cycle Overview (Source -> Sale -> Profit) */}
+      <div
+        className={`rounded-xl border p-4 flex flex-wrap items-center justify-between gap-3 transition ${
+          activeReport?.key === 'all-shop-cycle-overview'
+            ? 'border-[#0F3D91] bg-blue-50/80 ring-1 ring-[#0F3D91]/20'
+            : 'border-indigo-200 bg-gradient-to-r from-indigo-50/70 to-blue-50/50'
+        }`}
+      >
+        <div>
+          <h3 className="text-sm font-bold text-[#0F3D91]">
+            {t.allShopOverview?.title || 'All-Shop Cycle Overview (Source -> Sale -> Profit)'}
+          </h3>
+          <p className="text-xs text-slate-600 mt-0.5">
+            {t.allShopOverview?.subtitle ||
+              'Complete frame-by-frame lifecycle: where each cycle came from, where it sold, or days in stock'}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => runAllShopOverview()}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
+        >
+          <BarChart3 className="w-4 h-4" />
+          {t.allShopOverview?.openBtn || 'Open All-Shop Overview'}
+        </button>
+      </div>
 
       {/* 5 Category Tabs */}
       <div className="border-b border-slate-200 flex flex-wrap gap-6">
@@ -479,6 +547,121 @@ function ReportsContent({ profile }) {
             </div>
           </div>
 
+          {/* All-Shop Overview: 4 Lifecycle KPI Cards + Filter Pills & Search */}
+          {activeReport?.key === 'all-shop-cycle-overview' && reportResult.overview_cards && (
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                <div className="rounded-lg bg-slate-50 border border-slate-200 p-3">
+                  <p className="text-[11px] uppercase text-slate-500 font-semibold">
+                    {t.allShopOverview?.purchasedCard || 'Total Purchased'}
+                  </p>
+                  <p className="text-lg font-bold text-slate-900 mt-0.5">
+                    {reportResult.overview_cards.total_purchased_qty} PCS
+                  </p>
+                  {reportResult.overview_cards.total_purchase_cost !== undefined && (
+                    <p className="text-xs text-slate-600">
+                      ₹{Number(reportResult.overview_cards.total_purchase_cost || 0).toLocaleString('en-IN')}
+                    </p>
+                  )}
+                </div>
+                <div className="rounded-lg bg-blue-50/70 border border-blue-200 p-3">
+                  <p className="text-[11px] uppercase text-blue-700 font-semibold">
+                    {t.allShopOverview?.soldCard || 'Total Sold Revenue'}
+                  </p>
+                  <p className="text-lg font-bold text-[#0F3D91] mt-0.5">
+                    {reportResult.overview_cards.total_sold_qty} PCS
+                  </p>
+                  <p className="text-xs text-blue-800">
+                    ₹{Number(reportResult.overview_cards.total_selling_revenue || 0).toLocaleString('en-IN')}
+                  </p>
+                </div>
+                <div className="rounded-lg bg-amber-50/70 border border-amber-200 p-3">
+                  <p className="text-[11px] uppercase text-amber-800 font-semibold">
+                    {t.allShopOverview?.inStockCard || 'In Stock (Blocked Capital)'}
+                  </p>
+                  <p className="text-lg font-bold text-amber-900 mt-0.5">
+                    {reportResult.overview_cards.in_stock_qty} PCS
+                  </p>
+                  {reportResult.overview_cards.in_stock_blocked_cost !== undefined && (
+                    <p className="text-xs text-amber-800">
+                      ₹{Number(reportResult.overview_cards.in_stock_blocked_cost || 0).toLocaleString('en-IN')}
+                    </p>
+                  )}
+                </div>
+                {reportResult.overview_cards.realized_profit_amount !== undefined && (
+                  <div
+                    className={`rounded-lg border p-3 ${
+                      Number(reportResult.overview_cards.realized_profit_amount || 0) >= 0
+                        ? 'bg-emerald-50/80 border-emerald-200'
+                        : 'bg-red-50/80 border-red-200'
+                    }`}
+                  >
+                    <p className="text-[11px] uppercase text-slate-600 font-semibold">
+                      {t.allShopOverview?.profitCard || 'Realized Profit'}
+                    </p>
+                    <p
+                      className={`text-lg font-bold mt-0.5 ${
+                        Number(reportResult.overview_cards.realized_profit_amount || 0) >= 0
+                          ? 'text-emerald-700'
+                          : 'text-red-700'
+                      }`}
+                    >
+                      ₹{Number(reportResult.overview_cards.realized_profit_amount || 0).toLocaleString('en-IN')}
+                    </p>
+                    <p className="text-xs font-semibold text-slate-700">
+                      {reportResult.overview_cards.realized_profit_percent}% Margin
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { id: 'ALL', label: t.allShopOverview?.allCycles || 'All Cycles' },
+                    { id: 'SOLD', label: t.allShopOverview?.soldOnly || 'Sold Only' },
+                    { id: 'IN_STOCK', label: t.allShopOverview?.inStockOnly || 'In Stock Only' },
+                    { id: 'LOSS', label: t.allShopOverview?.lossAlert || 'Loss Alert' },
+                  ].map((pill) => (
+                    <button
+                      key={pill.id}
+                      type="button"
+                      onClick={() => setOverviewStatus(pill.id)}
+                      className={`rounded-full px-3 py-1 text-xs font-semibold border cursor-pointer ${
+                        overviewStatus === pill.id
+                          ? 'bg-[#0F3D91] text-white border-[#0F3D91]'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      {pill.label}
+                    </button>
+                  ))}
+                </div>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    runAllShopOverview(overviewSearch, overviewStatus);
+                  }}
+                  className="flex items-center gap-1.5"
+                >
+                  <input
+                    type="text"
+                    value={overviewSearch}
+                    onChange={(e) => setOverviewSearch(e.target.value)}
+                    placeholder={t.allShopOverview?.searchPlaceholder || 'Search Frame No, Brand/Model, Supplier or Customer...'}
+                    className="w-64 rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                  />
+                  <button
+                    type="submit"
+                    className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                  >
+                    Search
+                  </button>
+                </form>
+              </div>
+            </div>
+          )}
+
           {/* Summary KPIs */}
           {Object.keys(reportResult.summary_kpis || {}).length > 0 && (
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
@@ -524,11 +707,53 @@ function ReportsContent({ profile }) {
                   ) : (
                     reportResult.rows.map((row, idx) => (
                       <tr key={idx} className="hover:bg-slate-50">
-                        {reportResult.columns.map((col) => (
-                          <td key={col.key} className="px-3 py-2 text-slate-800">
-                            {row[col.key] ?? '—'}
-                          </td>
-                        ))}
+                        {reportResult.columns.map((col) => {
+                          const val = row[col.key];
+                          if (activeReport?.key === 'all-shop-cycle-overview') {
+                            if (col.key === 'net_profit' || col.key === 'margin_percent') {
+                              if (val === null || val === undefined || val === '') {
+                                return (
+                                  <td key={col.key} className="px-3 py-2 text-slate-400">
+                                    —
+                                  </td>
+                                );
+                              }
+                              const num = Number(val);
+                              return (
+                                <td
+                                  key={col.key}
+                                  className={`px-3 py-2 font-semibold ${
+                                    num >= 0 ? 'text-emerald-700' : 'text-red-700'
+                                  }`}
+                                >
+                                  {col.key === 'net_profit' ? `₹${num.toLocaleString('en-IN')}` : `${num}%`}
+                                </td>
+                              );
+                            }
+                            if (col.key === 'status') {
+                              return (
+                                <td key={col.key} className="px-3 py-2">
+                                  <span
+                                    className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                      val === 'SOLD'
+                                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                        : val === 'IN_STOCK'
+                                        ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                        : 'bg-slate-100 text-slate-700'
+                                    }`}
+                                  >
+                                    {val === 'IN_STOCK' ? `IN STOCK (${row.days_in_shop}d)` : val}
+                                  </span>
+                                </td>
+                              );
+                            }
+                          }
+                          return (
+                            <td key={col.key} className="px-3 py-2 text-slate-800">
+                              {val ?? '—'}
+                            </td>
+                          );
+                        })}
                       </tr>
                     ))
                   )}
