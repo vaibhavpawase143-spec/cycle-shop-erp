@@ -1,32 +1,102 @@
 const fs = require('fs');
 const path = require('path');
+const http = require('http');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
-const { app, BrowserWindow, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, shell } = require('electron');
 
 let mainWindow = null;
 let apiStarted = false;
 
+function getCycleProDataDir() {
+  if (process.env.CYCLEPRO_DATA_DIR) return process.env.CYCLEPRO_DATA_DIR;
+  if (app.isPackaged) {
+    // Keep persistent user data under %APPDATA%\CyclePro
+    return path.join(app.getPath('appData'), 'CyclePro');
+  }
+  return app.getPath('userData');
+}
+
+function ensureFirstLaunchEnv(dataDir) {
+  try {
+    fs.mkdirSync(dataDir, { recursive: true });
+    const targetEnv = path.join(dataDir, '.env');
+    if (!fs.existsSync(targetEnv)) {
+      const exampleCandidates = [
+        path.join(__dirname, '..', 'apps', 'local-api', '.env.example'),
+        process.resourcesPath ? path.join(process.resourcesPath, '.env.example') : null,
+      ].filter(Boolean);
+      const srcEnv = exampleCandidates.find((p) => fs.existsSync(p));
+      if (srcEnv) {
+        fs.copyFileSync(srcEnv, targetEnv);
+        console.info(`[electron] Created initial .env at ${targetEnv}`);
+      }
+    }
+  } catch (err) {
+    console.error('[electron] Failed to initialize .env:', err.message);
+  }
+}
+
 function startEmbeddedApi() {
   if (apiStarted) return;
   apiStarted = true;
-  if (app.isPackaged && !process.env.CYCLEPRO_DATA_DIR) {
-    process.env.CYCLEPRO_DATA_DIR = path.join(app.getPath('appData'), 'CyclePro');
+  const dataDir = getCycleProDataDir();
+  process.env.CYCLEPRO_DATA_DIR = dataDir;
+  if (app.isPackaged) {
+    process.env.NODE_ENV = 'production';
+    process.env.APP_VERSION = app.getVersion();
+    ensureFirstLaunchEnv(dataDir);
   }
-  if (app.isPackaged) process.env.APP_VERSION = app.getVersion();
   process.env.ELECTRON_EMBEDDED = 'true';
+
   const apiEntry = path.join(__dirname, '..', 'apps', 'local-api', 'src', 'server.js');
-  // Load local-api .env if present alongside userData or apps/local-api
   const dotenv = require(path.join(__dirname, '..', 'apps', 'local-api', 'node_modules', 'dotenv'));
-  dotenv.config({ path: path.join(process.env.CYCLEPRO_DATA_DIR, '.env') });
+  dotenv.config({ path: path.join(dataDir, '.env') });
   dotenv.config({ path: path.join(__dirname, '..', 'apps', 'local-api', '.env') });
   require(apiEntry);
+}
+
+function waitForApiHealth(timeoutMs = 20000) {
+  const port = Number(process.env.PORT || 5000);
+  const startedAt = Date.now();
+
+  return new Promise((resolve) => {
+    function ping() {
+      const req = http.get(`http://127.0.0.1:${port}/health`, (res) => {
+        res.resume();
+        if (res.statusCode && res.statusCode < 500) {
+          resolve(true);
+        } else if (Date.now() - startedAt < timeoutMs) {
+          setTimeout(ping, 300);
+        } else {
+          resolve(false);
+        }
+      });
+      req.on('error', () => {
+        if (Date.now() - startedAt < timeoutMs) {
+          setTimeout(ping, 300);
+        } else {
+          resolve(false);
+        }
+      });
+      req.setTimeout(1500, () => req.destroy());
+    }
+    ping();
+  });
+}
+
+function resolveUserManualPath() {
+  const candidates = [
+    process.resourcesPath ? path.join(process.resourcesPath, 'docs', 'CyclePro_ERP_User_Manual.pdf') : null,
+    path.join(__dirname, '..', 'docs', 'CyclePro_ERP_User_Manual.pdf'),
+  ].filter(Boolean);
+  return candidates.find((p) => fs.existsSync(p)) || null;
 }
 
 function installStagedUpdate() {
   if (!app.isPackaged || process.platform !== 'win32') return false;
 
-  const dataDir = process.env.CYCLEPRO_DATA_DIR || path.join(app.getPath('appData'), 'CyclePro');
+  const dataDir = getCycleProDataDir();
   const updatesDir = path.resolve(dataDir, 'updates');
   const stagedPath = path.join(updatesDir, 'staged.json');
   if (!fs.existsSync(stagedPath)) return false;
@@ -76,8 +146,9 @@ function installStagedUpdate() {
   }
 }
 
-function startNormalApp() {
+async function startNormalApp() {
   startEmbeddedApi();
+  await waitForApiHealth();
   createWindow();
 }
 
@@ -87,7 +158,7 @@ function createWindow() {
     height: 840,
     minWidth: 1100,
     minHeight: 700,
-    title: 'CyclePro ERP',
+    title: 'CyclePro ERP — Tech Vision',
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -112,10 +183,17 @@ function createWindow() {
   });
 }
 
+ipcMain.handle('open-user-manual', async () => {
+  const manualPath = resolveUserManualPath();
+  if (!manualPath) return { ok: false, error: 'Manual PDF not found' };
+  const errMsg = await shell.openPath(manualPath);
+  if (errMsg) return { ok: false, error: errMsg };
+  return { ok: true, path: manualPath };
+});
+
 app.whenReady().then(() => {
   if (app.isPackaged) {
-    process.env.CYCLEPRO_DATA_DIR =
-      process.env.CYCLEPRO_DATA_DIR || path.join(app.getPath('appData'), 'CyclePro');
+    process.env.CYCLEPRO_DATA_DIR = getCycleProDataDir();
     if (installStagedUpdate()) return;
   }
   startNormalApp();
@@ -131,4 +209,9 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
     app.quit();
   }
+});
+
+app.on('will-quit', () => {
+  // Ensure embedded API server & background timers terminate cleanly with the desktop app
+  setTimeout(() => process.exit(0), 250).unref();
 });

@@ -5,7 +5,6 @@ import {
   CreditCard,
   IndianRupee,
   Landmark,
-  Languages,
   Plus,
   Receipt,
   Search,
@@ -14,7 +13,7 @@ import {
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
 import { formatINR, formatINRCompact, formatIndianDate } from '../utils/formatters';
-import { LEDGER_STRINGS } from '../i18n/ledgerStrings';
+import { useLanguage } from '../i18n/LanguageContext';
 import PaymentEntryModal from '../components/ledger/PaymentEntryModal';
 import PartyLedgerTab from '../components/ledger/PartyLedgerTab';
 import CashBookDayBookTab from '../components/ledger/CashBookDayBookTab';
@@ -25,8 +24,8 @@ function LedgerContent({ activeShop }) {
   const [searchParams] = useSearchParams();
   const initialTab = searchParams.get('tab') || 'payments';
 
-  const [lang, setLang] = useState('en');
-  const t = LEDGER_STRINGS[lang];
+  const { locale, language } = useLanguage();
+  const t = locale.ledger;
   const shopId = activeShop?.id || '';
 
   const [tab, setTab] = useState(initialTab);
@@ -105,6 +104,13 @@ function LedgerContent({ activeShop }) {
   }, [loadCoreData]);
 
   useEffect(() => {
+    if (searchParams.get('receive') === '1') {
+      setPayModalMode('RECEIPT');
+      setPayModalOpen(true);
+    }
+  }, [searchParams]);
+
+  useEffect(() => {
     const timer = setTimeout(() => {
       loadPayments({ append: false, cursor: null });
     }, 180);
@@ -131,15 +137,6 @@ function LedgerContent({ activeShop }) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <button
-            type="button"
-            onClick={() => setLang((l) => (l === 'en' ? 'mr' : 'en'))}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-          >
-            <Languages className="w-3.5 h-3.5 text-[#0F3D91]" />
-            {lang === 'en' ? 'EN / मराठी' : 'मराठी / EN'}
-          </button>
-
           <button
             type="button"
             onClick={() => {
@@ -180,7 +177,7 @@ function LedgerContent({ activeShop }) {
             <IndianRupee className="w-4 h-4 text-sky-600" />
           </div>
           <p className="text-xl font-bold text-slate-900">{formatINRCompact(summary.total_customer_receivable)}</p>
-          <p className="text-[11px] text-slate-500">Customer Udhar due</p>
+          <p className="text-[11px] text-slate-500">{language === 'mr' ? 'ग्राहकाला उधारी बाकी' : 'Customer Udhar due'}</p>
         </div>
 
         <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-1">
@@ -189,7 +186,7 @@ function LedgerContent({ activeShop }) {
             <CreditCard className="w-4 h-4 text-amber-600" />
           </div>
           <p className="text-xl font-bold text-slate-900">{formatINRCompact(summary.total_supplier_payable)}</p>
-          <p className="text-[11px] text-slate-500">Vendor credit due</p>
+          <p className="text-[11px] text-slate-500">{language === 'mr' ? 'पुरवठादाराला क्रेडिट बाकी' : 'Vendor credit due'}</p>
         </div>
 
         <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-1">
@@ -205,15 +202,15 @@ function LedgerContent({ activeShop }) {
       {/* Payment Mode Collection Summary Bar */}
       <div className="bg-white rounded-xl border border-slate-200 px-4 py-3 flex flex-wrap items-center justify-between gap-4 text-xs">
         <span className="font-bold text-slate-700 uppercase tracking-wide">
-          Payment Mode Collection Summary
+          {language === 'mr' ? 'देयक माध्यम जमा सारांश' : 'Payment Mode Collection Summary'}
         </span>
         <div className="flex flex-wrap items-center gap-4">
-          <span>Cash: <strong className="text-emerald-700">{formatINR(summary.cash_collected || 0)}</strong></span>
+          <span>{language === 'mr' ? 'रोख:' : 'Cash:'} <strong className="text-emerald-700">{formatINR(summary.cash_collected || 0)}</strong></span>
           <span>UPI: <strong className="text-sky-700">{formatINR(summary.upi_collected || 0)}</strong></span>
-          <span>Card: <strong className="text-indigo-700">{formatINR(summary.card_collected || 0)}</strong></span>
-          <span>Bank: <strong className="text-slate-800">{formatINR(summary.bank_collected || 0)}</strong></span>
+          <span>{language === 'mr' ? 'कार्ड:' : 'Card:'} <strong className="text-indigo-700">{formatINR(summary.card_collected || 0)}</strong></span>
+          <span>{language === 'mr' ? 'बँक:' : 'Bank:'} <strong className="text-slate-800">{formatINR(summary.bank_collected || 0)}</strong></span>
           <span className="border-l border-slate-200 pl-3">
-            Total Collected: <strong className="text-[#0F3D91]">{formatINR(summary.total_collected || 0)}</strong>
+            {language === 'mr' ? 'एकूण जमा:' : 'Total Collected:'} <strong className="text-[#0F3D91]">{formatINR(summary.total_collected || 0)}</strong>
           </span>
         </div>
       </div>
@@ -251,7 +248,7 @@ function LedgerContent({ activeShop }) {
               <input
                 value={payQ}
                 onChange={(e) => setPayQ(e.target.value)}
-                placeholder="Search Voucher #, UTR/Ref, Customer or Supplier..."
+                placeholder={language === 'mr' ? 'व्हाउचर क्रमांक, UTR/Ref, ग्राहक किंवा पुरवठादार शोधा...' : 'Search Voucher #, UTR/Ref, Customer or Supplier...'}
                 className="w-full rounded-lg border border-slate-300 pl-8 pr-3 py-2"
               />
             </div>
@@ -261,11 +258,11 @@ function LedgerContent({ activeShop }) {
                 onChange={(e) => setPayTypeFilter(e.target.value)}
                 className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2"
               >
-                <option value="ALL">All Types</option>
-                <option value="RECEIPT">Customer Receipts</option>
-                <option value="PAYMENT">Supplier Payments</option>
-                <option value="ADVANCE">Customer Advance</option>
-                <option value="CONTRA">Contra Transfers</option>
+                <option value="ALL">{language === 'mr' ? 'सर्व प्रकार' : 'All Types'}</option>
+                <option value="RECEIPT">{language === 'mr' ? 'ग्राहक पावत्या' : 'Customer Receipts'}</option>
+                <option value="PAYMENT">{language === 'mr' ? 'पुरवठादार देयके' : 'Supplier Payments'}</option>
+                <option value="ADVANCE">{language === 'mr' ? 'ग्राहक आगाऊ' : 'Customer Advance'}</option>
+                <option value="CONTRA">{language === 'mr' ? 'आंतर-खाते हस्तांतरण' : 'Contra Transfers'}</option>
               </select>
             </div>
             <div className="md:col-span-2">
@@ -278,20 +275,20 @@ function LedgerContent({ activeShop }) {
 
           <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
             {loadingPay && payments.length === 0 ? (
-              <p className="p-10 text-center text-slate-500">Loading payments register...</p>
+              <p className="p-10 text-center text-slate-500">{language === 'mr' ? 'देयक नोंदवही लोड होत आहे...' : 'Loading payments register...'}</p>
             ) : payments.length === 0 ? (
-              <p className="p-10 text-center text-slate-400">No payments or receipts recorded yet.</p>
+              <p className="p-10 text-center text-slate-400">{language === 'mr' ? 'अजून देयके किंवा पावत्या नोंदवलेल्या नाहीत.' : 'No payments or receipts recorded yet.'}</p>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left">
                   <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase text-[11px]">
                     <tr>
-                      <th className="py-3 px-4">Voucher # &amp; Date</th>
-                      <th className="py-3 px-4">Type</th>
-                      <th className="py-3 px-4">Party</th>
-                      <th className="py-3 px-4">Account &amp; Mode</th>
-                      <th className="py-3 px-4">Ref / Remarks</th>
-                      <th className="py-3 px-4 text-right">Amount</th>
+                      <th className="py-3 px-4">{language === 'mr' ? 'व्हाउचर क्रमांक आणि तारीख' : 'Voucher # & Date'}</th>
+                      <th className="py-3 px-4">{language === 'mr' ? 'प्रकार' : 'Type'}</th>
+                      <th className="py-3 px-4">{language === 'mr' ? 'पक्ष' : 'Party'}</th>
+                      <th className="py-3 px-4">{language === 'mr' ? 'खाते आणि माध्यम' : 'Account & Mode'}</th>
+                      <th className="py-3 px-4">{language === 'mr' ? 'संदर्भ / टीप' : 'Ref / Remarks'}</th>
+                      <th className="py-3 px-4 text-right">{language === 'mr' ? 'रक्कम' : 'Amount'}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -343,7 +340,7 @@ function LedgerContent({ activeShop }) {
                   onClick={() => loadPayments({ append: true, cursor: nextCursor })}
                   className="rounded-lg border border-slate-300 px-4 py-1.5 font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
                 >
-                  Load More
+                  {language === 'mr' ? 'अधिक लोड करा' : 'Load More'}
                 </button>
               </div>
             )}

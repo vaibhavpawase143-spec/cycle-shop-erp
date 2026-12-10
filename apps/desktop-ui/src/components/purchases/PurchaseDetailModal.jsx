@@ -347,7 +347,7 @@ export default function PurchaseDetailModal({ open, onClose, purchaseId, onChang
                       min={0}
                       step="0.01"
                       value={returnAmount}
-                      onChange={(e) => setReturnAmount(e.target.value)}
+                      onChange={(e) => setReturnAmount(e.target.value.replace(/^0+(?=\d)/, ''))}
                       placeholder="Return Amount ₹"
                       className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
                     />

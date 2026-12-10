@@ -5,7 +5,6 @@ import {
   Calculator,
   FileCode2,
   FileSpreadsheet,
-  Languages,
   RefreshCw,
   Scale,
   TrendingUp,
@@ -13,6 +12,7 @@ import {
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
 import { GST_STRINGS } from '../i18n/gstStrings';
+import { useLanguage } from '../i18n/LanguageContext';
 import { formatINR } from '../utils/formatters';
 import Gstr1Tab from '../components/gst/Gstr1Tab';
 import Gstr3bTab from '../components/gst/Gstr3bTab';
@@ -36,22 +36,11 @@ function buildFyOptions() {
   );
 }
 
-function buildMonthOptions(fy) {
+function buildMonthOptions(fy, language = 'en') {
   const startYear = Number(fy.split('-')[0]);
-  const months = [
-    [4, 'Apr'],
-    [5, 'May'],
-    [6, 'Jun'],
-    [7, 'Jul'],
-    [8, 'Aug'],
-    [9, 'Sep'],
-    [10, 'Oct'],
-    [11, 'Nov'],
-    [12, 'Dec'],
-    [1, 'Jan'],
-    [2, 'Feb'],
-    [3, 'Mar'],
-  ];
+  const months = language === 'mr'
+    ? [[4,'एप्रिल'],[5,'मे'],[6,'जून'],[7,'जुलै'],[8,'ऑगस्ट'],[9,'सप्टेंबर'],[10,'ऑक्टोबर'],[11,'नोव्हेंबर'],[12,'डिसेंबर'],[1,'जानेवारी'],[2,'फेब्रुवारी'],[3,'मार्च']]
+    : [[4,'Apr'],[5,'May'],[6,'Jun'],[7,'Jul'],[8,'Aug'],[9,'Sep'],[10,'Oct'],[11,'Nov'],[12,'Dec'],[1,'Jan'],[2,'Feb'],[3,'Mar']];
   return months.map(([m, label]) => {
     const yr = m >= 4 ? startYear : startYear + 1;
     const code = `${String(m).padStart(2, '0')}-${yr}`;
@@ -62,8 +51,8 @@ function buildMonthOptions(fy) {
 function GstAccountingContent({ activeShop, activeFirm }) {
   const shopId = activeShop?.id || '';
   const firmId = activeFirm?.id || '';
-  const [lang, setLang] = useState('en');
-  const strings = GST_STRINGS[lang];
+  const { language } = useLanguage();
+  const strings = GST_STRINGS[language] || GST_STRINGS.en;
 
   const [fy, setFy] = useState(getCurrentIndianFy);
   const [period, setPeriod] = useState('FULL_FY');
@@ -84,7 +73,7 @@ function GstAccountingContent({ activeShop, activeFirm }) {
   const [auditLogs, setAuditLogs] = useState([]);
 
   const fyOptions = useMemo(() => buildFyOptions(), []);
-  const monthOptions = useMemo(() => buildMonthOptions(fy), [fy]);
+  const monthOptions = useMemo(() => buildMonthOptions(fy, language), [fy, language]);
 
   const queryParams = useMemo(() => {
     const p = { fy };
@@ -129,7 +118,7 @@ function GstAccountingContent({ activeShop, activeFirm }) {
       setTrialBalance(tbRes.data);
       setAuditLogs(audRes.data?.logs || []);
     } catch (err) {
-      setError(err?.response?.data?.message || err.message || 'Failed to load GST & Accounting data');
+      setError(err?.response?.data?.message || err.message || (language === 'mr' ? 'जीएसटी आणि लेखा माहिती लोड करता आली नाही' : 'Failed to load GST & Accounting data'));
     } finally {
       setLoading(false);
     }
@@ -153,7 +142,7 @@ function GstAccountingContent({ activeShop, activeFirm }) {
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
     } catch (err) {
-      alert(err?.response?.data?.message || err.message || 'Export failed');
+      alert(err?.response?.data?.message || err.message || (language === 'mr' ? 'निर्यात अयशस्वी' : 'Export failed'));
     } finally {
       setExportingJson(false);
     }
@@ -207,7 +196,7 @@ function GstAccountingContent({ activeShop, activeFirm }) {
   };
 
   const handleDeleteRate = async (id) => {
-    if (!window.confirm('Deactivate this HSN GST rate?')) return;
+    if (!window.confirm(language === 'mr' ? 'हा HSN जीएसटी दर निष्क्रिय करायचा?' : 'Deactivate this HSN GST rate?')) return;
     await apiClient.delete(`/gst/rates/${id}`);
     await fetchAllData();
   };
@@ -285,25 +274,16 @@ function GstAccountingContent({ activeShop, activeFirm }) {
             className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800"
           >
             <option value="FULL_FY">{strings.fullFy} (Apr–Mar)</option>
-            <option value="Q1">Q1 (Apr–Jun)</option>
-            <option value="Q2">Q2 (Jul–Sep)</option>
-            <option value="Q3">Q3 (Oct–Dec)</option>
-            <option value="Q4">Q4 (Jan–Mar)</option>
+            <option value="Q1">{language === 'mr' ? 'तिमाही १ (एप्रिल–जून)' : 'Q1 (Apr–Jun)'}</option>
+            <option value="Q2">{language === 'mr' ? 'तिमाही २ (जुलै–सप्टेंबर)' : 'Q2 (Jul–Sep)'}</option>
+            <option value="Q3">{language === 'mr' ? 'तिमाही ३ (ऑक्टोबर–डिसेंबर)' : 'Q3 (Oct–Dec)'}</option>
+            <option value="Q4">{language === 'mr' ? 'तिमाही ४ (जानेवारी–मार्च)' : 'Q4 (Jan–Mar)'}</option>
             {monthOptions.map((m) => (
               <option key={m.value} value={m.value}>
                 {m.label}
               </option>
             ))}
           </select>
-
-          <button
-            type="button"
-            onClick={() => setLang((l) => (l === 'en' ? 'mr' : 'en'))}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
-          >
-            <Languages className="w-3.5 h-3.5" />
-            {lang === 'en' ? 'मराठी' : 'EN'}
-          </button>
 
           <button
             type="button"

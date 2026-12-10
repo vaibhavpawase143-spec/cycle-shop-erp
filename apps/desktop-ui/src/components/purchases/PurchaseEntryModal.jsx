@@ -13,7 +13,10 @@ import {
 } from 'lucide-react';
 import apiClient from '../../api/client';
 import { formatINR } from '../../utils/formatters';
+import { sanitizeNumericInput } from '../../utils/numericInput';
 import { INDIAN_STATES_AND_UTS } from '../../utils/indianStates';
+import { useLanguage } from '../../i18n/LanguageContext';
+import { REMAINING_STRINGS } from '../../i18n/remainingStrings';
 
 function makeEmptyItem() {
   return {
@@ -25,10 +28,10 @@ function makeEmptyItem() {
     hsn_code: '87120010',
     invoiced_qty: 1,
     received_qty: 1,
-    list_price: 0,
-    discount_percent: 0,
-    purchase_rate: 0,
-    gst_rate: 5,
+    list_price: '',
+    discount_percent: '',
+    purchase_rate: '',
+    gst_rate: '5',
     is_electric: false,
     unitsExpanded: false,
     units: [],
@@ -46,6 +49,8 @@ export default function PurchaseEntryModal({
   models = [],
   variants = [],
 }) {
+  const { language } = useLanguage();
+  const s = REMAINING_STRINGS[language].purchases;
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -65,11 +70,11 @@ export default function PurchaseEntryModal({
     ack_no: '',
     ack_date: '',
     eway_bill_no: '',
-    discount_amount: 0,
-    freight_forwarding_charges: 0,
-    round_off: 0,
+    discount_amount: '',
+    freight_forwarding_charges: '',
+    round_off: '',
     payment_terms: 'Credit',
-    paid_amount: 0,
+    paid_amount: '',
     status: 'CONFIRMED',
     notes: '',
   });
@@ -674,8 +679,9 @@ export default function PurchaseEntryModal({
                             type="number"
                             min={1}
                             required
+                            placeholder="1"
                             value={row.invoiced_qty}
-                            onChange={(e) => updateItem(idx, { invoiced_qty: e.target.value })}
+                            onChange={(e) => updateItem(idx, { invoiced_qty: sanitizeNumericInput(e.target.value, { allowDecimal: false }) })}
                             className="w-full rounded-lg border border-slate-300 px-2 py-1.5"
                           />
                         </div>
@@ -685,8 +691,9 @@ export default function PurchaseEntryModal({
                             type="number"
                             min={0}
                             required
+                            placeholder="0"
                             value={row.received_qty}
-                            onChange={(e) => updateItem(idx, { received_qty: e.target.value })}
+                            onChange={(e) => updateItem(idx, { received_qty: sanitizeNumericInput(e.target.value, { allowDecimal: false }) })}
                             className="w-full rounded-lg border border-slate-300 px-2 py-1.5"
                           />
                         </div>
@@ -696,13 +703,15 @@ export default function PurchaseEntryModal({
                             type="number"
                             min={0}
                             step="0.01"
+                            placeholder="0.00"
                             value={row.list_price}
                             onChange={(e) => {
-                              const lp = Number(e.target.value) || 0;
+                              const clean = sanitizeNumericInput(e.target.value);
+                              const lp = Number(clean) || 0;
                               const disc = Number(row.discount_percent) || 0;
                               updateItem(idx, {
-                                list_price: e.target.value,
-                                purchase_rate: Number((lp * (1 - disc / 100)).toFixed(2)),
+                                list_price: clean,
+                                purchase_rate: clean === '' ? '' : Number((lp * (1 - disc / 100)).toFixed(2)),
                               });
                             }}
                             className="w-full rounded-lg border border-slate-300 px-2 py-1.5"
@@ -715,12 +724,14 @@ export default function PurchaseEntryModal({
                             min={0}
                             max={100}
                             step="0.01"
+                            placeholder="0"
                             value={row.discount_percent}
                             onChange={(e) => {
-                              const disc = Number(e.target.value) || 0;
+                              const clean = sanitizeNumericInput(e.target.value);
+                              const disc = Number(clean) || 0;
                               const lp = Number(row.list_price) || 0;
                               updateItem(idx, {
-                                discount_percent: e.target.value,
+                                discount_percent: clean,
                                 purchase_rate: lp > 0 ? Number((lp * (1 - disc / 100)).toFixed(2)) : row.purchase_rate,
                               });
                             }}
@@ -734,8 +745,9 @@ export default function PurchaseEntryModal({
                             min={0}
                             step="0.01"
                             required
+                            placeholder="0.00"
                             value={row.purchase_rate}
-                            onChange={(e) => updateItem(idx, { purchase_rate: e.target.value })}
+                            onChange={(e) => updateItem(idx, { purchase_rate: sanitizeNumericInput(e.target.value) })}
                             className="w-full rounded-lg border border-slate-300 px-2 py-1.5 font-semibold"
                           />
                         </div>
@@ -745,8 +757,9 @@ export default function PurchaseEntryModal({
                             type="number"
                             min={0}
                             step="0.01"
+                            placeholder="5"
                             value={row.gst_rate}
-                            onChange={(e) => updateItem(idx, { gst_rate: e.target.value })}
+                            onChange={(e) => updateItem(idx, { gst_rate: sanitizeNumericInput(e.target.value) })}
                             className="w-full rounded-lg border border-slate-300 px-2 py-1.5"
                           />
                         </div>
@@ -846,7 +859,7 @@ export default function PurchaseEntryModal({
                                       type="number"
                                       min={0}
                                       value={u.fitting_cost}
-                                      onChange={(e) => updateUnitField(idx, uIdx, 'fitting_cost', e.target.value)}
+                                      onChange={(e) => updateUnitField(idx, uIdx, 'fitting_cost', sanitizeNumericInput(e.target.value))}
                                       placeholder="Fitting ₹"
                                       title="Fitting Cost"
                                       className="rounded border border-slate-300 px-2 py-1"
@@ -855,7 +868,7 @@ export default function PurchaseEntryModal({
                                       type="number"
                                       min={0}
                                       value={u.accessories_cost}
-                                      onChange={(e) => updateUnitField(idx, uIdx, 'accessories_cost', e.target.value)}
+                                      onChange={(e) => updateUnitField(idx, uIdx, 'accessories_cost', sanitizeNumericInput(e.target.value))}
                                       placeholder="Lock/Bell ₹"
                                       title="Lock/Bell/Accessories Cost"
                                       className="rounded border border-slate-300 px-2 py-1"
@@ -1009,8 +1022,9 @@ export default function PurchaseEntryModal({
                         type="number"
                         min={0}
                         step="0.01"
+                        placeholder="0.00"
                         value={header.paid_amount}
-                        onChange={(e) => setHeader({ ...header, paid_amount: e.target.value })}
+                        onChange={(e) => setHeader({ ...header, paid_amount: sanitizeNumericInput(e.target.value) })}
                         className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
                       />
                     </div>
@@ -1038,8 +1052,9 @@ export default function PurchaseEntryModal({
                       type="number"
                       min={0}
                       step="0.01"
+                      placeholder="0.00"
                       value={header.discount_amount}
-                      onChange={(e) => setHeader({ ...header, discount_amount: e.target.value })}
+                      onChange={(e) => setHeader({ ...header, discount_amount: sanitizeNumericInput(e.target.value) })}
                       className="w-28 rounded border border-slate-300 bg-white px-2 py-1 text-right"
                     />
                   </div>
@@ -1049,8 +1064,9 @@ export default function PurchaseEntryModal({
                       type="number"
                       min={0}
                       step="0.01"
+                      placeholder="0.00"
                       value={header.freight_forwarding_charges}
-                      onChange={(e) => setHeader({ ...header, freight_forwarding_charges: e.target.value })}
+                      onChange={(e) => setHeader({ ...header, freight_forwarding_charges: sanitizeNumericInput(e.target.value) })}
                       className="w-28 rounded border border-slate-300 bg-white px-2 py-1 text-right"
                     />
                   </div>
@@ -1080,8 +1096,9 @@ export default function PurchaseEntryModal({
                     <input
                       type="number"
                       step="0.01"
+                      placeholder="0.00"
                       value={header.round_off}
-                      onChange={(e) => setHeader({ ...header, round_off: e.target.value })}
+                      onChange={(e) => setHeader({ ...header, round_off: sanitizeNumericInput(e.target.value, { allowNegative: true }) })}
                       className="w-28 rounded border border-slate-300 bg-white px-2 py-1 text-right"
                     />
                   </div>

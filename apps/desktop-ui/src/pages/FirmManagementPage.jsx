@@ -11,6 +11,8 @@ import {
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
+import { useLanguage } from '../i18n/LanguageContext';
+import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
 
 const INDIAN_STATES = [
   'Andhra Pradesh',
@@ -38,6 +40,9 @@ const INDIAN_STATES = [
 ];
 
 function FirmManagementContent({ activeFirm, reloadProfile }) {
+  const { language } = useLanguage();
+  const s = REMAINING_STRINGS[language].firm;
+  const tr = (value) => remainingText(s, value);
   const [activeTab, setActiveTab] = useState('all');
   const [firmsData, setFirmsData] = useState({
     active_firm_id: '',
@@ -151,7 +156,7 @@ function FirmManagementContent({ activeFirm, reloadProfile }) {
       });
       await fetchFirms();
       await reloadProfile();
-      setFeedback({ type: 'success', text: 'New firm created and mapped to active shop.' });
+      setFeedback({ type: 'success', text: tr("New firm created and mapped to active shop.") });
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -168,7 +173,7 @@ function FirmManagementContent({ activeFirm, reloadProfile }) {
       await apiClient.post('/firms/map', { firm_id: firmId });
       await fetchFirms();
       await reloadProfile();
-      setFeedback({ type: 'success', text: 'Firm linked to current shop.' });
+      setFeedback({ type: 'success', text: tr("Firm linked to current shop.") });
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -183,7 +188,7 @@ function FirmManagementContent({ activeFirm, reloadProfile }) {
       await apiClient.delete(`/firms/map/${firmId}`);
       await fetchFirms();
       await reloadProfile();
-      setFeedback({ type: 'success', text: 'Firm unlinked from current shop.' });
+      setFeedback({ type: 'success', text: tr("Firm unlinked from current shop.") });
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -203,7 +208,7 @@ function FirmManagementContent({ activeFirm, reloadProfile }) {
       await reloadProfile();
       setFeedback({
         type: 'success',
-        text: 'Invoice prefixes and bank details updated.',
+        text: tr("Invoice prefixes and bank details updated."),
       });
     } catch (err) {
       setFeedback({
@@ -219,19 +224,15 @@ function FirmManagementContent({ activeFirm, reloadProfile }) {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-bold text-slate-900">Firm Management</h2>
-          <p className="text-sm text-slate-500">
-            Manage legal entities, GST registrations, shop-firm mappings, and invoice series.
-          </p>
+          <h2 className="text-2xl font-bold text-slate-900">{s.title}</h2>
+          <p className="text-sm text-slate-500">{tr("Manage legal entities, GST registrations, shop-firm mappings, and invoice series.")}</p>
         </div>
         <button
           type="button"
           onClick={() => setDrawerOpen(true)}
           className="inline-flex items-center gap-2 rounded-lg bg-[#0F3D91] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
         >
-          <Plus className="w-4 h-4" />
-          Add New Firm
-        </button>
+          <Plus className="w-4 h-4" />{tr("Add New Firm")}</button>
       </div>
 
       {feedback.text && (
@@ -268,13 +269,13 @@ function FirmManagementContent({ activeFirm, reloadProfile }) {
                 : 'border-transparent text-slate-500 hover:text-slate-800'
             }`}
           >
-            {tab.label}
+            {tr(tab.label)}
           </button>
         ))}
       </div>
 
       {loading ? (
-        <div className="text-sm text-slate-500 py-8">Loading firms...</div>
+        <div className="text-sm text-slate-500 py-8">{tr("Loading firms...")}</div>
       ) : (
         <>
           {/* TAB 1: All Firms */}
@@ -301,14 +302,10 @@ function FirmManagementContent({ activeFirm, reloadProfile }) {
                       </div>
                       <div className="flex items-center gap-1.5">
                         {firm.map_is_default && (
-                          <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700">
-                            Default
-                          </span>
+                          <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700">{tr("Default")}</span>
                         )}
                         {isActive && (
-                          <span className="rounded-full bg-blue-50 border border-blue-200 px-2.5 py-0.5 text-[11px] font-semibold text-[#0F3D91]">
-                            Active
-                          </span>
+                          <span className="rounded-full bg-blue-50 border border-blue-200 px-2.5 py-0.5 text-[11px] font-semibold text-[#0F3D91]">{tr("Active")}</span>
                         )}
                       </div>
                     </div>
@@ -317,11 +314,11 @@ function FirmManagementContent({ activeFirm, reloadProfile }) {
                       <div>
                         <span className="text-slate-400 block">GSTIN</span>
                         <span className="font-medium text-slate-800">
-                          {firm.gstin || 'Unregistered / Non-GST'}
+                          {firm.gstin || tr("Unregistered / Non-GST")}
                         </span>
                       </div>
                       <div>
-                        <span className="text-slate-400 block">Prefixes (Ret / Whl / Pur)</span>
+                        <span className="text-slate-400 block">{tr("Prefixes (Ret / Whl / Pur)")}</span>
                         <span className="font-medium text-slate-800">
                           {firm.invoice_prefix_retail} / {firm.invoice_prefix_wholesale} /{' '}
                           {firm.purchase_prefix}
@@ -356,18 +353,14 @@ function FirmManagementContent({ activeFirm, reloadProfile }) {
                         onClick={() => handleUnmapFirm(firm.id)}
                         className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 cursor-pointer"
                       >
-                        <Unlink className="w-3.5 h-3.5" />
-                        Unlink from Shop
-                      </button>
+                        <Unlink className="w-3.5 h-3.5" />{tr("Unlink from Shop")}</button>
                     ) : (
                       <button
                         type="button"
                         onClick={() => handleMapFirm(firm.id)}
                         className="inline-flex items-center gap-1.5 rounded-lg border border-[#0F3D91] px-3 py-1.5 text-xs font-semibold text-[#0F3D91] hover:bg-blue-50 cursor-pointer"
                       >
-                        <Link2 className="w-3.5 h-3.5" />
-                        Link to Shop
-                      </button>
+                        <Link2 className="w-3.5 h-3.5" />{tr("Link to Shop")}</button>
                     )}
                   </div>
                 </div>
@@ -384,12 +377,10 @@ function FirmManagementContent({ activeFirm, reloadProfile }) {
               <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
                 <div className="flex items-center gap-2">
                   <FileText className="w-4 h-4 text-[#0F3D91]" />
-                  <h3 className="font-bold text-slate-900 text-sm">
-                    Configure Billing &amp; Bank Details
-                  </h3>
+                  <h3 className="font-bold text-slate-900 text-sm">{tr("Configure Billing & Bank Details")}</h3>
                 </div>
                 <select
-                  aria-label="Select Firm to Configure"
+                  aria-label={tr("Select Firm to Configure")}
                   value={configFirmId}
                   onChange={(e) => handleSelectConfigFirm(e.target.value)}
                   className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white focus:border-[#0F3D91] focus:outline-none"
@@ -404,9 +395,7 @@ function FirmManagementContent({ activeFirm, reloadProfile }) {
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Retail Invoice Prefix
-                  </label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Retail Invoice Prefix")}</label>
                   <input
                     type="text"
                     value={configForm.invoice_prefix_retail}
@@ -417,9 +406,7 @@ function FirmManagementContent({ activeFirm, reloadProfile }) {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Wholesale Invoice Prefix
-                  </label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Wholesale Invoice Prefix")}</label>
                   <input
                     type="text"
                     value={configForm.invoice_prefix_wholesale}
@@ -430,9 +417,7 @@ function FirmManagementContent({ activeFirm, reloadProfile }) {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Purchase Prefix
-                  </label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Purchase Prefix")}</label>
                   <input
                     type="text"
                     value={configForm.purchase_prefix}
@@ -446,73 +431,61 @@ function FirmManagementContent({ activeFirm, reloadProfile }) {
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Bank Name
-                  </label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Bank Name")}</label>
                   <input
                     type="text"
                     value={configForm.bank_name}
                     onChange={(e) => setConfigForm({ ...configForm, bank_name: e.target.value })}
-                    placeholder="e.g. HDFC Bank"
+                    placeholder={tr("e.g. HDFC Bank")}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#0F3D91] focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Account Number
-                  </label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Account Number")}</label>
                   <input
                     type="text"
                     value={configForm.account_no}
                     onChange={(e) => setConfigForm({ ...configForm, account_no: e.target.value })}
-                    placeholder="e.g. 50200012345678"
+                    placeholder={tr("e.g. 50200012345678")}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#0F3D91] focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    IFSC Code
-                  </label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">{tr("IFSC Code")}</label>
                   <input
                     type="text"
                     value={configForm.ifsc_code}
                     onChange={(e) =>
                       setConfigForm({ ...configForm, ifsc_code: e.target.value.toUpperCase() })
                     }
-                    placeholder="e.g. HDFC0000123"
+                    placeholder={tr("e.g. HDFC0000123")}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase focus:border-[#0F3D91] focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    UPI ID
-                  </label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">{tr("UPI ID")}</label>
                   <input
                     type="text"
                     value={configForm.upi_id}
                     onChange={(e) => setConfigForm({ ...configForm, upi_id: e.target.value })}
-                    placeholder="e.g. shop@hdfcbank"
+                    placeholder={tr("e.g. shop@hdfcbank")}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#0F3D91] focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Legal Jurisdiction City
-                  </label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Legal Jurisdiction City")}</label>
                   <input
                     type="text"
                     value={configForm.jurisdiction_city}
                     onChange={(e) =>
                       setConfigForm({ ...configForm, jurisdiction_city: e.target.value })
                     }
-                    placeholder="e.g. Pune"
+                    placeholder={tr("e.g. Pune")}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#0F3D91] focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    MSME / Udyam No.
-                  </label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">{tr("MSME / Udyam No.")}</label>
                   <input
                     type="text"
                     value={configForm.msme_udyam_no}
@@ -522,7 +495,7 @@ function FirmManagementContent({ activeFirm, reloadProfile }) {
                         msme_udyam_no: e.target.value.toUpperCase(),
                       })
                     }
-                    placeholder="e.g. UDYAM-MH-26-0012345"
+                    placeholder={tr("e.g. UDYAM-MH-26-0012345")}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase focus:border-[#0F3D91] focus:outline-none"
                   />
                 </div>
@@ -534,7 +507,7 @@ function FirmManagementContent({ activeFirm, reloadProfile }) {
                   disabled={savingConfig}
                   className="rounded-lg bg-[#0F3D91] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#0c3176] disabled:opacity-60 cursor-pointer"
                 >
-                  {savingConfig ? 'Saving...' : 'Save Billing & Bank Config'}
+                  {savingConfig ? tr("Saving...") : tr("Save Billing & Bank Config")}
                 </button>
               </div>
             </form>
@@ -548,7 +521,7 @@ function FirmManagementContent({ activeFirm, reloadProfile }) {
           <div className="w-full max-w-md bg-white h-full overflow-y-auto p-6 shadow-xl flex flex-col justify-between">
             <div>
               <div className="flex items-center justify-between pb-4 border-b border-slate-200">
-                <h3 className="text-lg font-bold text-slate-900">Add New Firm</h3>
+                <h3 className="text-lg font-bold text-slate-900">{tr("Add New Firm")}</h3>
                 <button
                   type="button"
                   onClick={() => setDrawerOpen(false)}
@@ -560,24 +533,20 @@ function FirmManagementContent({ activeFirm, reloadProfile }) {
 
               <form id="create-firm-form" onSubmit={handleCreateFirm} className="mt-5 space-y-4">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Legal Firm Name *
-                  </label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Legal Firm Name *")}</label>
                   <input
                     type="text"
                     required
                     value={newFirm.legal_name}
                     onChange={(e) => setNewFirm({ ...newFirm, legal_name: e.target.value })}
-                    placeholder="e.g. Patil E-Mobility LLP"
+                    placeholder={tr("e.g. Patil E-Mobility LLP")}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#0F3D91] focus:outline-none"
                   />
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      GST Registration Type
-                    </label>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">{tr("GST Registration Type")}</label>
                     <select
                       value={newFirm.gst_registration_type}
                       onChange={(e) =>
@@ -585,16 +554,14 @@ function FirmManagementContent({ activeFirm, reloadProfile }) {
                       }
                       className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:border-[#0F3D91] focus:outline-none"
                     >
-                      <option value="REGULAR">Regular</option>
-                      <option value="COMPOSITION">Composition</option>
-                      <option value="NON_GST">Non-GST</option>
+                      <option value="REGULAR">{tr("Regular")}</option>
+                      <option value="COMPOSITION">{tr("Composition")}</option>
+                      <option value="NON_GST">{tr("Non-GST")}</option>
                     </select>
                   </div>
 
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      State
-                    </label>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">{tr("State")}</label>
                     <select
                       value={newFirm.state}
                       onChange={(e) => setNewFirm({ ...newFirm, state: e.target.value })}
@@ -611,9 +578,7 @@ function FirmManagementContent({ activeFirm, reloadProfile }) {
 
                 {newFirm.gst_registration_type !== 'NON_GST' && (
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      15-Digit GSTIN *
-                    </label>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">{tr("15-Digit GSTIN *")}</label>
                     <input
                       type="text"
                       required
@@ -622,7 +587,7 @@ function FirmManagementContent({ activeFirm, reloadProfile }) {
                       onChange={(e) =>
                         setNewFirm({ ...newFirm, gstin: e.target.value.toUpperCase() })
                       }
-                      placeholder="27AABCP8888F1Z5"
+                      placeholder={tr("27AABCP8888F1Z5")}
                       className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase focus:border-[#0F3D91] focus:outline-none"
                     />
                   </div>
@@ -630,9 +595,7 @@ function FirmManagementContent({ activeFirm, reloadProfile }) {
 
                 <div className="grid grid-cols-3 gap-2">
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      Retail Prefix
-                    </label>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Retail Prefix")}</label>
                     <input
                       type="text"
                       value={newFirm.invoice_prefix_retail}
@@ -643,9 +606,7 @@ function FirmManagementContent({ activeFirm, reloadProfile }) {
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      Wholesale Prefix
-                    </label>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Wholesale Prefix")}</label>
                     <input
                       type="text"
                       value={newFirm.invoice_prefix_wholesale}
@@ -656,9 +617,7 @@ function FirmManagementContent({ activeFirm, reloadProfile }) {
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      Purchase Prefix
-                    </label>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Purchase Prefix")}</label>
                     <input
                       type="text"
                       value={newFirm.purchase_prefix}
@@ -671,14 +630,12 @@ function FirmManagementContent({ activeFirm, reloadProfile }) {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Registered Address
-                  </label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Registered Address")}</label>
                   <textarea
                     rows={2}
                     value={newFirm.address}
                     onChange={(e) => setNewFirm({ ...newFirm, address: e.target.value })}
-                    placeholder="Full billing address"
+                    placeholder={tr("Full billing address")}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#0F3D91] focus:outline-none"
                   />
                 </div>
@@ -690,16 +647,14 @@ function FirmManagementContent({ activeFirm, reloadProfile }) {
                 type="button"
                 onClick={() => setDrawerOpen(false)}
                 className="flex-1 rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-              >
-                Cancel
-              </button>
+              >{tr("Cancel")}</button>
               <button
                 type="submit"
                 form="create-firm-form"
                 disabled={creating}
                 className="flex-1 rounded-lg bg-[#0F3D91] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#0c3176] disabled:opacity-60 cursor-pointer"
               >
-                {creating ? 'Creating...' : 'Create Firm'}
+                {creating ? tr("Creating...") : tr("Create Firm")}
               </button>
             </div>
           </div>

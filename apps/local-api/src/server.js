@@ -1,5 +1,7 @@
-const { loadAppEnv } = require('./config/paths');
+const { loadAppEnv, getAvatarsDir } = require('./config/paths');
 loadAppEnv();
+const fs = require('fs');
+const path = require('path');
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
@@ -35,13 +37,17 @@ const ledgerRoutes = require('./routes/ledger.routes');
 const gstRoutes = require('./routes/gst.routes');
 const settingsRoutes = require('./routes/settings.routes');
 const vpsVaultRoutes = require('./routes/vpsVault.routes');
+const profileRoutes = require('./routes/profile.routes');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 5000;
 
-app.use(helmet());
+app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 app.use(cors());
 app.use(express.json({ limit: '15mb' }));
+
+fs.mkdirSync(getAvatarsDir(), { recursive: true });
+app.use('/uploads/avatars', express.static(getAvatarsDir()));
 
 app.use('/api/auth', authRoutes);
 app.use('/api/firms', authenticateJwt, enforceActiveLicense, firmsRoutes);
@@ -63,6 +69,7 @@ app.use('/api/licenses', licensesRoutes);
 app.use('/api/super-admin', superAdminRoutes);
 app.use('/api/vps-vault', express.raw({ type: 'application/octet-stream', limit: '512mb' }));
 app.use('/api/vps-vault', vpsVaultRoutes);
+app.use('/api/profile', profileRoutes);
 
 app.get('/api/system/auto-status', authenticateJwt, async (req, res) => {
   try {
@@ -97,6 +104,47 @@ app.get('/api/system/auto-status', authenticateJwt, async (req, res) => {
     console.error('auto-status error:', err);
     return res.status(500).json({ error: 'Failed to load system auto-status' });
   }
+});
+
+function resolveUserManualPath() {
+  const candidates = [
+    process.resourcesPath ? path.join(process.resourcesPath, 'docs', 'CyclePro_ERP_User_Manual.pdf') : null,
+    path.resolve(__dirname, '../../../docs/CyclePro_ERP_User_Manual.pdf'),
+    path.resolve(process.cwd(), 'docs/CyclePro_ERP_User_Manual.pdf'),
+  ].filter(Boolean);
+  return candidates.find((p) => fs.existsSync(p)) || null;
+}
+
+app.get('/api/system/help-resources', authenticateJwt, (_req, res) => {
+  const manualPath = resolveUserManualPath();
+  const videos = [1, 2, 3, 4, 5, 6, 7].map((num) => {
+    const envKey = `DEMO_VIDEO_${num}_URL`;
+    const url = String(process.env[envKey] || '').trim();
+    return { id: num, env_key: envKey, video_url: url || null };
+  });
+  return res.json({
+    brand: 'Tech Vision',
+    product: 'CyclePro ERP',
+    version: CURRENT_VERSION,
+    manual_available: Boolean(manualPath),
+    manual_endpoint: '/api/system/user-manual',
+    videos,
+    support: {
+      phone: process.env.SUPPORT_PHONE || '+91 90000 00000',
+      whatsapp: process.env.SUPPORT_WHATSAPP || '+91 90000 00000',
+      email: process.env.SUPPORT_EMAIL || 'admin@cyclepro.in',
+    },
+  });
+});
+
+app.get('/api/system/user-manual', authenticateJwt, (_req, res) => {
+  const manualPath = resolveUserManualPath();
+  if (!manualPath) {
+    return res.status(404).json({ error: 'User manual PDF not found' });
+  }
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', 'inline; filename="CyclePro_ERP_User_Manual.pdf"');
+  return res.sendFile(manualPath);
 });
 
 app.get('/health', async (_req, res) => {

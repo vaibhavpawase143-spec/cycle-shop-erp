@@ -2,8 +2,13 @@ import { useEffect, useState } from 'react';
 import { AlertCircle, CheckCircle2, RotateCcw, X } from 'lucide-react';
 import apiClient from '../../api/client';
 import { formatINR } from '../../utils/formatters';
+import { sanitizeNumericInput } from '../../utils/numericInput';
+import { useLanguage } from '../../i18n/LanguageContext';
+import { SALES_STRINGS } from '../../i18n/salesStrings';
 
 export default function SalesReturnModal({ open, onClose, invoiceId, onSaved }) {
+  const { language } = useLanguage();
+  const s = SALES_STRINGS[language] || SALES_STRINGS.en;
   const [loading, setLoading] = useState(true);
   const [invoice, setInvoice] = useState(null);
   const [cycleUnitId, setCycleUnitId] = useState('');
@@ -73,7 +78,7 @@ export default function SalesReturnModal({ open, onClose, invoiceId, onSaved }) 
           <div className="flex items-center gap-2">
             <RotateCcw className="w-4 h-4 text-[#0F3D91]" />
             <h3 className="text-sm font-bold text-slate-900">
-              Sales Return &amp; Exchange — {invoice?.invoice_no || '...'}
+              {language === 'mr' ? 'विक्री परतावा आणि बदल' : 'Sales Return & Exchange'} — {invoice?.invoice_no || '...'}
             </h3>
           </div>
           <button type="button" onClick={onClose} className="text-slate-400 hover:text-slate-700 cursor-pointer">
@@ -89,16 +94,16 @@ export default function SalesReturnModal({ open, onClose, invoiceId, onSaved }) 
         )}
 
         {loading ? (
-          <p className="text-center text-slate-500 py-8">Loading invoice items...</p>
+          <p className="text-center text-slate-500 py-8">{language === 'mr' ? 'पावतीतील वस्तू लोड होत आहेत...' : 'Loading invoice items...'}</p>
         ) : activeItems.length === 0 ? (
           <div className="text-center py-6 text-slate-500">
             <CheckCircle2 className="w-6 h-6 text-emerald-600 mx-auto mb-2" />
-            All cycle units on this invoice have already been returned or cancelled.
+            {language === 'mr' ? 'या पावतीतील सर्व सायकल नग आधीच परत केलेले किंवा रद्द केलेले आहेत.' : 'All cycle units on this invoice have already been returned or cancelled.'}
           </div>
         ) : (
           <>
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Select Cycle Unit (Frame No.) *</label>
+              <label className="block font-semibold text-slate-700 mb-1">{language === 'mr' ? 'सायकल नग निवडा (फ्रेम क्रमांक) *' : 'Select Cycle Unit (Frame No.) *'}</label>
               <select
                 required
                 value={cycleUnitId}
@@ -119,52 +124,53 @@ export default function SalesReturnModal({ open, onClose, invoiceId, onSaved }) 
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Inspection Condition</label>
+                <label className="block font-semibold text-slate-700 mb-1">{language === 'mr' ? 'तपासणी स्थिती' : 'Inspection Condition'}</label>
                 <select
                   value={condition}
                   onChange={(e) => setCondition(e.target.value)}
                   className="w-full rounded-lg border border-slate-300 px-2.5 py-2"
                 >
-                  <option value="GOOD">GOOD (Return to Stock)</option>
-                  <option value="DAMAGED">DAMAGED (Mark Damaged)</option>
+                  <option value="GOOD">{language === 'mr' ? 'चांगली (साठ्यात परत)' : 'GOOD (Return to Stock)'}</option>
+                  <option value="DAMAGED">{language === 'mr' ? 'नुकसानग्रस्त (नुकसानग्रस्त नोंदवा)' : 'DAMAGED (Mark Damaged)'}</option>
                 </select>
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Settlement Type</label>
+                <label className="block font-semibold text-slate-700 mb-1">{language === 'mr' ? 'फेड प्रकार' : 'Settlement Type'}</label>
                 <select
                   value={returnType}
                   onChange={(e) => setReturnType(e.target.value)}
                   className="w-full rounded-lg border border-slate-300 px-2.5 py-2"
                 >
-                  <option value="REFUND">Direct Refund (Cash/UPI)</option>
-                  <option value="CREDIT_NOTE">Credit Note (Reduce Udhar / Advance)</option>
-                  <option value="EXCHANGE">Exchange for Another Cycle</option>
+                  <option value="REFUND">{language === 'mr' ? 'थेट परतावा (रोख/UPI)' : 'Direct Refund (Cash/UPI)'}</option>
+                  <option value="CREDIT_NOTE">{language === 'mr' ? 'क्रेडिट नोट (उधार/आगाऊ कमी)' : 'Credit Note (Reduce Udhar / Advance)'}</option>
+                  <option value="EXCHANGE">{language === 'mr' ? 'दुसऱ्या सायकलशी बदल' : 'Exchange for Another Cycle'}</option>
                 </select>
               </div>
             </div>
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Refund / Credit Amount (₹)</label>
+                <label className="block font-semibold text-slate-700 mb-1">{language === 'mr' ? 'परतावा / क्रेडिट रक्कम (₹)' : 'Refund / Credit Amount (₹)'}</label>
                 <input
                   type="number"
                   min={0}
                   step="0.01"
                   required
+                  placeholder="0.00"
                   value={refundAmount}
-                  onChange={(e) => setRefundAmount(e.target.value)}
+                  onChange={(e) => setRefundAmount(sanitizeNumericInput(e.target.value))}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 font-semibold"
                 />
               </div>
               {returnType === 'REFUND' && (
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Refund Payout Mode</label>
+                  <label className="block font-semibold text-slate-700 mb-1">{language === 'mr' ? 'परतावा देय माध्यम' : 'Refund Payout Mode'}</label>
                   <select
                     value={refundMode}
                     onChange={(e) => setRefundMode(e.target.value)}
                     className="w-full rounded-lg border border-slate-300 px-2.5 py-2"
                   >
-                    <option value="CASH">Cash</option>
+                    <option value="CASH">{language === 'mr' ? 'रोख' : 'Cash'}</option>
                     <option value="UPI">UPI</option>
                   </select>
                 </div>
@@ -172,27 +178,27 @@ export default function SalesReturnModal({ open, onClose, invoiceId, onSaved }) 
             </div>
 
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Return Reason *</label>
+              <label className="block font-semibold text-slate-700 mb-1">{language === 'mr' ? 'परताव्याचे कारण *' : 'Return Reason *'}</label>
               <textarea
                 required
                 rows={2}
                 value={reason}
                 onChange={(e) => setReason(e.target.value)}
-                placeholder="e.g. Frame size exchange / Battery fault / Customer return"
+                placeholder={language === 'mr' ? 'उदा. फ्रेमचा आकार बदल / बॅटरी खराबी / ग्राहक परतावा' : 'e.g. Frame size exchange / Battery fault / Customer return'}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2"
               />
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={onClose} className="rounded-lg border border-slate-300 px-3.5 py-1.5 font-semibold text-slate-700 cursor-pointer">
-                Cancel
+                {language === 'mr' ? 'रद्द करा' : 'Cancel'}
               </button>
               <button
                 type="submit"
                 disabled={submitting}
                 className="rounded-lg bg-[#0F3D91] px-4 py-1.5 font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
               >
-                {submitting ? 'Processing...' : 'Confirm Return'}
+                {submitting ? (language === 'mr' ? 'प्रक्रिया होत आहे...' : 'Processing...') : (language === 'mr' ? 'परतावा निश्चित करा' : 'Confirm Return')}
               </button>
             </div>
           </>

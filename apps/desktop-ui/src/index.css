@@ -1,5 +1,34 @@
 @import "tailwindcss";
 
+:root {
+  --app-background: #f8fafc;
+  --surface-background: #ffffff;
+  --surface-muted: #f1f5f9;
+  --surface-raised: #e2e8f0;
+  --surface-border: #cbd5e1;
+  --content-primary: #0f172a;
+  --content-secondary: #475569;
+  --brand-color: #0f3d91;
+  --brand-foreground: #ffffff;
+  --brand-text-color: #0f3d91;
+  --theme-primary: #0f3d91;
+  --theme-primary-hover: #0c3174;
+  --theme-border: #cbd5e1;
+  --theme-focus-ring: rgba(15, 61, 145, 0.3);
+  --theme-soft-bg: rgba(15, 61, 145, 0.08);
+  font-family: "Segoe UI", "Noto Sans Devanagari", Mangal, sans-serif;
+}
+
+:root[data-theme="dark"] .bg-indigo-50,
+:root[data-theme="dark"] .bg-indigo-100 {
+  background-color: rgba(49, 46, 129, 0.4);
+}
+
+body {
+  background-color: var(--app-background);
+  color: var(--content-primary);
+}
+
 :root[data-font-size="small"] {
   font-size: 14px;
 }
@@ -20,17 +49,26 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
+  --app-background: #0f172a;
+  --surface-background: #1e293b;
+  --surface-muted: #1e293b;
+  --surface-raised: #334155;
+  --surface-border: #334155;
+  --content-primary: #f1f5f9;
+  --content-secondary: #cbd5e1;
+  --theme-border: #334155;
+  --theme-soft-bg: rgba(15, 61, 145, 0.24);
 }
 
 :root[data-theme="dark"] body {
-  background-color: #0b1120;
-  color: #e2e8f0;
+  background-color: #0f172a;
+  color: #f1f5f9;
 }
 
 :root[data-theme="dark"] .bg-slate-50,
 :root[data-theme="dark"] .bg-slate-50\/70,
 :root[data-theme="dark"] .bg-slate-50\/60 {
-  background-color: #0f172a;
+  background-color: #1e293b;
 }
 
 :root[data-theme="dark"] .bg-slate-100 {
@@ -42,19 +80,19 @@
 }
 
 :root[data-theme="dark"] .bg-white {
-  background-color: #162033;
+  background-color: #1e293b;
   color: #f1f5f9;
 }
 
 :root[data-theme="dark"] .border-slate-100,
 :root[data-theme="dark"] .border-slate-200,
 :root[data-theme="dark"] .border-slate-300 {
-  border-color: #2c3b55;
+  border-color: #334155;
 }
 
 :root[data-theme="dark"] .divide-slate-100 > :not(:last-child),
 :root[data-theme="dark"] .divide-slate-200 > :not(:last-child) {
-  border-color: #2c3b55;
+  border-color: #334155;
 }
 
 :root[data-theme="dark"] .text-slate-900,
@@ -70,7 +108,7 @@
 }
 
 :root[data-theme="dark"] .text-\[\#0F3D91\]:not(.bg-\[\#0F3D91\]) {
-  color: #60a5fa;
+  color: var(--brand-text-color);
 }
 
 :root[data-theme="dark"] .text-emerald-700,
@@ -98,6 +136,30 @@
   color: #a5b4fc;
 }
 
+:root[data-theme="dark"] .text-emerald-600,
+:root[data-theme="dark"] .text-emerald-700,
+:root[data-theme="dark"] .text-emerald-800 {
+  color: #6ee7b7;
+}
+
+:root[data-theme="dark"] .text-amber-600,
+:root[data-theme="dark"] .text-amber-700,
+:root[data-theme="dark"] .text-amber-800,
+:root[data-theme="dark"] .text-amber-900 {
+  color: #fcd34d;
+}
+
+:root[data-theme="dark"] .text-blue-700,
+:root[data-theme="dark"] .text-blue-800,
+:root[data-theme="dark"] .text-blue-900,
+:root[data-theme="dark"] .text-sky-700,
+:root[data-theme="dark"] .text-sky-800,
+:root[data-theme="dark"] .text-sky-900,
+:root[data-theme="dark"] .text-indigo-800,
+:root[data-theme="dark"] .text-indigo-900 {
+  color: #bfdbfe;
+}
+
 :root[data-theme="dark"] .hover\:bg-slate-50:hover,
 :root[data-theme="dark"] .hover\:bg-slate-100:hover,
 :root[data-theme="dark"] .hover\:bg-blue-50:hover,
@@ -119,7 +181,8 @@
 }
 
 :root[data-theme="dark"] .bg-emerald-50,
-:root[data-theme="dark"] .bg-emerald-50\/50 {
+:root[data-theme="dark"] .bg-emerald-50\/50,
+:root[data-theme="dark"] .bg-emerald-100 {
   background-color: rgba(6, 78, 59, 0.35);
 }
 
@@ -129,7 +192,8 @@
 }
 
 :root[data-theme="dark"] .bg-amber-50,
-:root[data-theme="dark"] .bg-amber-50\/50 {
+:root[data-theme="dark"] .bg-amber-50\/50,
+:root[data-theme="dark"] .bg-amber-100 {
   background-color: rgba(120, 53, 15, 0.35);
 }
 
@@ -139,7 +203,8 @@
 }
 
 :root[data-theme="dark"] .bg-rose-50,
-:root[data-theme="dark"] .bg-red-50 {
+:root[data-theme="dark"] .bg-red-50,
+:root[data-theme="dark"] .bg-red-100 {
   background-color: rgba(127, 29, 29, 0.35);
 }
 
@@ -167,10 +232,154 @@
   color: #94a3b8;
 }
 
-/* Keep printable invoice sheet crisp white-paper even in dark UI mode */
-:root[data-theme="dark"] [data-invoice-sheet="true"] {
+/* Apply the active accent consistently to controls and shared surface borders. */
+:root .border-slate-100,
+:root .border-slate-200,
+:root .border-slate-300 {
+  border-color: var(--theme-border) !important;
+}
+
+:root input:not([type="checkbox"]):not([type="radio"]):not([type="color"]),
+:root select,
+:root textarea {
+  border-color: var(--theme-border);
+}
+
+:root input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):focus,
+:root select:focus,
+:root textarea:focus {
+  border-color: var(--theme-primary) !important;
+  box-shadow: 0 0 0 3px var(--theme-focus-ring);
+  outline: none;
+}
+
+:root :is(button, a, [role="button"], input, select, textarea):focus-visible {
+  outline: 2px solid var(--theme-primary);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 3px var(--theme-focus-ring);
+}
+
+:root table td[class*="border"],
+:root table th[class*="border"] {
+  border-color: var(--theme-border) !important;
+}
+
+:root tr:hover > td {
+  background-color: var(--theme-soft-bg);
+}
+
+/* Keep the selected brand color consistent across existing Tailwind brand utility classes. */
+[class~="bg-[#0F3D91]"] {
+  background-color: var(--theme-primary) !important;
+  color: var(--brand-foreground) !important;
+}
+
+[class~="bg-blue-600"],
+[class~="bg-blue-700"] {
+  background-color: var(--theme-primary) !important;
+  color: var(--brand-foreground) !important;
+}
+
+[class~="hover:bg-[#0c3174]"]:hover,
+[class~="hover:bg-[#0c3176]"]:hover {
+  background-color: var(--theme-primary-hover) !important;
+}
+
+[class*="bg-blue-50"] {
+  background-color: var(--theme-soft-bg) !important;
+}
+
+[class*="border-blue-"] {
+  border-color: var(--theme-border) !important;
+}
+
+[class*="text-blue-700"],
+[class*="text-blue-800"] {
+  color: var(--brand-text-color) !important;
+}
+
+[class~="focus:border-[#0F3D91]"]:focus {
+  border-color: var(--theme-primary) !important;
+}
+
+[class~="text-[#0F3D91]"] {
+  color: var(--brand-text-color) !important;
+}
+
+[class~="border-[#0F3D91]"] {
+  border-color: var(--theme-primary) !important;
+}
+
+[class*="bg-[#0F3D91]/10"] {
+  background-color: color-mix(in srgb, var(--brand-color) 10%, transparent) !important;
+}
+
+[class*="bg-[#0F3D91]/15"] {
+  background-color: color-mix(in srgb, var(--brand-color) 15%, transparent) !important;
+}
+
+[class*="bg-[#0F3D91]/20"] {
+  background-color: color-mix(in srgb, var(--brand-color) 20%, transparent) !important;
+}
+
+:root[data-theme="dark"] input[type="checkbox"],
+:root[data-theme="dark"] input[type="radio"] {
+  accent-color: var(--brand-color);
+}
+
+:root[data-theme="dark"] [class*="bg-blue-50"] {
+  background-color: var(--theme-soft-bg) !important;
+}
+
+:root[data-theme="dark"] [class*="border-blue-"] {
+  border-color: var(--theme-border) !important;
+}
+
+:root[data-theme="dark"] [class*="text-blue-700"],
+:root[data-theme="dark"] [class*="text-blue-800"] {
+  color: var(--brand-text-color) !important;
+}
+
+/* Keep invoice and QR paper surfaces white in both themes and previews. */
+[data-invoice-sheet="true"],
+#bulk-qr-print-area,
+#bulk-qr-print-area .qr-thermal-card,
+#bulk-qr-print-area .qr-a4-grid,
+#bulk-qr-print-area .qr-a4-grid > div {
   background-color: #ffffff !important;
+}
+
+[data-invoice-sheet="true"],
+#bulk-qr-print-area {
   color: #0f172a !important;
+}
+
+:root[data-theme="dark"] [data-invoice-sheet="true"] .text-slate-900,
+:root[data-theme="dark"] [data-invoice-sheet="true"] .text-slate-800,
+:root[data-theme="dark"] [data-invoice-sheet="true"] .text-slate-700 {
+  color: #0f172a !important;
+}
+
+:root[data-theme="dark"] [data-invoice-sheet="true"] .text-slate-600,
+:root[data-theme="dark"] [data-invoice-sheet="true"] .text-slate-500,
+:root[data-theme="dark"] [data-invoice-sheet="true"] .text-slate-400 {
+  color: #475569 !important;
+}
+
+:root.dark input,
+:root.dark select,
+:root.dark textarea {
+  background-color: #0f172a;
+  color: #f1f5f9;
+  border-color: var(--theme-border);
+}
+
+:root.dark table tr:hover > td {
+  background-color: #23324d;
+}
+
+:root.dark #bulk-qr-print-area [class*="text-slate-"] {
+  color: #334155 !important;
 }
 
 /* Clean browser / Electron window.print() output showing only the active invoice sheet */
@@ -182,6 +391,13 @@
     padding: 0 !important;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
+  }
+
+  #bulk-qr-print-area,
+  #bulk-qr-print-area * {
+    background-color: #ffffff !important;
+    color: #0f172a !important;
+    border-color: #cbd5e1 !important;
   }
 
   body * {

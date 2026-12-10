@@ -64,7 +64,7 @@ export default function AuditEInvoiceTab({ auditLogs, gstr1, onPreviewEInvoice, 
       setEinvoiceModal(payload);
       setCopied(false);
     } catch (err) {
-      alert(err?.response?.data?.message || err.message || 'Unable to generate E-Invoice JSON');
+      alert(err?.response?.data?.message || err.message || strings.unableEinvoice);
     } finally {
       setLoadingInvId(null);
     }

@@ -696,12 +696,24 @@ async function exportCustomersCsv(req, res) {
       return r.rows;
     });
 
+    const safeCsv = (v) => {
+      const s = String(v ?? '');
+      const clean = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+      return `"${clean.replace(/"/g, '""')}"`;
+    };
     const header = 'customer_code,full_name,mobile,village_city,state,current_balance,advance_balance';
-    const lines = rows.map(
-      (r) =>
-        `${r.customer_code},"${(r.full_name || '').replace(/"/g, '""')}",${r.mobile},"${(
-          r.village_city || ''
-        ).replace(/"/g, '""')}",${r.state},${r.current_balance},${r.advance_balance}`
+    const lines = rows.map((r) =>
+      [
+        r.customer_code,
+        r.full_name || '',
+        r.mobile || '',
+        r.village_city || '',
+        r.state || '',
+        r.current_balance ?? 0,
+        r.advance_balance ?? 0,
+      ]
+        .map(safeCsv)
+        .join(',')
     );
     res.setHeader('Content-Type', 'text/csv');
     res.setHeader('Content-Disposition', 'attachment; filename="customers_export.csv"');

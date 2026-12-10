@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Building2, CheckCircle2, Cloud, ImagePlus, Save, Settings2, Trash2 } from 'lucide-react';
 import apiClient from '../../api/client';
+import { useTheme } from '../../context/ThemeContext';
+import { useLanguage } from '../../i18n/LanguageContext';
 
 const INDIAN_STATES = [
   'Maharashtra',
@@ -27,7 +29,263 @@ const INDIAN_STATES = [
   'Himachal Pradesh',
 ];
 
+function readableColor(hex) {
+  const channels = hex.match(/[0-9a-f]{2}/gi).map((part) => parseInt(part, 16) / 255);
+  const luminance = channels
+    .map((channel) => (channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4))
+    .reduce((sum, channel, index) => sum + channel * [0.2126, 0.7152, 0.0722][index], 0);
+  return luminance > 0.42 ? '#0F172A' : '#FFFFFF';
+}
+
+export function AppearancePanel({ strings }) {
+  const { mode, setMode, brandColor, presets, setBrandColor, resetBrandColor } = useTheme();
+  const [hexValue, setHexValue] = useState(brandColor);
+  const [hexError, setHexError] = useState('');
+  const isValidHex = /^#[0-9a-fA-F]{6}$/.test(hexValue);
+  const previewColor = isValidHex ? hexValue : brandColor;
+  const previewForeground = readableColor(previewColor);
+
+  useEffect(() => setHexValue(brandColor), [brandColor]);
+
+  function applyHex() {
+    if (!/^#[0-9a-fA-F]{6}$/.test(hexValue)) {
+      setHexError(strings.invalidHex);
+      return;
+    }
+    setBrandColor(hexValue);
+    setHexError('');
+  }
+
+  return (
+    <section className="mb-5 rounded-xl border border-slate-200 bg-white p-5">
+      <div className="mb-4">
+        <h2 className="text-base font-bold text-slate-900">{strings.appearance}</h2>
+        <p className="mt-1 text-xs text-slate-500">{strings.appearanceHint}</p>
+      </div>
+      <div className="grid gap-5 lg:grid-cols-[1fr_1fr]">
+        <div className="space-y-4">
+          <div>
+            <p className="mb-2 text-xs font-semibold text-slate-700">{strings.mode}</p>
+            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-1">
+              {['light', 'dark'].map((value) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={mode === value}
+                  onClick={() => setMode(value)}
+                  className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    mode === value ? 'bg-[#0F3D91] text-white shadow-sm' : 'text-slate-600 hover:bg-white'
+                  }`}
+                >
+                  {strings[value]}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div>
+            <p className="mb-2 text-xs font-semibold text-slate-700">{strings.brandColor}</p>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {presets.map((preset) => (
+                <button
+                  key={preset.key}
+                  type="button"
+                  onClick={() => {
+                    setBrandColor(preset.value);
+                    setHexError('');
+                  }}
+                  title={preset.name}
+                  aria-label={`${strings.presets[preset.key]} ${preset.value}`}
+                  aria-pressed={brandColor === preset.value}
+                  className={`flex items-center gap-2 rounded-lg border px-2 py-1.5 text-left text-xs font-medium transition-colors ${
+                    brandColor === preset.value
+                      ? 'border-slate-400 bg-slate-100 dark:bg-slate-700'
+                      : 'border-slate-200 hover:bg-slate-50 dark:border-slate-600 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  <span className="h-4 w-4 shrink-0 rounded-full border border-black/10" style={{ backgroundColor: preset.value }} />
+                  <span>{strings.presets[preset.key]}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+          <div>
+            <label htmlFor="custom-brand-hex" className="mb-1.5 block text-xs font-semibold text-slate-700">
+              {strings.customHex}
+            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="color"
+                aria-label={strings.customHex}
+                value={isValidHex ? hexValue : brandColor}
+                onChange={(event) => {
+                  setHexValue(event.target.value.toUpperCase());
+                  setHexError('');
+                }}
+                className="h-9 w-12 cursor-pointer rounded-lg border border-slate-300 bg-white p-1"
+              />
+              <input
+                id="custom-brand-hex"
+                value={hexValue}
+                onChange={(event) => {
+                  setHexValue(event.target.value);
+                  setHexError('');
+                }}
+                onKeyDown={(event) => event.key === 'Enter' && applyHex()}
+                maxLength={7}
+                placeholder="#0F3D91"
+                className="w-32 rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono text-xs uppercase"
+              />
+              <button type="button" onClick={applyHex} className="rounded-lg bg-[#0F3D91] px-3 py-1.5 text-xs font-semibold text-white">
+                {strings.apply}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  resetBrandColor();
+                  setHexError('');
+                }}
+                className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                {strings.reset}
+              </button>
+            </div>
+            {hexError && <p className="mt-1.5 text-xs font-medium text-rose-600" role="alert">{hexError}</p>}
+          </div>
+        </div>
+        <div>
+          <p className="mb-2 text-xs font-semibold text-slate-700">{strings.preview}</p>
+          <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50">
+            <div className="flex items-center justify-between border-b border-slate-200 bg-white px-3 py-2">
+              <span className="text-xs font-bold text-slate-900">{strings.previewTitle}</span>
+              <span className="h-2 w-2 rounded-full bg-emerald-500" />
+            </div>
+            <div className="space-y-3 p-3" style={{ backgroundColor: 'var(--surface-background)' }}>
+              <p className="text-xs text-slate-600">{strings.previewBody}</p>
+              <div className="grid grid-cols-2 gap-2">
+                {[strings.previewSales, strings.previewStock].map((label, index) => (
+                  <div key={label} className="rounded-lg border border-slate-200 bg-white p-2" style={{ borderTop: `2px solid ${previewColor}` }}>
+                    <p className="text-[10px] text-slate-500">{label}</p>
+                    <p className="text-sm font-bold text-slate-900">{index === 0 ? '₹24,500' : '18'}</p>
+                  </div>
+                ))}
+              </div>
+              <input
+                readOnly
+                value={strings.previewInput}
+                className="w-full rounded-lg border bg-white px-2.5 py-1.5 text-xs"
+                style={{ borderColor: previewColor, boxShadow: `0 0 0 2px color-mix(in srgb, ${previewColor} 18%, transparent)` }}
+              />
+              <div className="flex gap-2">
+                <button type="button" className="rounded-lg px-3 py-1.5 text-xs font-semibold" style={{ backgroundColor: previewColor, color: previewForeground }}>
+                  {strings.sampleAction}
+                </button>
+                <button type="button" className="rounded-lg border px-3 py-1.5 text-xs font-semibold" style={{ borderColor: previewColor, color: previewColor }}>
+                  {strings.previewSecondary}
+                </button>
+              </div>
+              <table className="w-full border-collapse text-left text-[10px]">
+                <tbody>
+                  <tr style={{ backgroundColor: `color-mix(in srgb, ${previewColor} 9%, transparent)` }}>
+                    <td className="border border-slate-200 px-2 py-1">{strings.previewTableItem}</td>
+                    <td className="border border-slate-200 px-2 py-1">{strings.previewTableAmount}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+export function ExperienceAudioPanel({ preferences, canManage, onSave, saving }) {
+  const [form, setForm] = useState(preferences || {});
+  const audio = form.audio || {};
+  const shortcuts = form.shortcuts || {};
+  const functionKeys = Array.from({ length: 12 }, (_, index) => `F${index + 1}`);
+
+  useEffect(() => setForm(preferences || {}), [preferences]);
+
+  function updateAudio(key, value) {
+    setForm((current) => ({
+      ...current,
+      audio: {
+        startup_chime: current.audio?.startup_chime !== false,
+        login_voice: current.audio?.login_voice !== false,
+        greeting_name: current.audio?.greeting_name === 'owner' ? 'owner' : 'shop',
+        ...current.audio,
+        [key]: value,
+      },
+    }));
+  }
+
+  function updateShortcut(key, value) {
+    setForm((current) => ({
+      ...current,
+      shortcuts: {
+        new_bill: current.shortcuts?.new_bill || 'F2',
+        save_print: current.shortcuts?.save_print || 'F4',
+        save_estimation: current.shortcuts?.save_estimation || 'F8',
+        ...current.shortcuts,
+        [key]: value,
+      },
+    }));
+  }
+
+  return (
+    <form onSubmit={(event) => { event.preventDefault(); onSave(form); }} className="space-y-5">
+      <section className="rounded-xl border border-slate-200 bg-white p-5">
+        <div className="mb-4 border-b border-slate-200 pb-3">
+          <h2 className="text-base font-bold text-slate-900">Experience &amp; Audio</h2>
+          <p className="mt-1 text-xs text-slate-500">Choose the welcome sound, greeting, and shop-wide POS shortcuts.</p>
+        </div>
+        <div className="grid gap-3 md:grid-cols-2">
+          <label className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 p-3 text-xs">
+            <span>Startup Branding Chime</span>
+            <input type="checkbox" disabled={!canManage} checked={audio.startup_chime !== false} onChange={(event) => updateAudio('startup_chime', event.target.checked)} />
+          </label>
+          <label className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 p-3 text-xs">
+            <span>Login Voice Welcome</span>
+            <input type="checkbox" disabled={!canManage} checked={audio.login_voice !== false} onChange={(event) => updateAudio('login_voice', event.target.checked)} />
+          </label>
+          <label className="rounded-lg border border-slate-200 p-3 text-xs md:col-span-2">
+            <span className="mb-1.5 block font-semibold text-slate-700">Welcome speaks</span>
+            <select disabled={!canManage} value={audio.greeting_name || 'shop'} onChange={(event) => updateAudio('greeting_name', event.target.value)} className="w-full rounded border border-slate-300 bg-white px-3 py-2">
+              <option value="shop">Shop Name</option>
+              <option value="owner">Owner Name</option>
+            </select>
+          </label>
+        </div>
+      </section>
+
+      <section className="rounded-xl border border-slate-200 bg-white p-5">
+        <h2 className="mb-3 text-base font-bold text-slate-900">Experience &amp; Shortcuts</h2>
+        <div className="grid gap-3 sm:grid-cols-3">
+          {[
+            ['new_bill', 'New POS Bill'],
+            ['save_print', 'Save & Print Bill'],
+            ['save_estimation', 'Save Estimation'],
+          ].map(([key, label]) => (
+            <label key={key} className="text-xs font-semibold text-slate-700">
+              {label}
+              <select disabled={!canManage} value={shortcuts[key] || ({ new_bill: 'F2', save_print: 'F4', save_estimation: 'F8' }[key])} onChange={(event) => updateShortcut(key, event.target.value)} className="mt-1.5 w-full rounded border border-slate-300 bg-white px-3 py-2 font-mono">
+                {functionKeys.map((functionKey) => <option key={functionKey}>{functionKey}</option>)}
+              </select>
+            </label>
+          ))}
+        </div>
+        <button type="submit" disabled={!canManage || saving} className="mt-4 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">
+          {saving ? 'Saving…' : 'Save Experience Settings'}
+        </button>
+      </section>
+    </form>
+  );
+}
+
 export function GeneralSettingsPanel({ data, canManage, onSave, saving }) {
+  const { locale } = useLanguage();
+  const strings = locale.settings.generalPanel;
   const [form, setForm] = useState(data || {});
   const [autoStatus, setAutoStatus] = useState(null);
 
@@ -53,8 +311,8 @@ export function GeneralSettingsPanel({ data, canManage, onSave, saving }) {
         <div className="flex items-center gap-2">
           <Settings2 className="w-5 h-5 text-[#0F3D91]" />
           <div>
-            <h2 className="text-base font-bold text-slate-900">1. General Showroom Defaults</h2>
-            <p className="text-xs text-slate-500">Startup navigation, barcode reader mode & idle security lock</p>
+            <h2 className="text-base font-bold text-slate-900">{strings.title}</h2>
+            <p className="text-xs text-slate-500">{strings.subtitle}</p>
           </div>
         </div>
         <button
@@ -63,7 +321,7 @@ export function GeneralSettingsPanel({ data, canManage, onSave, saving }) {
           className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0F3D91] text-white text-xs font-semibold hover:bg-[#0c3174] disabled:opacity-50"
         >
           <Save className="w-3.5 h-3.5" />
-          {saving ? 'Saving...' : 'Save General'}
+          {saving ? locale.settings.saving : strings.save}
         </button>
       </div>
 
@@ -71,7 +329,7 @@ export function GeneralSettingsPanel({ data, canManage, onSave, saving }) {
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
           <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 font-semibold text-emerald-700">
             <CheckCircle2 className="w-3.5 h-3.5" />
-            Auto-Update: {autoStatus.auto_updater?.manifest_configured ? 'Active' : 'Not Configured'} (v
+            {strings.autoUpdate}: {autoStatus.auto_updater?.manifest_configured ? strings.active : strings.notConfigured} (v
             {autoStatus.current_version || '1.0.0'})
           </span>
           {autoStatus.shop_account_type === 'REGISTERED' &&
@@ -79,18 +337,18 @@ export function GeneralSettingsPanel({ data, canManage, onSave, saving }) {
           autoStatus.vps_backup?.vps_configured ? (
             <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 border border-indigo-200 px-2.5 py-0.5 font-semibold text-indigo-700">
               <Cloud className="w-3.5 h-3.5" />
-              Oracle VPS Auto-Backup: Active
+              {strings.vpsAutoBackup}: {strings.active}
               {autoStatus.vps_backup?.last_auto_backup_at
-                ? ` (${new Date(autoStatus.vps_backup.last_auto_backup_at).toLocaleDateString()})`
+                ? ` (${strings.lastAutoSynced}: ${new Date(autoStatus.vps_backup.last_auto_backup_at).toLocaleDateString()})`
                 : ''}
             </span>
           ) : autoStatus.shop_account_type === 'REGISTERED' && autoStatus.license_status === 'ACTIVE' ? (
             <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 font-semibold text-amber-800">
-              Oracle VPS Auto-Backup: Not Configured
+              {strings.vpsAutoBackup}: {strings.notConfigured}
             </span>
           ) : (
             <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 font-semibold text-amber-800">
-              Local Auto-Backup Only
+              {strings.localBackupOnly}
             </span>
           )}
         </div>
@@ -98,24 +356,24 @@ export function GeneralSettingsPanel({ data, canManage, onSave, saving }) {
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
         <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">Default Startup Screen</label>
+          <label className="block text-xs font-medium text-slate-600 mb-1">{strings.defaultStartup}</label>
           <select
             disabled={!canManage}
             value={form.startup_screen || '/dashboard'}
             onChange={(e) => setForm({ ...form, startup_screen: e.target.value })}
             className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
           >
-            <option value="/dashboard">Dashboard Overview (/dashboard)</option>
-            <option value="/sales/new">POS Counter Billing (/sales/new)</option>
-            <option value="/sales">Sales Register (/sales)</option>
-            <option value="/purchases">Purchase Management (/purchases)</option>
-            <option value="/ledger">Ledger &amp; Payments (/ledger)</option>
-            <option value="/gst">GST &amp; Accounting (/gst)</option>
+            <option value="/dashboard">{locale.nav.items['/dashboard']} (/dashboard)</option>
+            <option value="/sales/new">{locale.nav.items['/sales/new']} (/sales/new)</option>
+            <option value="/sales">{locale.nav.items['/sales']} (/sales)</option>
+            <option value="/purchases">{locale.nav.items['/purchases']} (/purchases)</option>
+            <option value="/ledger">{locale.nav.items['/ledger']} (/ledger)</option>
+            <option value="/gst">{locale.nav.items['/gst']} (/gst)</option>
           </select>
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">Default Indian Financial Year</label>
+          <label className="block text-xs font-medium text-slate-600 mb-1">{strings.financialYear}</label>
           <select
             disabled={!canManage}
             value={form.default_financial_year || '2026-27'}
@@ -129,50 +387,51 @@ export function GeneralSettingsPanel({ data, canManage, onSave, saving }) {
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">Barcode / Frame Scanner Mode</label>
+          <label className="block text-xs font-medium text-slate-600 mb-1">{strings.scannerMode}</label>
           <select
             disabled={!canManage}
             value={form.barcode_scanner_mode || 'USB_HID'}
             onChange={(e) => setForm({ ...form, barcode_scanner_mode: e.target.value })}
             className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
           >
-            <option value="USB_HID">USB / 2.4GHz Plug-and-Play Keyboard Wedge</option>
-            <option value="CAMERA">Webcam / Mobile Barcode Scanner</option>
-            <option value="MANUAL">Manual Frame Number Entry Only</option>
+            <option value="USB_HID">{strings.usbScanner}</option>
+            <option value="CAMERA">{strings.cameraScanner}</option>
+            <option value="MANUAL">{strings.manualScanner}</option>
           </select>
         </div>
 
         <div>
           <label className="block text-xs font-medium text-slate-600 mb-1">
-            Auto-Logout Idle Timer (Minutes, 0 = Disabled)
+            {strings.autoLogout}
           </label>
           <input
             type="number"
             min="0"
             max="480"
             disabled={!canManage}
-            value={form.auto_logout_minutes ?? 0}
-            onChange={(e) => setForm({ ...form, auto_logout_minutes: Number(e.target.value) })}
+            placeholder="0"
+            value={form.auto_logout_minutes === 0 ? '' : (form.auto_logout_minutes ?? '')}
+            onChange={(e) => setForm({ ...form, auto_logout_minutes: e.target.value.replace(/^0+(?=\d)/, '') })}
             className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
           />
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">Inventory Base Unit (Locked)</label>
+          <label className="block text-xs font-medium text-slate-600 mb-1">{strings.inventoryUnit}</label>
           <input
             type="text"
             readOnly
-            value="PCS (Complete Bicycles & E-Cycles Only)"
+            value={strings.inventoryUnitValue}
             className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-500"
           />
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">Primary Currency (Locked)</label>
+          <label className="block text-xs font-medium text-slate-600 mb-1">{strings.currency}</label>
           <input
             type="text"
             readOnly
-            value="INR (₹ Indian Rupee)"
+            value={strings.currencyValue}
             className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-500"
           />
         </div>
@@ -182,6 +441,8 @@ export function GeneralSettingsPanel({ data, canManage, onSave, saving }) {
 }
 
 export function ShopProfilePanel({ profile, canManage, onSave, saving }) {
+  const { locale } = useLanguage();
+  const strings = locale.settings.profilePanel;
   const [form, setForm] = useState(profile || {});
 
   useEffect(() => {
@@ -192,9 +453,10 @@ export function ShopProfilePanel({ profile, canManage, onSave, saving }) {
     const file = e.target.files?.[0];
     if (!file) return;
     if (file.size > 1024 * 1024) {
-      alert('Logo image must be smaller than 1 MB');
+      alert(strings.logoTooLarge);
       return;
     }
+
     const reader = new FileReader();
     reader.onload = () => {
       setForm((prev) => ({ ...prev, logo_url: String(reader.result || '') }));
@@ -213,8 +475,8 @@ export function ShopProfilePanel({ profile, canManage, onSave, saving }) {
         <div className="flex items-center gap-2">
           <Building2 className="w-5 h-5 text-[#0F3D91]" />
           <div>
-            <h2 className="text-base font-bold text-slate-900">2. Shop Profile &amp; Business Identity</h2>
-            <p className="text-xs text-slate-500">Showroom address, state (place of supply), GSTIN &amp; invoice logo</p>
+            <h2 className="text-base font-bold text-slate-900">{strings.title}</h2>
+            <p className="text-xs text-slate-500">{strings.subtitle}</p>
           </div>
         </div>
         <button
@@ -223,7 +485,7 @@ export function ShopProfilePanel({ profile, canManage, onSave, saving }) {
           className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0F3D91] text-white text-xs font-semibold hover:bg-[#0c3174] disabled:opacity-50"
         >
           <Save className="w-3.5 h-3.5" />
-          {saving ? 'Saving...' : 'Save Profile'}
+          {saving ? locale.settings.saving : strings.save}
         </button>
       </div>
 
@@ -231,17 +493,17 @@ export function ShopProfilePanel({ profile, canManage, onSave, saving }) {
       <div className="flex flex-wrap items-center gap-4 p-4 rounded-xl bg-slate-50 border border-slate-200">
         <div className="w-20 h-20 rounded-xl border border-slate-300 bg-white flex items-center justify-center overflow-hidden">
           {form.logo_url ? (
-            <img src={form.logo_url} alt="Shop Logo" className="w-full h-full object-contain" />
+            <img src={form.logo_url} alt={strings.logoAlt} className="w-full h-full object-contain" />
           ) : (
             <ImagePlus className="w-6 h-6 text-slate-400" />
           )}
         </div>
         <div className="space-y-1.5">
-          <div className="text-xs font-semibold text-slate-800">Showroom Logo (Printed on A4 &amp; Thermal Bills)</div>
+          <div className="text-xs font-semibold text-slate-800">{strings.logoTitle}</div>
           <div className="flex flex-wrap items-center gap-2">
             <label className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-100">
               <ImagePlus className="w-3.5 h-3.5" />
-              Upload Logo (PNG/JPG &lt; 1MB)
+              {strings.uploadLogo}
               <input
                 type="file"
                 accept="image/png,image/jpeg,image/webp"
@@ -256,7 +518,7 @@ export function ShopProfilePanel({ profile, canManage, onSave, saving }) {
                 onClick={() => setForm({ ...form, logo_url: '' })}
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 text-xs text-rose-600 hover:bg-rose-50"
               >
-                <Trash2 className="w-3.5 h-3.5" /> Remove
+                <Trash2 className="w-3.5 h-3.5" /> {strings.removeLogo}
               </button>
             )}
           </div>
@@ -265,7 +527,7 @@ export function ShopProfilePanel({ profile, canManage, onSave, saving }) {
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">
         <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">Shop Code (Read-Only)</label>
+          <label className="block text-xs font-medium text-slate-600 mb-1">{strings.shopCode}</label>
           <input
             type="text"
             readOnly
@@ -275,7 +537,7 @@ export function ShopProfilePanel({ profile, canManage, onSave, saving }) {
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">Shop Display Name *</label>
+          <label className="block text-xs font-medium text-slate-600 mb-1">{strings.displayName}</label>
           <input
             type="text"
             required
@@ -287,7 +549,7 @@ export function ShopProfilePanel({ profile, canManage, onSave, saving }) {
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">Legal Entity Name</label>
+          <label className="block text-xs font-medium text-slate-600 mb-1">{strings.legalName}</label>
           <input
             type="text"
             disabled={!canManage}
@@ -298,7 +560,7 @@ export function ShopProfilePanel({ profile, canManage, onSave, saving }) {
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">Owner Mobile Number</label>
+          <label className="block text-xs font-medium text-slate-600 mb-1">{strings.ownerMobile}</label>
           <input
             type="text"
             disabled={!canManage}
@@ -309,7 +571,7 @@ export function ShopProfilePanel({ profile, canManage, onSave, saving }) {
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">Owner Email (Login &amp; Password Reset)</label>
+          <label className="block text-xs font-medium text-slate-600 mb-1">{strings.ownerEmail}</label>
           <input
             type="email"
             disabled={!canManage}
@@ -321,7 +583,7 @@ export function ShopProfilePanel({ profile, canManage, onSave, saving }) {
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">WhatsApp Business No.</label>
+          <label className="block text-xs font-medium text-slate-600 mb-1">{strings.whatsapp}</label>
           <input
             type="text"
             disabled={!canManage}
@@ -332,7 +594,7 @@ export function ShopProfilePanel({ profile, canManage, onSave, saving }) {
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">Email Address</label>
+          <label className="block text-xs font-medium text-slate-600 mb-1">{strings.email}</label>
           <input
             type="email"
             disabled={!canManage}
@@ -343,7 +605,7 @@ export function ShopProfilePanel({ profile, canManage, onSave, saving }) {
         </div>
 
         <div className="md:col-span-3">
-          <label className="block text-xs font-medium text-slate-600 mb-1">Full Showroom Address</label>
+          <label className="block text-xs font-medium text-slate-600 mb-1">{strings.address}</label>
           <textarea
             rows={2}
             disabled={!canManage}
@@ -354,7 +616,7 @@ export function ShopProfilePanel({ profile, canManage, onSave, saving }) {
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">City / Taluka</label>
+          <label className="block text-xs font-medium text-slate-600 mb-1">{strings.city}</label>
           <input
             type="text"
             disabled={!canManage}
@@ -365,7 +627,7 @@ export function ShopProfilePanel({ profile, canManage, onSave, saving }) {
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">District</label>
+          <label className="block text-xs font-medium text-slate-600 mb-1">{strings.district}</label>
           <input
             type="text"
             disabled={!canManage}
@@ -376,7 +638,7 @@ export function ShopProfilePanel({ profile, canManage, onSave, saving }) {
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">Pincode</label>
+          <label className="block text-xs font-medium text-slate-600 mb-1">{strings.pincode}</label>
           <input
             type="text"
             disabled={!canManage}
@@ -387,7 +649,7 @@ export function ShopProfilePanel({ profile, canManage, onSave, saving }) {
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">State (GST Place of Supply)</label>
+          <label className="block text-xs font-medium text-slate-600 mb-1">{strings.state}</label>
           <select
             disabled={!canManage}
             value={form.state || 'Maharashtra'}
@@ -396,28 +658,28 @@ export function ShopProfilePanel({ profile, canManage, onSave, saving }) {
           >
             {INDIAN_STATES.map((st) => (
               <option key={st} value={st}>
-                {st}
+                {strings.states[st] || st}
               </option>
             ))}
           </select>
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">GST Registration Status</label>
+          <label className="block text-xs font-medium text-slate-600 mb-1">{strings.gstStatus}</label>
           <select
             disabled={!canManage}
             value={form.gst_status || 'Regular'}
             onChange={(e) => setForm({ ...form, gst_status: e.target.value })}
             className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
           >
-            <option value="Regular">Regular GST Dealer</option>
-            <option value="Composition">Composition Dealer</option>
-            <option value="Non-GST">Non-GST / Unregistered</option>
+            <option value="Regular">{strings.regularGst}</option>
+            <option value="Composition">{strings.composition}</option>
+            <option value="Non-GST">{strings.nonGst}</option>
           </select>
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">15-Digit GSTIN</label>
+          <label className="block text-xs font-medium text-slate-600 mb-1">{strings.gstin}</label>
           <input
             type="text"
             maxLength={15}
@@ -430,7 +692,7 @@ export function ShopProfilePanel({ profile, canManage, onSave, saving }) {
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">PAN Number (10-Char)</label>
+          <label className="block text-xs font-medium text-slate-600 mb-1">{strings.pan}</label>
           <input
             type="text"
             maxLength={10}
@@ -443,7 +705,7 @@ export function ShopProfilePanel({ profile, canManage, onSave, saving }) {
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">Aadhar Number (12-Digit)</label>
+          <label className="block text-xs font-medium text-slate-600 mb-1">{strings.aadhar}</label>
           <input
             type="text"
             maxLength={12}

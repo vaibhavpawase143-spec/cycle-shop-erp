@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const pool = require('../db/pool');
+const { saveAvatarFile, deleteAvatarFile } = require('../utils/avatarUpload');
 
 const PLAN_DEFAULTS = {
   MONTHLY: { prefix: 'MONT', duration_days: 30, max_users: 10, max_devices: 5 },
@@ -64,6 +65,8 @@ async function loginSuperAdmin(req, res) {
       return res.status(401).json({ error: 'Invalid Super Admin credentials' });
     }
 
+    await pool.query(`UPDATE super_admins SET last_login_at = NOW() WHERE id = $1`, [admin.id]);
+
     const token = jwt.sign(
       {
         super_admin_id: admin.id,
@@ -115,7 +118,8 @@ async function getOverview(req, res) {
            (SELECT COUNT(*)::int FROM shop_closure_requests WHERE status = 'PENDING') AS pending_approvals`
       ),
       pool.query(
-        `SELECT sal.*, sa.full_name AS admin_name, s.code AS shop_code
+        `SELECT sal.*, sa.full_name AS admin_name, s.code AS shop_code,
+                s.name AS target_shop_name, s.code AS target_shop_code
          FROM super_admin_audit_logs sal
          JOIN super_admins sa ON sa.id = sal.super_admin_id
          LEFT JOIN shops s ON s.id = sal.target_shop_id
@@ -182,6 +186,9 @@ async function updateShopStatus(req, res) {
   const status = String(req.body?.status || '').trim().toUpperCase();
   const { super_admin_id: adminId } = req.superAdmin;
 
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(id || ''))) {
+    return res.status(400).json({ error: 'Invalid shop ID' });
+  }
   if (!['ACTIVE', 'SUSPENDED', 'CLOSED'].includes(status)) {
     return res.status(400).json({ error: 'status must be ACTIVE, SUSPENDED, or CLOSED' });
   }
@@ -191,7 +198,7 @@ async function updateShopStatus(req, res) {
     await client.query('BEGIN');
     const r = await client.query(
       `UPDATE shops
-       SET status = $1, is_active = ($1 = 'ACTIVE'), updated_at = NOW()
+       SET status = $1::varchar, is_active = ($1::text = 'ACTIVE'), updated_at = NOW()
        WHERE id = $2
        RETURNING id, code AS shop_code, name AS shop_name, status`,
       [status, id]
@@ -471,6 +478,187 @@ async function revokeLicenseKey(req, res) {
   }
 }
 
+async function listAuditLogs(req, res) {
+  const actionType = String(req.query.action_type || '').trim().toUpperCase();
+  const search = String(req.query.search || '').trim();
+  const limit = Math.min(200, Math.max(10, Number(req.query.limit) || 100));
+
+  try {
+    const params = [];
+    const whereParts = [];
+    if (actionType) {
+      params.push(actionType);
+      whereParts.push(`sal.action_type = $${params.length}`);
+    }
+    if (search) {
+      params.push(`%${search}%`);
+      whereParts.push(`(
+        COALESCE(s.name, '') ILIKE $${params.length}
+        OR COALESCE(s.code, '') ILIKE $${params.length}
+        OR COALESCE(sa.full_name, '') ILIKE $${params.length}
+        OR sal.action_type ILIKE $${params.length}
+        OR sal.details_json::text ILIKE $${params.length}
+      )`);
+    }
+    params.push(limit);
+    const whereSql = whereParts.length ? `WHERE ${whereParts.join(' AND ')}` : '';
+    const r = await pool.query(
+      `SELECT sal.*, sa.full_name AS admin_name,
+              s.name AS target_shop_name, s.code AS target_shop_code
+       FROM super_admin_audit_logs sal
+       JOIN super_admins sa ON sa.id = sal.super_admin_id
+       LEFT JOIN shops s ON s.id = sal.target_shop_id
+       ${whereSql}
+       ORDER BY sal.created_at DESC
+       LIMIT $${params.length}`,
+      params
+    );
+    return res.json({ audit_logs: r.rows });
+  } catch (err) {
+    console.error('listAuditLogs error:', err);
+    return res.status(500).json({ error: 'Failed to load Super Admin audit logs' });
+  }
+}
+
+async function getSuperAdminProfile(req, res) {
+  const adminId = req.superAdmin.super_admin_id;
+  try {
+    const [adminRes, govRes] = await Promise.all([
+      pool.query(
+        `SELECT id, full_name AS name, mobile, email, profile_photo_url, last_login_at, created_at
+         FROM super_admins WHERE id = $1 LIMIT 1`,
+        [adminId]
+      ),
+      pool.query(
+        `SELECT
+           (SELECT COUNT(*)::int FROM shops WHERE COALESCE(account_type, 'REGISTERED') = 'REGISTERED') AS total_registered_shops,
+           (SELECT COUNT(*)::int FROM licenses WHERE status = 'ACTIVE') AS active_licenses,
+           (SELECT COUNT(*)::int FROM super_admin_audit_logs) AS total_audit_actions`
+      ),
+    ]);
+    if (adminRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Super Admin account not found' });
+    }
+    return res.json({
+      profile: {
+        ...adminRes.rows[0],
+        role: 'SUPER_ADMIN',
+        governance_summary: govRes.rows[0] || {
+          total_registered_shops: 0,
+          active_licenses: 0,
+          total_audit_actions: 0,
+        },
+      },
+    });
+  } catch (err) {
+    console.error('getSuperAdminProfile error:', err);
+    return res.status(500).json({ error: 'Failed to load Super Admin profile' });
+  }
+}
+
+async function updateSuperAdminProfile(req, res) {
+  const adminId = req.superAdmin.super_admin_id;
+  const { name, email } = req.body || {};
+  const cleanName = String(name || '').trim();
+  const cleanEmail = String(email || '').trim().toLowerCase();
+
+  if (!cleanName) {
+    return res.status(400).json({ error: 'Name is required' });
+  }
+  if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    return res.status(400).json({ error: 'Please enter a valid email address' });
+  }
+
+  try {
+    const r = await pool.query(
+      `UPDATE super_admins
+       SET full_name = $1, email = COALESCE(NULLIF($2, ''), email)
+       WHERE id = $3
+       RETURNING id, full_name AS name, mobile, email, profile_photo_url, last_login_at`,
+      [cleanName, cleanEmail, adminId]
+    );
+    if (r.rows.length === 0) return res.status(404).json({ error: 'Super Admin not found' });
+    await logSuperAdminAudit(pool, {
+      superAdminId: adminId,
+      actionType: 'SUPER_ADMIN_PROFILE_UPDATED',
+      details: { name: cleanName, email: cleanEmail || null },
+    });
+    return res.json({ profile: { ...r.rows[0], role: 'SUPER_ADMIN' } });
+  } catch (err) {
+    console.error('updateSuperAdminProfile error:', err);
+    return res.status(500).json({ error: 'Failed to update Super Admin profile' });
+  }
+}
+
+async function uploadSuperAdminPhoto(req, res) {
+  const adminId = req.superAdmin.super_admin_id;
+  if (!req.file) {
+    return res.status(400).json({ error: 'Please select an image file (JPG, PNG, or WEBP, max 2 MB).' });
+  }
+  try {
+    const cur = await pool.query(`SELECT profile_photo_url FROM super_admins WHERE id = $1 LIMIT 1`, [adminId]);
+    if (cur.rows.length === 0) return res.status(404).json({ error: 'Super Admin not found' });
+
+    const photoUrl = saveAvatarFile({
+      rolePrefix: 'superadmin',
+      entityId: adminId,
+      buffer: req.file.buffer,
+      mimeType: req.file.mimetype,
+      previousPhotoUrl: cur.rows[0].profile_photo_url,
+    });
+    await pool.query(`UPDATE super_admins SET profile_photo_url = $1 WHERE id = $2`, [photoUrl, adminId]);
+    return res.json({ profile_photo_url: photoUrl });
+  } catch (err) {
+    if (err.statusCode) return res.status(err.statusCode).json({ error: err.message });
+    console.error('uploadSuperAdminPhoto error:', err);
+    return res.status(500).json({ error: 'Failed to upload Super Admin photo' });
+  }
+}
+
+async function removeSuperAdminPhoto(req, res) {
+  const adminId = req.superAdmin.super_admin_id;
+  try {
+    const cur = await pool.query(`SELECT profile_photo_url FROM super_admins WHERE id = $1 LIMIT 1`, [adminId]);
+    if (cur.rows[0]?.profile_photo_url) {
+      deleteAvatarFile(cur.rows[0].profile_photo_url);
+    }
+    await pool.query(`UPDATE super_admins SET profile_photo_url = NULL WHERE id = $1`, [adminId]);
+    return res.json({ success: true, profile_photo_url: null });
+  } catch (err) {
+    console.error('removeSuperAdminPhoto error:', err);
+    return res.status(500).json({ error: 'Failed to remove Super Admin photo' });
+  }
+}
+
+async function changeSuperAdminPassword(req, res) {
+  const adminId = req.superAdmin.super_admin_id;
+  const { current_password, new_password } = req.body || {};
+  if (!current_password || !new_password || String(new_password).length < 6) {
+    return res.status(400).json({
+      error: 'Current password and new password (minimum 6 characters) are required.',
+    });
+  }
+
+  try {
+    const r = await pool.query(`SELECT password_hash FROM super_admins WHERE id = $1 LIMIT 1`, [adminId]);
+    if (r.rows.length === 0) return res.status(404).json({ error: 'Super Admin not found' });
+    const matches = await bcrypt.compare(String(current_password), r.rows[0].password_hash);
+    if (!matches) return res.status(400).json({ error: 'Current password is incorrect.' });
+
+    const newHash = await bcrypt.hash(String(new_password), 10);
+    await pool.query(`UPDATE super_admins SET password_hash = $1 WHERE id = $2`, [newHash, adminId]);
+    await logSuperAdminAudit(pool, {
+      superAdminId: adminId,
+      actionType: 'SUPER_ADMIN_PASSWORD_CHANGED',
+      details: { self_service: true },
+    });
+    return res.json({ success: true });
+  } catch (err) {
+    console.error('changeSuperAdminPassword error:', err);
+    return res.status(500).json({ error: 'Failed to change Super Admin password' });
+  }
+}
+
 module.exports = {
   authenticateSuperAdmin,
   loginSuperAdmin,
@@ -482,4 +670,10 @@ module.exports = {
   listLicenseKeys,
   generateLicenseKey,
   revokeLicenseKey,
+  listAuditLogs,
+  getSuperAdminProfile,
+  updateSuperAdminProfile,
+  uploadSuperAdminPhoto,
+  removeSuperAdminPhoto,
+  changeSuperAdminPassword,
 };

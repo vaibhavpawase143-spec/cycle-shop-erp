@@ -10,6 +10,8 @@ import {
 } from 'lucide-react';
 import AuthLayout from '../components/AuthLayout';
 import apiClient from '../api/client';
+import { useLanguage } from '../i18n/LanguageContext';
+import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
 
 const INDIAN_STATES = [
   'Andhra Pradesh',
@@ -39,6 +41,9 @@ const INDIAN_STATES = [
 const STEPS = ['Owner & OTP', 'Shop & GST', 'Free Trial', 'Ready'];
 
 export default function RegisterWizardPage() {
+  const { language } = useLanguage();
+  const s = REMAINING_STRINGS[language].register;
+  const tr = (value, replacements) => remainingText(s, value, replacements);
   const navigate = useNavigate();
   const [step, setStep] = useState(1);
   const [error, setError] = useState('');
@@ -77,7 +82,7 @@ export default function RegisterWizardPage() {
       await apiClient.post('/auth/send-otp', { mobile: mobile.trim() });
       setOtpSent(true);
     } catch (err) {
-      setError(err.response?.data?.error || 'Failed to send OTP');
+      setError(err.response?.data?.error || tr("Failed to send OTP"));
     } finally {
       setLoading(false);
     }
@@ -93,7 +98,7 @@ export default function RegisterWizardPage() {
       });
       setOtpVerified(true);
     } catch (err) {
-      setError(err.response?.data?.error || 'Invalid OTP');
+      setError(err.response?.data?.error || tr("Invalid OTP"));
     } finally {
       setLoading(false);
     }
@@ -103,11 +108,11 @@ export default function RegisterWizardPage() {
     e.preventDefault();
     setError('');
     if (!ownerName.trim()) {
-      setError('Please enter Owner Name');
+      setError(tr("Please enter Owner Name"));
       return;
     }
     if (!otpVerified) {
-      setError('Please verify your mobile number with OTP (123456)');
+      setError(tr("Please verify your mobile number with OTP (123456)"));
       return;
     }
     setStep(2);
@@ -117,15 +122,15 @@ export default function RegisterWizardPage() {
     e.preventDefault();
     setError('');
     if (!shopName.trim()) {
-      setError('Please enter Shop Name');
+      setError(tr("Please enter Shop Name"));
       return;
     }
     if (gstStatus !== 'Non-GST' && gstin.trim().length !== 15) {
-      setError('Please enter a valid 15-digit GSTIN');
+      setError(tr("Please enter a valid 15-digit GSTIN"));
       return;
     }
     if (password.length < 6) {
-      setError('Password must be at least 6 characters');
+      setError(tr("Password must be at least 6 characters"));
       return;
     }
     setStep(3);
@@ -149,7 +154,7 @@ export default function RegisterWizardPage() {
       setRegisteredShop(data.shop);
       setStep(4);
     } catch (err) {
-      setError(err.response?.data?.error || 'Registration failed');
+      setError(err.response?.data?.error || tr("Registration failed"));
     } finally {
       setLoading(false);
     }
@@ -157,8 +162,8 @@ export default function RegisterWizardPage() {
 
   return (
     <AuthLayout
-      title="Register Your Cycle Shop"
-      subtitle="Set up your shop, GST firm, and 7-day free trial in 4 quick steps."
+      title={language === 'mr' ? s.title : 'Register Your Cycle Shop'}
+      subtitle={language === 'mr' ? s.subtitle : 'Set up your shop, GST firm, and 7-day free trial in 4 quick steps.'}
     >
       {/* Stepper */}
       <div className="mb-6 flex items-center justify-between gap-2">
@@ -184,7 +189,9 @@ export default function RegisterWizardPage() {
                   active ? 'text-[#0F3D91]' : 'text-slate-500'
                 }`}
               >
-                {label}
+                {language === 'mr'
+                  ? ['मालक आणि OTP', 'दुकान आणि GST', 'मोफत चाचणी', 'तयार'][idx]
+                  : label}
               </span>
             </div>
           );
@@ -202,23 +209,19 @@ export default function RegisterWizardPage() {
       {step === 1 && (
         <form onSubmit={handleStep1Next} className="space-y-4">
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">
-              Owner Full Name
-            </label>
+            <label className="block text-sm font-medium text-slate-700 mb-1">{tr("Owner Full Name")}</label>
             <input
               type="text"
               required
               value={ownerName}
               onChange={(e) => setOwnerName(e.target.value)}
-              placeholder="e.g. Rajesh Pawar"
+              placeholder={tr("e.g. Rajesh Pawar")}
               className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm focus:border-[#0F3D91] focus:outline-none"
             />
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">
-              Mobile Number
-            </label>
+            <label className="block text-sm font-medium text-slate-700 mb-1">{tr("Mobile Number")}</label>
             <div className="flex gap-2">
               <input
                 type="tel"
@@ -227,7 +230,7 @@ export default function RegisterWizardPage() {
                 disabled={otpVerified}
                 value={mobile}
                 onChange={(e) => setMobile(e.target.value.replace(/\D/g, ''))}
-                placeholder="10-digit mobile number"
+                placeholder={tr("10-digit mobile number")}
                 className="flex-1 rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm focus:border-[#0F3D91] focus:outline-none disabled:bg-slate-100"
               />
               <button
@@ -236,15 +239,14 @@ export default function RegisterWizardPage() {
                 onClick={handleSendOtp}
                 className="rounded-lg border border-[#0F3D91] px-3.5 py-2.5 text-xs font-semibold text-[#0F3D91] hover:bg-blue-50 disabled:opacity-50 cursor-pointer"
               >
-                {otpSent ? 'Resend OTP' : 'Send OTP'}
+                {otpSent ? tr("Resend OTP") : tr("Send OTP")}
               </button>
             </div>
           </div>
 
           {otpSent && !otpVerified && (
             <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">
-                Enter OTP <span className="text-xs text-slate-400">(use 123456)</span>
+              <label className="block text-sm font-medium text-slate-700 mb-1">{tr("Enter OTP")}<span className="text-xs text-slate-400">{tr("(use 123456)")}</span>
               </label>
               <div className="flex gap-2">
                 <input
@@ -252,7 +254,7 @@ export default function RegisterWizardPage() {
                   maxLength={6}
                   value={otp}
                   onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
-                  placeholder="123456"
+                  placeholder={tr("123456")}
                   className="flex-1 rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm tracking-widest focus:border-[#0F3D91] focus:outline-none"
                 />
                 <button
@@ -260,26 +262,20 @@ export default function RegisterWizardPage() {
                   disabled={loading || otp.length !== 6}
                   onClick={handleVerifyOtp}
                   className="rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
-                >
-                  Verify OTP
-                </button>
+                >{tr("Verify OTP")}</button>
               </div>
             </div>
           )}
 
           {otpVerified && (
             <div className="flex items-center gap-2 rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs font-medium text-emerald-700">
-              <CheckCircle2 className="w-4 h-4" />
-              Mobile number verified
-            </div>
+              <CheckCircle2 className="w-4 h-4" />{tr("Mobile number verified")}</div>
           )}
 
           <button
             type="submit"
             className="w-full flex items-center justify-center gap-2 rounded-lg bg-[#0F3D91] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
-          >
-            Continue to Shop Details
-            <ArrowRight className="w-4 h-4" />
+          >{tr("Continue to Shop Details")}<ArrowRight className="w-4 h-4" />
           </button>
         </form>
       )}
@@ -288,72 +284,62 @@ export default function RegisterWizardPage() {
       {step === 2 && (
         <form onSubmit={handleStep2Next} className="space-y-4">
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">
-              Shop Name
-            </label>
+            <label className="block text-sm font-medium text-slate-700 mb-1">{tr("Shop Name")}</label>
             <input
               type="text"
               required
               value={shopName}
               onChange={(e) => setShopName(e.target.value)}
-              placeholder="e.g. Pawar Cycle Works"
+              placeholder={tr("e.g. Pawar Cycle Works")}
               className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm focus:border-[#0F3D91] focus:outline-none"
             />
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">
-                Shop Type
-              </label>
+              <label className="block text-sm font-medium text-slate-700 mb-1">{tr("Shop Type")}</label>
               <select
                 value={shopType}
                 onChange={(e) => setShopType(e.target.value)}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm bg-white focus:border-[#0F3D91] focus:outline-none"
               >
-                <option value="Retail">Retail</option>
-                <option value="Wholesale">Wholesale</option>
-                <option value="Both">Both</option>
+                <option value="Retail">{tr("Retail")}</option>
+                <option value="Wholesale">{tr("Wholesale")}</option>
+                <option value="Both">{tr("Both")}</option>
               </select>
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">
-                GST Status
-              </label>
+              <label className="block text-sm font-medium text-slate-700 mb-1">{tr("GST Status")}</label>
               <select
                 value={gstStatus}
                 onChange={(e) => setGstStatus(e.target.value)}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm bg-white focus:border-[#0F3D91] focus:outline-none"
               >
-                <option value="Regular">Regular</option>
-                <option value="Composition">Composition</option>
-                <option value="Non-GST">Non-GST</option>
+                <option value="Regular">{tr("Regular")}</option>
+                <option value="Composition">{tr("Composition")}</option>
+                <option value="Non-GST">{tr("Non-GST")}</option>
               </select>
             </div>
           </div>
 
           {gstStatus !== 'Non-GST' && (
             <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">
-                15-Digit GSTIN
-              </label>
+              <label className="block text-sm font-medium text-slate-700 mb-1">{tr("15-Digit GSTIN")}</label>
               <input
                 type="text"
                 required
                 maxLength={15}
                 value={gstin}
                 onChange={(e) => setGstin(e.target.value.toUpperCase())}
-                placeholder="27AABCP1234F1Z5"
+                placeholder={tr("27AABCP1234F1Z5")}
                 className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm uppercase focus:border-[#0F3D91] focus:outline-none"
               />
             </div>
           )}
 
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">
-              State
-            </label>
+            <label className="block text-sm font-medium text-slate-700 mb-1">{tr("State")}</label>
             <select
               value={state}
               onChange={(e) => setState(e.target.value)}
@@ -368,16 +354,14 @@ export default function RegisterWizardPage() {
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">
-              Account Password
-            </label>
+            <label className="block text-sm font-medium text-slate-700 mb-1">{tr("Account Password")}</label>
             <input
               type="password"
               required
               minLength={6}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="Minimum 6 characters"
+              placeholder={tr("Minimum 6 characters")}
               className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm focus:border-[#0F3D91] focus:outline-none"
             />
           </div>
@@ -388,15 +372,11 @@ export default function RegisterWizardPage() {
               onClick={() => setStep(1)}
               className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
-              <ArrowLeft className="w-4 h-4" />
-              Back
-            </button>
+              <ArrowLeft className="w-4 h-4" />{tr("Back")}</button>
             <button
               type="submit"
               className="flex-1 flex items-center justify-center gap-2 rounded-lg bg-[#0F3D91] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
-            >
-              Review &amp; Activate Trial
-              <ArrowRight className="w-4 h-4" />
+            >{tr("Review & Activate Trial")}<ArrowRight className="w-4 h-4" />
             </button>
           </div>
         </form>
@@ -407,18 +387,13 @@ export default function RegisterWizardPage() {
         <div className="space-y-5">
           <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-4 space-y-2.5">
             <div className="flex items-center gap-2 text-[#0F3D91] font-semibold text-sm">
-              <Sparkles className="w-4 h-4" />
-              7-Day Full-Access Free Trial
-            </div>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              Your shop <strong>{shopName}</strong> ({shopType}, {gstStatus}) in{' '}
-              <strong>{state}</strong> will be provisioned with its own isolated database
-              workspace, default legal firm, and cash counter.
-            </p>
+              <Sparkles className="w-4 h-4" />{tr("7-Day Full-Access Free Trial")}</div>
+            <p className="text-xs text-slate-600 leading-relaxed">{tr("Your shop")}<strong>{shopName}</strong> ({shopType}, {gstStatus}{tr(") in")}{' '}
+              <strong>{state}</strong>{tr("will be provisioned with its own isolated database workspace, default legal firm, and cash counter.")}</p>
             <ul className="text-xs text-slate-700 space-y-1 pt-1 list-disc list-inside">
-              <li>Complete Bicycles &amp; E-Cycles inventory (Frame &amp; Battery tracking)</li>
-              <li>GST &amp; Non-GST POS billing with ACID double-sell protection</li>
-              <li>Offline-first local PostgreSQL + Cloud sync queue</li>
+              <li>{tr("Complete Bicycles & E-Cycles inventory (Frame & Battery tracking)")}</li>
+              <li>{tr("GST & Non-GST POS billing with ACID double-sell protection")}</li>
+              <li>{tr("Offline-first local PostgreSQL + Cloud sync queue")}</li>
             </ul>
           </div>
 
@@ -429,16 +404,14 @@ export default function RegisterWizardPage() {
               onClick={() => setStep(2)}
               className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
-              <ArrowLeft className="w-4 h-4" />
-              Back
-            </button>
+              <ArrowLeft className="w-4 h-4" />{tr("Back")}</button>
             <button
               type="button"
               disabled={loading}
               onClick={handleActivateTrial}
               className="flex-1 flex items-center justify-center gap-2 rounded-lg bg-[#0F3D91] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#0c3176] disabled:opacity-60 cursor-pointer"
             >
-              {loading ? 'Creating Shop Workspace...' : 'Activate 7-Day Free Trial'}
+              {loading ? tr("Creating Shop Workspace...") : tr("Activate 7-Day Free Trial")}
               {!loading && <ArrowRight className="w-4 h-4" />}
             </button>
           </div>
@@ -452,39 +425,33 @@ export default function RegisterWizardPage() {
             <Store className="w-7 h-7" />
           </div>
           <div>
-            <h3 className="text-xl font-bold text-slate-900">Your Shop is Ready!</h3>
+            <h3 className="text-xl font-bold text-slate-900">{tr("Your Shop is Ready!")}</h3>
             <p className="text-sm text-slate-600 mt-1">
-              {registeredShop?.name} has been onboarded with a 7-day free trial.
-            </p>
+              {tr('{{name}} has been onboarded with a 7-day free trial.', {
+                name: registeredShop?.name,
+              })}</p>
           </div>
 
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
-            <p className="text-xs uppercase tracking-wider text-slate-500 font-medium">
-              Generated Shop Code
-            </p>
+            <p className="text-xs uppercase tracking-wider text-slate-500 font-medium">{tr("Generated Shop Code")}</p>
             <p className="text-2xl font-bold text-[#0F3D91] mt-1 tracking-wide">
               {registeredShop?.shop_code}
             </p>
           </div>
 
-          <p className="text-xs text-slate-500">Redirecting to dashboard...</p>
+          <p className="text-xs text-slate-500">{tr("Redirecting to dashboard...")}</p>
 
           <button
             type="button"
             onClick={() => navigate('/dashboard', { replace: true })}
             className="w-full rounded-lg bg-[#0F3D91] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
-          >
-            Go to Dashboard Now
-          </button>
+          >{tr("Go to Dashboard Now")}</button>
         </div>
       )}
 
       {step < 4 && (
-        <p className="mt-6 text-center text-sm text-slate-600">
-          Already registered?{' '}
-          <Link to="/login" className="font-semibold text-[#0F3D91] hover:underline">
-            Sign in
-          </Link>
+        <p className="mt-6 text-center text-sm text-slate-600">{tr("Already registered?")}{' '}
+          <Link to="/login" className="font-semibold text-[#0F3D91] hover:underline">{tr("Sign in")}</Link>
         </p>
       )}
     </AuthLayout>

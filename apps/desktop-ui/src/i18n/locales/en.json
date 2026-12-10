@@ -1,0 +1,174 @@
+{
+  "common": {
+    "logout": "Logout", "syncNow": "Sync Now", "syncing": "Syncing...", "safetyLock": "Safety Lock",
+    "safeToExit": "Safe to Exit", "safeExitBackup": "Safe Exit & Backup", "backingUp": "Backing up...",
+    "pending": "Pending", "shopSwitcher": "Shop Switcher", "firmSwitcher": "Active Firm Switcher",
+    "toggleNavigation": "Toggle Navigation Menu", "trialDemo": "Free Trial — Demo Company Mode",
+    "daysLeft": "days left", "trialExplore": "Explore POS, stock, barcode labels & reports freely.",
+    "registerShop": "Register Actual Shop / Activate License", "readOnlyBanner": "READ-ONLY MODE: Your CyclePro license has expired. Viewing, reports, and backups remain active, but creating or editing records is blocked (HTTP 402).",
+    "activateLicense": "Activate License Key", "failedLoadWorkspace": "Failed to load workspace",
+    "loadingWorkspace": "Loading workspace...", "backToLogin": "Back to Login",
+    "safeExitBackupComplete": "Safe Exit Backup Complete!", "localBackup": "Local",
+    "cloudBackup": "Cloud", "safeExitBackupFailed": "Safe Exit backup failed",
+    "failedSwitchShop": "Failed to switch shop", "failedSwitchFirm": "Failed to switch firm",
+    "readOnlyModeExpired": "Read-Only Mode (Expired)", "trialLabel": "Trial",
+    "activePlan": "Active", "expandSidebar": "Expand Sidebar", "collapseSidebar": "Collapse Sidebar",
+    "menu": "Menu", "roleLabels": { "OWNER": "Owner", "ADMIN": "Administrator", "STAFF": "Staff" }
+  },
+  "language": { "english": "English", "marathi": "मराठी" },
+  "nav": {
+    "groups": { "daily": "Daily Operations", "inventory": "Inventory & Supply", "finance": "Customers & Finance", "admin": "Showroom & System" },
+    "items": {
+      "/dashboard": "Dashboard", "/sales/new": "POS Billing (F2)", "/sales": "Sales & Invoices", "/masters": "Masters",
+      "/suppliers": "Suppliers", "/purchases": "Purchases (F4)", "/stock": "Stock & Frame No.", "/customers": "Customers",
+      "/ledger": "Ledger & Payments", "/gst": "GST & Accounting", "/reports": "Reports & Analytics", "/firms": "Firm Management",
+      "/staff": "Staff & Roles", "/sync": "Offline Sync", "/license": "License & Plan", "/security": "Backup & Security", "/help": "Help & Video Guide", "/settings": "Settings"
+    }
+  },
+  "dashboard": {
+    "title": "Shop Owner Dashboard", "subtitle": "Offline-first cycle shop analytics, operations & compliance",
+    "presets": { "today": "Today", "yesterday": "Yesterday", "week": "This Week", "month": "This Month", "custom": "Custom Range" },
+    "quickSearchPlaceholder": "Quick Search: Frame No, Invoice, Customer, Model (Ctrl+K)", "online": "Online", "offline": "Offline",
+    "lastSynced": "Last synced", "neverSynced": "Local only (pending cloud sync)",
+    "quickActions": { "sale": "+ New Sale Bill", "purchase": "+ New Purchase", "stock": "+ Add Cycle Stock", "payment": "+ Payment Entry", "expense": "+ Add Expense" },
+    "kpis": {
+      "totalSales": "Total Sales", "totalPurchases": "Total Purchases", "totalExpenses": "Total Expenses",
+      "cashBankCollection": "Cash & Bank Collection", "stockValuation": "Stock Valuation", "netProfit": "Estimated Net Profit",
+      "receivables": "Receivables", "payables": "Payables", "unitsAvailable": "units available", "profitHidden": "Restricted (Owner / view_profit only)"
+    },
+    "tabs": { "overview": "Overview & Health", "notices": "Notice Board & Calendar", "documents": "Documents Vault", "audit": "Audit Logs" },
+    "supportUpdates": "Support & Updates"
+  },
+  "pos": {
+    "title": "POS & Cycle Billing", "subtitle": "Type Brand/Model to auto-fill • Use ↑/↓ + Enter to select & jump to next field", "customerDetails": "Customer Details", "customerSearch": "Type Customer Name or Mobile & press Enter to select...",
+    "stockSearch": "Search available stock by Frame No, Model, Brand, or Battery No...", "cycleDetails": "Cycle Details (Brand / Model / Frame No.)",
+    "price": "Price (₹)", "discount": "Disc (₹)", "gst": "GST %", "lineTotal": "Line Total", "subtotal": "Subtotal",
+    "itemDiscounts": "Item Discounts", "billDiscount": "Bill Discount", "fittingDelivery": "Fitting / Delivery (+)",
+    "roundOff": "Round Off", "grandTotal": "Grand Total", "paymentSplit": "Payment Split", "cash": "Cash (₹)", "upi": "UPI (₹)", "bank": "Bank Transfer (₹)",
+    "adjustAdvance": "Adjust Advance (₹)", "createBill": "Create Bill", "searchCustomers": "Customer search", "fullName": "Full Name *", "mobile": "10-digit Mobile *",
+    "walkIn": "Walk-in", "existingCustomer": "Search Existing", "newCustomer": "+ Quick New Customer", "billingCart": "Billing Cart", "selectStock": "Select From Stock",
+    "addCycle": "Add Cycle Row", "billSummary": "Bill Summary & Split Payment", "fillCash": "Fill Full Cash", "fullySettled": "Fully Settled", "creditBalance": "Credit / Udhar Balance:"
+  },
+  "stock": {
+    "title": "Stock & Frame No. Management", "available": "Available Stock", "tracker": "Frame & E-Cycle Tracker",
+    "damaged": "Damaged / Returned", "reconcile": "Physical Reconciliation", "bulk": "Bulk Import",
+    "subtitle": "Track each physical bicycle and E-Cycle by frame number, age, landing cost, and reconciliation.",
+    "totalAvailable": "Total Available", "lowStock": "Low Stock Variants", "ageing": "Ageing 60+ Days", "valuation": "Stock Valuation (Landing)",
+    "modelVariant": "Model & Variant", "sku": "SKU", "availableQty": "Available", "frameSearch": "Search Frame No, Battery No, or Motor No...",
+    "allStatuses": "All Statuses", "frameSerials": "Frame No & E-Cycle Serials", "cycleVariant": "Cycle Variant", "age": "Age",
+    "landingCost": "Landing Cost", "sellingPrice": "Selling Price", "status": "Status", "label": "Label",
+    "scanFrames": "Scan or Paste Physical Frame Numbers", "reconciliationReport": "Reconciliation Report",
+    "reconciliationHint": "Run reconciliation to see Matched, Missing, and Unrecorded frames.", "matched": "Matched", "missing": "Missing in Shop",
+    "unrecorded": "Unrecorded", "bulkImport": "Bulk Import Opening Stock (CSV)", "selectCsv": "Select CSV file to preview",
+    "bulkAdd": "Bulk Add Cycles", "adjustStock": "Adjust Stock", "openingStock": "Opening Stock", "filter": "Filter", "printBulkQr": "Print Bulk QR"
+  },
+  "ledger": {
+    "title": "Ledger, Accounts & Payments", "subtitle": "Double-Entry Khata • Split Receipts/Payouts • Cash & Day Book • GST Expenses (FY Apr–Mar)",
+    "newPayment": "+ New Payment / Receipt",
+    "summary": { "cashInHand": "Cash in Hand", "bankUpi": "Bank & UPI Balance", "receivable": "Customer Receivable", "payable": "Supplier Payable", "todayExpenses": "Today's Expenses" },
+    "tabs": { "payments": "Payments & Register", "partyLedger": "Customer & Supplier Ledger", "cashDayBook": "Cash Book & Day Book", "expenses": "Expenses & Recurring Bills", "accounts": "Cash, Bank & UPI Accounts" }
+  },
+  "reports": {
+    "title": "Reports & Analytics", "subtitle": "28 core bicycle & E-Cycle reports, dynamic custom report builder, and role-safe exports.",
+    "builder": "Custom Report Builder", "today": "Today", "week": "This Week", "month": "This Month", "fy": "Current FY", "custom": "Custom",
+    "allFirms": "All Firms", "thisShop": "This Shop (Offline)", "allShops": "All Shops Consolidated", "refresh": "Refresh",
+    "savedTemplates": "Saved Templates:", "running": "Running report...", "builderTitle": "Custom Report Builder", "filterFirm": "Filter by Firm", "reportScope": "Report Scope"
+  },
+  "settings": {
+    "title": "Software Settings & Configuration", "subtitle": "Shop-wide rules, Billing & Invoice Designer, Marathi/English Regional, Printer, Offline Sync & Personal UI",
+    "readOnly": "View-only mode: Shop-wide settings require Owner or Settings Manager permission. You can still edit Section 9 (Personal Preferences).",
+    "saved": "Settings saved and queued for offline sync.", "save": "Save Changes", "saving": "Saving...",
+    "sections": [
+      { "key": "general", "label": "1. General Settings" }, { "key": "profile", "label": "2. Shop Profile" },
+      { "key": "billing", "label": "3. Billing & Invoice Design" }, { "key": "language", "label": "4. Language (मराठी / EN)" },
+      { "key": "regional", "label": "5. Date, Time & Number Format" }, { "key": "printer", "label": "6. Printer Settings" },
+      { "key": "offline_sync", "label": "7. Offline Mode & Sync" }, { "key": "notifications", "label": "8. Notifications & Alerts" },
+      { "key": "experience", "label": "9. Experience & Audio" }, { "key": "preferences", "label": "10. User Preferences (Personal)" },
+      { "key": "advanced", "label": "11. Advanced Configuration" }, { "key": "about", "label": "12. About CyclePro" }
+    ],
+    "appearance": "Appearance", "appearanceHint": "Choose a comfortable theme and your showroom accent color.", "mode": "Display mode", "light": "Light", "dark": "Dark",
+    "brandColor": "Brand color", "customHex": "Custom hex color", "apply": "Apply Custom Color", "reset": "Reset Default", "preview": "Live preview",
+    "presets": { "classicBlue": "Classic Blue", "emeraldGreen": "Emerald Green", "rubyRed": "Ruby Red", "sunsetOrange": "Sunset Orange", "royalIndigo": "Royal Indigo", "teal": "Teal" },
+    "previewTitle": "CyclePro Showroom", "previewBody": "Your selected colors update across the app.", "sampleAction": "New Sale",
+    "previewSales": "Today's sales", "previewStock": "Available stock", "previewInput": "Search inventory...", "previewSecondary": "View report",
+    "previewTableItem": "Bicycle model", "previewTableAmount": "Amount",
+    "invalidHex": "Enter a valid hex color, such as #0F3D91.",
+    "operationFailed": "Operation failed", "templateCreated": "Invoice template created.",
+    "templateUpdated": "Invoice template updated.", "defaultTemplateUpdated": "Default invoice template updated.",
+    "templateDeleted": "Invoice template deleted.", "deleteTemplateConfirm": "Delete this invoice template?",
+    "personalPreferencesSaved": "Personal UI preferences saved.", "syncCachePurged": "Synced queue rows were safely purged.",
+    "generalPanel": {
+      "title": "1. General Showroom Defaults", "subtitle": "Startup navigation, barcode reader mode & idle security lock",
+      "save": "Save General", "defaultStartup": "Default Startup Screen", "financialYear": "Default Indian Financial Year",
+      "scannerMode": "Barcode / Frame Scanner Mode", "usbScanner": "USB / 2.4GHz Plug-and-Play Keyboard Wedge",
+      "cameraScanner": "Webcam / Mobile Barcode Scanner", "manualScanner": "Manual Frame Number Entry Only",
+      "autoLogout": "Auto-Logout Idle Timer (Minutes, 0 = Disabled)", "inventoryUnit": "Inventory Base Unit (Locked)",
+      "inventoryUnitValue": "PCS (Complete Bicycles & E-Cycles Only)", "currency": "Primary Currency (Locked)",
+      "currencyValue": "INR (₹ Indian Rupee)", "autoUpdate": "Auto-Update", "active": "Active",
+      "notConfigured": "Not Configured", "vpsAutoBackup": "Oracle VPS Auto-Backup", "lastAutoSynced": "Last Auto-Synced",
+      "localBackupOnly": "Local Auto-Backup Only"
+    },
+    "profilePanel": {
+      "title": "2. Shop Profile & Business Identity", "subtitle": "Showroom address, state (place of supply), GSTIN & invoice logo",
+      "save": "Save Profile", "logoAlt": "Shop Logo", "logoTitle": "Showroom Logo (Printed on A4 & Thermal Bills)",
+      "uploadLogo": "Upload Logo (PNG/JPG < 1MB)", "removeLogo": "Remove", "logoTooLarge": "Logo image must be smaller than 1 MB",
+      "shopCode": "Shop Code (Read-Only)", "displayName": "Shop Display Name *", "legalName": "Legal Entity Name",
+      "ownerMobile": "Owner Mobile Number", "ownerEmail": "Owner Email (Login & Password Reset)",
+      "whatsapp": "WhatsApp Business No.", "email": "Email Address", "address": "Full Showroom Address",
+      "city": "City / Taluka", "district": "District", "pincode": "Pincode", "state": "State (GST Place of Supply)", "gstStatus": "GST Registration Status",
+      "regularGst": "Regular GST Dealer", "composition": "Composition Dealer", "nonGst": "Non-GST / Unregistered", "gstin": "15-Digit GSTIN",
+      "states": {
+        "Maharashtra": "Maharashtra", "Karnataka": "Karnataka", "Gujarat": "Gujarat", "Goa": "Goa",
+        "Madhya Pradesh": "Madhya Pradesh", "Telangana": "Telangana", "Andhra Pradesh": "Andhra Pradesh",
+        "Tamil Nadu": "Tamil Nadu", "Kerala": "Kerala", "Rajasthan": "Rajasthan", "Uttar Pradesh": "Uttar Pradesh",
+        "Delhi": "Delhi", "Punjab": "Punjab", "Haryana": "Haryana", "West Bengal": "West Bengal",
+        "Bihar": "Bihar", "Odisha": "Odisha", "Chhattisgarh": "Chhattisgarh", "Jharkhand": "Jharkhand",
+        "Assam": "Assam", "Uttarakhand": "Uttarakhand", "Himachal Pradesh": "Himachal Pradesh"
+      },
+      "pan": "PAN Number (10-Char)", "aadhar": "Aadhar Number (12-Digit)"
+    }
+  },
+  "invoice": {
+    "bill": "Bill", "by": "By", "customer": "Customer", "item": "Item", "amount": "Amount", "subtotal": "Subtotal", "discount": "Discount (-)",
+    "fittingCharges": "Fitting/Charges", "totalGst": "Total GST", "grandTotal": "GRAND TOTAL", "paid": "Paid", "balance": "Balance (Credit)",
+    "totalCustomerCredit": "Total Customer Credit", "paymentMode": "Mode", "billTo": "Bill To / Customer Details", "mobile": "Mobile",
+    "customerGstin": "Customer GSTIN", "stateCode": "State Code", "deliveryNote": "Delivery Note", "invoiceNo": "Invoice No",
+    "date": "Date", "billType": "Bill Type", "salesman": "Salesman", "status": "Status", "itemsTotal": "Total", "cycle": "Cycle", "cycles": "Cycles",
+    "amountInWords": "Amount Chargeable (In Words)", "taxable": "Taxable", "warranty": "Warranty", "billItemDiscount": "Bill / Item Discount (-)",
+    "fittingDelivery": "Fitting / Delivery (+)", "roundOff": "Round Off", "paidReceived": "Paid / Received", "billBalance": "Bill Balance (Credit)",
+    "bankDetails": "Bank Details", "terms": "Terms & Conditions", "authorizedSignatory": "Authorized Signatory", "frame": "Frame",
+    "scanPay": "Scan & Pay", "taxInvoice": "Tax Invoice", "cashCreditMemo": "Cash / Credit Memo", "retailCashReceipt": "Retail Cash Receipt",
+    "serialNumber": "Sr.", "quantity": "Qty", "pieces": "PCS", "rate": "Rate",
+    "mrp": "MRP", "discountShort": "Disc", "hsn": "HSN", "gst": "GST", "battery": "Battery", "motor": "Motor", "charger": "Charger",
+    "subjectTo": "Subject to", "jurisdiction": "Jurisdiction", "originalForRecipient": "Original for Recipient",
+    "customerName": "Customer Name", "frameNumber": "Frame Number", "notAvailable": "N/A", "shree": "|| Shree ||",
+    "dealerSubtitle": "Complete Bicycles & E-Cycles Showroom",
+    "vyapariSubtitle": "Authorised Multi-Brand Bicycle & E-Cycle Dealers",
+    "thermalSubtitle": "Complete Bicycles & E-Cycles",
+    "vyapariGreeting": "Subject to Local Jurisdiction • Thank you, Visit Again!",
+    "thermalGreeting": "Thank you for shopping! Ride Safe.",
+    "vyapariAuthLabel": "For Showroom (Proprietor)",
+    "thermalAuthLabel": "Cashier",
+    "phone": "Phone", "altPhone": "Alt./WhatsApp", "email": "Email", "state": "State", "account": "Account", "until": "until",
+    "paidStatus": "Paid", "partialStatus": "Partially Paid", "unpaidStatus": "Unpaid",
+    "retailBill": "Retail Bill", "quotation": "Quotation", "creditNote": "Credit Note",
+    "cashPayment": "Cash", "upiPayment": "UPI", "bankPayment": "Bank Transfer", "cardPayment": "Card",
+    "defaultTerms": [
+      "1. Complete bicycles & e-cycles sold in PCS only.",
+      "2. Warranty valid on manufacturing defects as per brand terms.",
+      "3. Goods once sold will not be taken back without prior inspection."
+    ],
+    "vyapariTerms": [
+      "1. Goods once sold will not be taken back or exchanged.",
+      "2. Frame & E-Cycle Battery warranty strictly as per company policy.",
+      "3. Interest @ 18% p.a. will be charged on overdue bills."
+    ],
+    "thermalTerms": [
+      "1. Exchange within 7 days in unused condition.",
+      "2. Warranty valid with original bill only."
+    ],
+    "defaultGreeting": "Thank you for riding with us! Visit again for free first-month tune-up.",
+    "customerSignature": "Customer's Signature", "for": "For", "payViaUpi": "Pay via UPI"
+  },
+  "theme": { "toggle": "Toggle light/dark mode", "switchLight": "Switch to Light Mode", "switchDark": "Switch to Dark Mode" }
+}

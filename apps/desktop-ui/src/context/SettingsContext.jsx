@@ -135,11 +135,9 @@ export function SettingsProvider({ children }) {
 
   useEffect(() => {
     const root = document.documentElement;
-    root.setAttribute('data-theme', effectiveTheme);
     root.setAttribute('data-font-size', effectiveFontSize);
     root.setAttribute('data-density', effectiveDensity);
-    root.setAttribute('lang', effectiveLanguage === 'mr' ? 'mr' : 'en');
-  }, [effectiveTheme, effectiveFontSize, effectiveDensity, effectiveLanguage]);
+  }, [effectiveFontSize, effectiveDensity]);
 
   const updateShopSection = async (section, payload) => {
     const res = await apiClient.patch(`/settings/shop/${section}`, payload);

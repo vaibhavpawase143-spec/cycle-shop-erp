@@ -18,7 +18,11 @@ import {
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
+import { useLanguage } from '../i18n/LanguageContext';
+import { useSettings } from '../context/SettingsContext';
+import { POS_STRINGS } from '../i18n/posStrings';
 import { formatINR } from '../utils/formatters';
+import { sanitizeNumericInput } from '../utils/numericInput';
 import { buildSmsInvoiceUrl, buildWhatsAppInvoiceUrl, parseScannedUnitCode } from '../utils/barcodeAndWhatsapp';
 import InvoicePrintModal from '../components/sales/InvoicePrintModal';
 
@@ -44,9 +48,14 @@ function createEmptyManualRow(billingMode = 'GST') {
 
 function PosBillingContent({ activeShop }) {
   const navigate = useNavigate();
+  const { language } = useLanguage();
+  const { shopSettings } = useSettings();
+  const t = POS_STRINGS[language] || POS_STRINGS.en;
   const [searchParams, setSearchParams] = useSearchParams();
   const shopId = activeShop?.id || '';
   const formRef = useRef(null);
+  const customBillFields = (shopSettings?.custom_bill_fields || []).filter((field) => field.active !== false);
+  const posShortcuts = shopSettings?.ux_preferences?.shortcuts || {};
 
   const [invoiceType, setInvoiceType] = useState('RETAIL');
   const [billingMode, setBillingMode] = useState('GST');
@@ -63,7 +72,9 @@ function PosBillingContent({ activeShop }) {
   const [customerMode, setCustomerMode] = useState('walkin'); // 'walkin' | 'existing' | 'new'
   const [customerQuery, setCustomerQuery] = useState('');
   const [customerOptions, setCustomerOptions] = useState([]);
+  const [customerSearchLoading, setCustomerSearchLoading] = useState(false);
   const [customerHighlightIdx, setCustomerHighlightIdx] = useState(0);
+  const [customerDropdownOpen, setCustomerDropdownOpen] = useState(false);
   const [selectedCustomer, setSelectedCustomer] = useState(null);
   const [newCustomer, setNewCustomer] = useState({
     full_name: '',
@@ -72,6 +83,7 @@ function PosBillingContent({ activeShop }) {
     state: 'Maharashtra',
     gstin: '',
   });
+  const [customFieldValues, setCustomFieldValues] = useState({});
 
   // Inline Cart + Stock & Master Catalog Autocomplete
   const [showStockPicker, setShowStockPicker] = useState(false);
@@ -170,14 +182,16 @@ function PosBillingContent({ activeShop }) {
   }, [shopId, frameQuery]);
 
   useEffect(() => {
-    if (!shopId || customerMode !== 'existing') return;
+    if (!shopId) return;
     const q = customerQuery.trim();
-    if (!q) {
+    if (!customerDropdownOpen && !q) {
       setCustomerOptions([]);
+      setCustomerSearchLoading(false);
       setCustomerHighlightIdx(0);
       return;
     }
     const timer = setTimeout(async () => {
+      setCustomerSearchLoading(true);
       try {
         const { data } = await apiClient.get('/sales/customers-quick', {
           params: { q },
@@ -186,10 +200,12 @@ function PosBillingContent({ activeShop }) {
         setCustomerHighlightIdx(0);
       } catch (_err) {
         setCustomerOptions([]);
+      } finally {
+        setCustomerSearchLoading(false);
       }
-    }, 150);
+    }, 120);
     return () => clearTimeout(timer);
-  }, [shopId, customerMode, customerQuery]);
+  }, [shopId, customerQuery, customerDropdownOpen]);
 
   // Helper: Jump focus smoothly to the next enabled field inside the POS form
   function focusNextNavField(currentTarget, offset = 1) {
@@ -329,6 +345,7 @@ function PosBillingContent({ activeShop }) {
         key: `stk-${u.id}`,
         cycle_unit_id: u.id,
         frame_number: u.frame_number,
+        purchase_price: u.purchase_price,
         brand_name: u.brand_name,
         model_name: u.model_name,
         size: u.size || '26T',
@@ -421,6 +438,7 @@ function PosBillingContent({ activeShop }) {
       brand_name: sug.brand_name,
       model_name: sug.model_name,
       frame_number: sug.frame_number || '',
+      purchase_price: sug.purchase_price,
       size: sug.size || '26T',
       color: sug.color || '',
       is_electric: Boolean(sug.is_electric),
@@ -446,6 +464,7 @@ function PosBillingContent({ activeShop }) {
       cycle_unit_id: unit.id,
       is_manual: false,
       frame_number: unit.frame_number,
+      purchase_price: unit.purchase_price,
       model_name: unit.model_name,
       brand_name: unit.brand_name,
       sku: unit.sku,
@@ -550,7 +569,16 @@ function PosBillingContent({ activeShop }) {
 
   function selectCustomer(c) {
     setSelectedCustomer(c);
+    setCustomerMode('existing');
+    setNewCustomer({
+      full_name: c.full_name || '',
+      mobile: c.mobile || '',
+      city: c.city || '',
+      state: c.state || shopState,
+      gstin: c.gstin || '',
+    });
     setCustomerOptions([]);
+    setCustomerDropdownOpen(false);
     setCustomerQuery('');
     focusElementBySelector('[data-row-brand="0"]');
   }
@@ -561,6 +589,12 @@ function PosBillingContent({ activeShop }) {
       Number(r.selling_price) > 0 ||
       String(r.model_name || '').trim() !== '' ||
       String(r.frame_number || '').trim() !== ''
+  );
+  const lossWarnings = activeRows.filter(
+    (row) =>
+      Number(row.selling_price) > 0 &&
+      Number(row.purchase_price) > 0 &&
+      Number(row.selling_price) < Number(row.purchase_price)
   );
 
   // Live billing totals
@@ -623,6 +657,7 @@ function PosBillingContent({ activeShop }) {
         is_walkin: customerMode === 'walkin',
         customer_id: customerMode === 'existing' ? selectedCustomer?.id : undefined,
         new_customer: customerMode === 'new' ? newCustomer : undefined,
+        custom_field_values: customFieldValues,
         items: activeRows.map((c) => ({
           cycle_unit_id: c.cycle_unit_id || undefined,
           is_manual: Boolean(c.is_manual),
@@ -665,14 +700,110 @@ function PosBillingContent({ activeShop }) {
       setAdditionalCharges('');
       setRoundOff('');
       setAdvanceAdjusted('');
+      setCustomFieldValues({});
+      setSelectedCustomer(null);
+      setCustomerMode('walkin');
+      setNewCustomer({ full_name: '', mobile: '', city: '', state: shopState, gstin: '' });
+      setCustomerQuery('');
       window.dispatchEvent(new Event('cyclepro:data-updated'));
       loadBillingContext(invoiceType);
     } catch (err) {
-      setError(err.response?.data?.error || 'Failed to save invoice');
+      setError(err.response?.data?.error || (language === 'mr' ? 'पावती जतन करता आली नाही' : 'Failed to save invoice'));
     } finally {
       setSubmitting(false);
     }
   }
+
+  async function handleSaveEstimation() {
+    if (activeRows.length === 0) {
+      setError('Enter at least one cycle selling price or select a cycle from stock');
+      return;
+    }
+    setSubmitting(true);
+    setError('');
+    try {
+      const custName =
+        customerMode === 'existing'
+          ? selectedCustomer?.full_name || 'Customer'
+          : customerMode === 'new'
+          ? newCustomer.full_name || 'Customer'
+          : 'Customer';
+      const custMobile =
+        customerMode === 'existing'
+          ? selectedCustomer?.mobile || ''
+          : customerMode === 'new'
+          ? newCustomer.mobile || ''
+          : '';
+      const estPayload = {
+        customer_id: customerMode === 'existing' ? selectedCustomer?.id : undefined,
+        customer_name: custName,
+        customer_mobile: custMobile,
+        discount_amount: Number(itemDiscounts + billDisc || 0),
+        items: activeRows.map((row) => ({
+          unit_id: row.cycle_unit_id || undefined,
+          description: [row.brand_name, row.model_name].filter(Boolean).join(' ') || row.model_name || 'Cycle',
+          frame_number: row.frame_number || undefined,
+          qty: 1,
+          unit_price: Number(row.selling_price || 0),
+          discount: Number(row.item_discount || 0),
+          gst_rate: Number(row.gst_rate ?? 5),
+        })),
+      };
+      const { data } = await apiClient.post('/sales/estimations', estPayload);
+      setCreatedEstimate(data.estimation);
+    } catch (err) {
+      setError(err.response?.data?.error || (language === 'mr' ? 'अंदाजपत्रक जतन करता आले नाही' : 'Failed to save estimation'));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  function handleNewBill() {
+    if (activeRows.length > 0 && !window.confirm('Start a new bill and clear the current entries?')) return;
+    setCart([createEmptyManualRow(billingMode)]);
+    setSelectedCustomer(null);
+    setCustomerMode('walkin');
+    setCustomerQuery('');
+    setCustomerOptions([]);
+    setNewCustomer({ full_name: '', mobile: '', city: '', state: shopState, gstin: '' });
+    setCustomFieldValues({});
+    setSplitPayments((current) => ({ ...current, cash_amount: '', upi_amount: '', bank_amount: '', card_amount: '' }));
+    setDiscountValue('');
+    setAdditionalCharges('');
+    setRoundOff('');
+    setAdvanceAdjusted('');
+    setCreatedInvoice(null);
+    setCreatedEstimate(null);
+    setPrintOpen(false);
+    setDraftPreviewOpen(false);
+    setError('');
+    loadBillingContext(invoiceType);
+  }
+
+  useEffect(() => {
+    const newBillEvent = () => handleNewBill();
+    const printEvent = () => formRef.current?.requestSubmit();
+    const estimateEvent = () => handleSaveEstimation();
+    window.addEventListener('cyclepro:pos-new-bill', newBillEvent);
+    window.addEventListener('cyclepro:pos-save-print', printEvent);
+    window.addEventListener('cyclepro:pos-save-estimation', estimateEvent);
+    return () => {
+      window.removeEventListener('cyclepro:pos-new-bill', newBillEvent);
+      window.removeEventListener('cyclepro:pos-save-print', printEvent);
+      window.removeEventListener('cyclepro:pos-save-estimation', estimateEvent);
+    };
+  });
+
+  useEffect(() => {
+    const action = searchParams.get('shortcut');
+    if (!action) return;
+    const timer = window.setTimeout(() => {
+      if (action === 'save-print') formRef.current?.requestSubmit();
+      if (action === 'save-estimation') handleSaveEstimation();
+      setSearchParams({}, { replace: true });
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [searchParams, setSearchParams]);
 
   const upiAccounts = accounts.filter((a) => a.account_type === 'UPI');
   const bankAccounts = accounts.filter((a) => a.account_type === 'BANK');
@@ -686,14 +817,21 @@ function PosBillingContent({ activeShop }) {
             <ArrowLeft className="w-4 h-4" />
           </Link>
           <div>
-            <h2 className="text-base font-bold text-slate-900">POS &amp; Cycle Billing ({invoiceNo})</h2>
+            <h2 className="text-base font-bold text-slate-900">{t.title} ({invoiceNo})</h2>
             <p className="text-xs text-slate-500">
-              Type Brand/Model to auto-fill &bull; Use &uarr;/&darr; + Enter to select &amp; jump to next field
+              {t.subtitle}
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
+          <button
+            type="button"
+            onClick={handleNewBill}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            + New Bill ({posShortcuts.new_bill || 'F2'})
+          </button>
           <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 font-semibold">
             {['RETAIL', 'WHOLESALE'].map((t) => (
               <button
@@ -714,9 +852,9 @@ function PosBillingContent({ activeShop }) {
             onChange={(e) => setBillingMode(e.target.value)}
             className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold"
           >
-            <option value="GST">GST Tax Invoice</option>
-            <option value="COMPOSITION">Composition Bill</option>
-            <option value="NON_GST">Non-GST Bill</option>
+            <option value="GST">{t.gstInvoice}</option>
+            <option value="COMPOSITION">{t.compositionBill}</option>
+            <option value="NON_GST">{t.nonGstBill}</option>
           </select>
 
           {invoiceTemplates.length > 0 ? (
@@ -741,9 +879,9 @@ function PosBillingContent({ activeShop }) {
               onChange={(e) => setPaperSize(e.target.value)}
               className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold"
             >
-              <option value="A4">Print: A4 Invoice</option>
-              <option value="A5">Print: A5 Invoice</option>
-              <option value="THERMAL_80MM">Print: 80mm Thermal</option>
+              <option value="A4">{t.printA4}</option>
+              <option value="A5">{t.printA5}</option>
+              <option value="THERMAL_80MM">{t.printThermal}</option>
             </select>
           )}
         </div>
@@ -836,140 +974,208 @@ function PosBillingContent({ activeShop }) {
         <div className="lg:col-span-8 space-y-4">
           {/* Customer Details */}
           <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-bold text-slate-800">Customer Details</span>
-              <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 font-semibold">
-                {[
-                  { id: 'walkin', label: 'Walk-in' },
-                  { id: 'existing', label: 'Search Existing' },
-                  { id: 'new', label: '+ Quick New Customer' },
-                ].map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => setCustomerMode(m.id)}
-                    className={`px-2.5 py-1 rounded-md cursor-pointer ${
-                      customerMode === m.id ? 'bg-[#0F3D91] text-white' : 'text-slate-600'
-                    }`}
-                  >
-                    {m.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {customerMode === 'existing' && (
-              <div className="space-y-2 relative">
-                <input
-                  value={customerQuery}
-                  onChange={(e) => setCustomerQuery(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'ArrowDown' && customerOptions.length > 0) {
-                      e.preventDefault();
-                      setCustomerHighlightIdx((i) => Math.min(customerOptions.length - 1, i + 1));
-                    } else if (e.key === 'ArrowUp' && customerOptions.length > 0) {
-                      e.preventDefault();
-                      setCustomerHighlightIdx((i) => Math.max(0, i - 1));
-                    } else if (e.key === 'Enter') {
-                      e.preventDefault();
-                      const picked = customerOptions[customerHighlightIdx] || customerOptions[0];
-                      if (picked) {
-                        selectCustomer(picked);
-                      } else {
-                        focusElementBySelector('[data-row-brand="0"]');
+            <div className="space-y-2 relative">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    {language === 'mr' ? 'ग्राहकाचे नाव (पर्यायी)' : 'Customer Name (Optional)'}
+                  </label>
+                  <input
+                    data-pos-nav="true"
+                    value={selectedCustomer ? selectedCustomer.full_name : newCustomer.full_name}
+                    onFocus={() => {
+                      setCustomerDropdownOpen(true);
+                      if (!selectedCustomer) setCustomerQuery(newCustomer.full_name || '');
+                    }}
+                    onBlur={() => setTimeout(() => setCustomerDropdownOpen(false), 180)}
+                    onChange={(event) => {
+                      const val = event.target.value;
+                      const nextCust = { ...newCustomer, full_name: val };
+                      setSelectedCustomer(null);
+                      setNewCustomer(nextCust);
+                      setCustomerMode(val.trim() || nextCust.mobile.trim() ? 'new' : 'walkin');
+                      setCustomerQuery(val);
+                      setCustomerDropdownOpen(true);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === 'ArrowDown' && customerOptions.length > 0) {
+                        event.preventDefault();
+                        setCustomerHighlightIdx((index) => Math.min(customerOptions.length - 1, index + 1));
+                      } else if (event.key === 'ArrowUp' && customerOptions.length > 0) {
+                        event.preventDefault();
+                        setCustomerHighlightIdx((index) => Math.max(0, index - 1));
+                      } else if (event.key === 'Enter') {
+                        event.preventDefault();
+                        if (customerDropdownOpen && customerOptions[customerHighlightIdx]) {
+                          selectCustomer(customerOptions[customerHighlightIdx]);
+                        } else {
+                          focusNextNavField(event.currentTarget);
+                        }
                       }
-                    }
-                  }}
-                  placeholder="Type Customer Name or Mobile & press Enter to select..."
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                />
-                {customerOptions.length > 0 && (
-                  <div className="max-h-40 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
-                    {customerOptions.map((c, idx) => (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => selectCustomer(c)}
-                        className={`w-full px-3 py-2 text-left flex items-center justify-between cursor-pointer ${
-                          idx === customerHighlightIdx ? 'bg-blue-50' : 'hover:bg-blue-50'
-                        }`}
-                      >
-                        <div>
-                          <span className="font-bold text-slate-900">{c.full_name}</span>{' '}
-                          <span className="text-slate-500">({c.mobile})</span>
-                        </div>
-                        <div className="text-[11px]">
-                          {Number(c.current_balance) > 0 && (
-                            <span className="text-red-600 font-semibold mr-2">
-                              Udhar: {formatINR(c.current_balance)}
-                            </span>
-                          )}
-                          {Number(c.advance_balance) > 0 && (
-                            <span className="text-emerald-700 font-semibold">
-                              Adv: {formatINR(c.advance_balance)}
-                            </span>
-                          )}
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                )}
-                {selectedCustomer && (
-                  <div className="rounded-lg bg-blue-50/50 border border-blue-200 p-2.5 flex items-center justify-between">
-                    <div>
-                      <p className="font-bold text-[#0F3D91]">
-                        {selectedCustomer.full_name} ({selectedCustomer.mobile})
-                      </p>
-                      <p className="text-[11px] text-slate-600">
-                        {selectedCustomer.state || shopState} &bull; Udhar:{' '}
-                        <strong>{formatINR(selectedCustomer.current_balance)}</strong> &bull; Advance:{' '}
-                        <strong>{formatINR(selectedCustomer.advance_balance)}</strong>
-                      </p>
-                    </div>
-                  </div>
-                )}
+                    }}
+                    placeholder={language === 'mr' ? 'नाव शोधा किंवा नवीन टाइप करा...' : 'Search old customer or enter new name...'}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                    aria-label="Customer Name"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    {language === 'mr' ? 'मोबाईल क्रमांक (पर्यायी)' : 'Mobile No. (Optional)'}
+                  </label>
+                  <input
+                    data-pos-nav="true"
+                    value={selectedCustomer ? selectedCustomer.mobile : newCustomer.mobile}
+                    onFocus={() => {
+                      setCustomerDropdownOpen(true);
+                      if (!selectedCustomer) setCustomerQuery(newCustomer.mobile || '');
+                    }}
+                    onBlur={() => setTimeout(() => setCustomerDropdownOpen(false), 180)}
+                    onChange={(event) => {
+                      const val = event.target.value;
+                      const nextCust = { ...newCustomer, mobile: val };
+                      setSelectedCustomer(null);
+                      setNewCustomer(nextCust);
+                      setCustomerMode(nextCust.full_name.trim() || val.trim() ? 'new' : 'walkin');
+                      setCustomerQuery(val);
+                      setCustomerDropdownOpen(true);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === 'ArrowDown' && customerOptions.length > 0) {
+                        event.preventDefault();
+                        setCustomerHighlightIdx((index) => Math.min(customerOptions.length - 1, index + 1));
+                      } else if (event.key === 'ArrowUp' && customerOptions.length > 0) {
+                        event.preventDefault();
+                        setCustomerHighlightIdx((index) => Math.max(0, index - 1));
+                      } else if (event.key === 'Enter') {
+                        event.preventDefault();
+                        if (customerDropdownOpen && customerOptions[customerHighlightIdx]) {
+                          selectCustomer(customerOptions[customerHighlightIdx]);
+                        } else {
+                          focusNextNavField(event.currentTarget);
+                        }
+                      }
+                    }}
+                    placeholder={language === 'mr' ? '१०-अंकी मोबाईल क्र.' : '10-digit mobile number...'}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                    aria-label="Customer Mobile Number"
+                  />
+                </div>
               </div>
-            )}
 
-            {customerMode === 'new' && (
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
-                <input
-                  required
-                  data-pos-nav="true"
-                  onKeyDown={handleGenericEnterJump}
-                  value={newCustomer.full_name}
-                  onChange={(e) => setNewCustomer({ ...newCustomer, full_name: e.target.value })}
-                  placeholder="Full Name *"
-                  className="rounded-lg border border-slate-300 px-2.5 py-2"
-                />
-                <input
-                  required
-                  data-pos-nav="true"
-                  onKeyDown={handleGenericEnterJump}
-                  value={newCustomer.mobile}
-                  onChange={(e) => setNewCustomer({ ...newCustomer, mobile: e.target.value })}
-                  placeholder="10-digit Mobile *"
-                  className="rounded-lg border border-slate-300 px-2.5 py-2"
-                />
-                <input
-                  data-pos-nav="true"
-                  onKeyDown={handleGenericEnterJump}
-                  value={newCustomer.city}
-                  onChange={(e) => setNewCustomer({ ...newCustomer, city: e.target.value })}
-                  placeholder="City / Village"
-                  className="rounded-lg border border-slate-300 px-2.5 py-2"
-                />
-                <input
-                  data-pos-nav="true"
-                  onKeyDown={handleGenericEnterJump}
-                  value={newCustomer.gstin}
-                  onChange={(e) => setNewCustomer({ ...newCustomer, gstin: e.target.value.toUpperCase() })}
-                  placeholder="Customer GSTIN (B2B)"
-                  className="rounded-lg border border-slate-300 px-2.5 py-2 font-mono uppercase"
-                />
-              </div>
-            )}
+              {customerDropdownOpen && (customerOptions.length > 0 || customerSearchLoading) && (
+                <div className="absolute left-0 right-0 z-20 mt-1 max-h-48 overflow-y-auto rounded-lg border border-slate-300 bg-white shadow-lg divide-y divide-slate-100">
+                  {customerSearchLoading && (
+                    <div className="px-3 py-2 text-[11px] text-slate-500">Searching old customers...</div>
+                  )}
+                  {customerOptions.map((customer, index) => (
+                    <button
+                      key={customer.id}
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        selectCustomer(customer);
+                      }}
+                      className={`flex w-full items-center justify-between px-3 py-2 text-left cursor-pointer ${index === customerHighlightIdx ? 'bg-blue-50' : 'hover:bg-blue-50'}`}
+                    >
+                      <span>
+                        <strong className="text-slate-900">{customer.full_name}</strong>{' '}
+                        <span className="text-slate-500 font-mono">({customer.mobile})</span>
+                      </span>
+                      <span className="text-[11px]">
+                        {Number(customer.current_balance) > 0 && <span className="mr-2 font-semibold text-red-600">Udhar: {formatINR(customer.current_balance)}</span>}
+                        {Number(customer.advance_balance) > 0 && <span className="font-semibold text-emerald-700">Advance: {formatINR(customer.advance_balance)}</span>}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {selectedCustomer && (
+                <div className="flex items-center justify-between gap-3 rounded-lg border border-blue-200 bg-blue-50/50 p-2.5">
+                  <div>
+                    <p className="font-bold text-[#0F3D91]">
+                      {language === 'mr' ? 'जुना ग्राहक:' : 'Existing Customer:'} {selectedCustomer.full_name} ({selectedCustomer.mobile})
+                    </p>
+                    <p className="text-[11px] text-slate-600">{selectedCustomer.state || shopState} &bull; Udhar: <strong>{formatINR(selectedCustomer.current_balance)}</strong> &bull; Advance: <strong>{formatINR(selectedCustomer.advance_balance)}</strong></p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedCustomer(null);
+                      setCustomerMode('walkin');
+                      setNewCustomer({ full_name: '', mobile: '', city: '', state: shopState, gstin: '' });
+                      setCustomerQuery('');
+                    }}
+                    className="text-[11px] font-semibold text-[#0F3D91] hover:underline cursor-pointer"
+                  >
+                    {language === 'mr' ? 'बदला / वॉक-इन' : 'Clear / Walk-in'}
+                  </button>
+                </div>
+              )}
+
+              {!selectedCustomer && customerMode === 'new' && (
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 pt-1">
+                  <input
+                    data-pos-nav="true"
+                    onKeyDown={handleGenericEnterJump}
+                    value={newCustomer.city}
+                    onChange={(e) => setNewCustomer({ ...newCustomer, city: e.target.value })}
+                    placeholder="Village / City (optional)"
+                    className="rounded-lg border border-slate-300 px-2.5 py-1.5"
+                  />
+                  <input
+                    data-pos-nav="true"
+                    onKeyDown={handleGenericEnterJump}
+                    value={newCustomer.gstin}
+                    onChange={(e) => setNewCustomer({ ...newCustomer, gstin: e.target.value.toUpperCase() })}
+                    placeholder="Customer GSTIN (optional)"
+                    className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono uppercase"
+                  />
+                </div>
+              )}
+
+              {!selectedCustomer && customerMode === 'walkin' && (
+                <p className="text-[11px] text-slate-500">
+                  {language === 'mr'
+                    ? 'वॉक-इन ग्राहकासाठी रिकामे सोडा किंवा जुन्या ग्राहकासाठी क्लिक/टाइप करा.'
+                    : 'Leave blank for a Walk-in Customer, or click/type above to pick an existing customer or add a new one.'}
+                </p>
+              )}
+            </div>
           </div>
+
+          {customBillFields.length > 0 && (
+            <div className="grid gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:grid-cols-2">
+              {customBillFields.map((field) => (
+                <label key={field.id} className="text-xs font-semibold text-slate-700">
+                  {field.label}{field.required && <span className="text-rose-600"> *</span>}
+                  {field.field_type === 'select' ? (
+                    <select
+                      required={Boolean(field.required)}
+                      data-pos-nav="true"
+                      onKeyDown={handleGenericEnterJump}
+                      value={customFieldValues[field.id] || ''}
+                      onChange={(event) => setCustomFieldValues((values) => ({ ...values, [field.id]: event.target.value }))}
+                      className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 font-normal"
+                    >
+                      <option value="">Select…</option>
+                      {(field.options || []).map((option) => <option key={option} value={option}>{option}</option>)}
+                    </select>
+                  ) : (
+                    <input
+                      type={field.field_type || 'text'}
+                      required={Boolean(field.required)}
+                      data-pos-nav="true"
+                      onKeyDown={handleGenericEnterJump}
+                      value={customFieldValues[field.id] || ''}
+                      onChange={(event) => setCustomFieldValues((values) => ({ ...values, [field.id]: event.target.value }))}
+                      className="mt-1.5 w-full rounded-lg border border-slate-300 px-2.5 py-2 font-normal"
+                    />
+                  )}
+                </label>
+              ))}
+            </div>
+          )}
 
           {/* Inline Billing Cart & Manual Entry with Autocomplete */}
           <div className="bg-white rounded-xl border border-slate-200 overflow-visible">
@@ -977,7 +1183,7 @@ function PosBillingContent({ activeShop }) {
               <div className="flex items-center gap-2 font-bold text-slate-800">
                 <Bike className="w-4 h-4 text-[#0F3D91]" />
                 <span>
-                  Billing Cart ({activeRows.length} {activeRows.length === 1 ? 'Cycle' : 'Cycles'} &bull; PCS)
+                  {t.billingCart} ({activeRows.length} {activeRows.length === 1 ? 'Cycle' : 'Cycles'} &bull; PCS)
                 </span>
               </div>
 
@@ -992,7 +1198,7 @@ function PosBillingContent({ activeShop }) {
                   }`}
                 >
                   <PackageSearch className="w-3.5 h-3.5" />
-                  Select From Stock ({availableUnits.length})
+                  {t.selectStock} ({availableUnits.length})
                 </button>
                 <button
                   type="button"
@@ -1000,10 +1206,23 @@ function PosBillingContent({ activeShop }) {
                   className="inline-flex items-center gap-1 rounded-lg bg-[#0F3D91] px-3 py-1.5 font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  Add Cycle Row
+                  {t.addCycle}
                 </button>
               </div>
             </div>
+
+            {lossWarnings.length > 0 && (
+              <div role="alert" className="mx-3 mt-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs text-amber-950">
+                <p className="font-bold">Loss warning: selling price is below recorded purchase price.</p>
+                <ul className="mt-1 list-inside list-disc">
+                  {lossWarnings.map((row) => (
+                    <li key={row.row_key}>
+                      {row.frame_number || row.model_name || 'Cycle'} — Purchase {formatINR(row.purchase_price)}, selling {formatINR(row.selling_price)}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
 
             {showStockPicker && (
               <div className="p-3 bg-slate-50 border-b border-slate-200 space-y-2.5">
@@ -1018,7 +1237,7 @@ function PosBillingContent({ activeShop }) {
                         if (availableUnits.length > 0) addUnitToCart(availableUnits[0]);
                       }
                     }}
-                    placeholder="Search available stock by Frame No, Model, Brand, or Battery No..."
+                    placeholder={t.stockSearch}
                     className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 py-1.5 text-xs focus:border-[#0F3D91] focus:outline-none"
                   />
                 </div>
@@ -1059,11 +1278,11 @@ function PosBillingContent({ activeShop }) {
               <table className="w-full text-left">
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase text-[10px]">
                   <tr>
-                    <th className="py-2.5 px-3">Cycle Details (Brand / Model / Frame No.)</th>
-                    <th className="py-2.5 px-2">Price (₹)</th>
-                    <th className="py-2.5 px-2">Disc (₹)</th>
-                    <th className="py-2.5 px-2">GST %</th>
-                    <th className="py-2.5 px-3 text-right">Line Total</th>
+                    <th className="py-2.5 px-3">{t.cycleDetails}</th>
+                    <th className="py-2.5 px-2">{t.price}</th>
+                    <th className="py-2.5 px-2">{t.discount}</th>
+                    <th className="py-2.5 px-2">{t.gst}</th>
+                    <th className="py-2.5 px-3 text-right">{t.lineTotal}</th>
                     <th className="py-2.5 px-2" />
                   </tr>
                 </thead>
@@ -1146,7 +1365,7 @@ function PosBillingContent({ activeShop }) {
                                     setActiveDropdown({ rowIdx: idx, field: 'brand', highlightIdx: 0, hasNavigated: false });
                                   }}
                                   onKeyDown={(e) => handleRowAutocompleteKeyDown(e, 'brand')}
-                                  placeholder="Brand (e.g. Hero)"
+                                  placeholder={t.brandExample}
                                   className="rounded border border-slate-300 px-2 py-1.5 text-xs"
                                 />
                                 <input
@@ -1167,7 +1386,7 @@ function PosBillingContent({ activeShop }) {
                                     setActiveDropdown({ rowIdx: idx, field: 'model', highlightIdx: 0, hasNavigated: false });
                                   }}
                                   onKeyDown={(e) => handleRowAutocompleteKeyDown(e, 'model')}
-                                  placeholder={row.brand_name ? `${row.brand_name} Model...` : 'Model (e.g. Sprint 26T)'}
+                                  placeholder={row.brand_name ? `${row.brand_name} ${language === 'mr' ? 'मॉडेल...' : 'Model...'}` : t.modelExample}
                                   className="rounded border border-slate-300 px-2 py-1.5 text-xs font-medium"
                                 />
                               </div>
@@ -1272,7 +1491,7 @@ function PosBillingContent({ activeShop }) {
                                     setActiveDropdown({ rowIdx: idx, field: 'frame', highlightIdx: 0, hasNavigated: false });
                                   }}
                                   onKeyDown={(e) => handleRowAutocompleteKeyDown(e, 'frame')}
-                                  placeholder="Frame No. (Auto)"
+                                  placeholder={t.frameAuto}
                                   className="flex-1 min-w-[120px] rounded border border-slate-300 px-2 py-1 text-[11px] font-mono uppercase"
                                 />
                                 <input
@@ -1280,7 +1499,7 @@ function PosBillingContent({ activeShop }) {
                                   onKeyDown={handleGenericEnterJump}
                                   value={row.size}
                                   onChange={(e) => updateCartRow(idx, { size: e.target.value })}
-                                  placeholder="26T"
+                                  placeholder={t.sizeExample}
                                   className="w-16 rounded border border-slate-300 px-2 py-1 text-[11px]"
                                 />
                                 <button
@@ -1296,7 +1515,7 @@ function PosBillingContent({ activeShop }) {
                                       ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
                                       : 'border-slate-300 text-slate-600'
                                   }`}
-                                  title="Toggle E-Cycle (HSN 87116010)"
+                                  title={t.toggleECycle}
                                 >
                                   <Zap className="w-3 h-3" />
                                   {row.is_electric ? 'E-Cycle' : 'Cycle'}
@@ -1309,7 +1528,7 @@ function PosBillingContent({ activeShop }) {
                                     onKeyDown={handleGenericEnterJump}
                                     value={row.battery_no}
                                     onChange={(e) => updateCartRow(idx, { battery_no: e.target.value })}
-                                    placeholder="Battery Serial (Opt.)"
+                                    placeholder={t.batteryOptional}
                                     className="rounded border border-slate-300 px-2 py-1 text-[11px] font-mono"
                                   />
                                   <input
@@ -1317,7 +1536,7 @@ function PosBillingContent({ activeShop }) {
                                     onKeyDown={handleGenericEnterJump}
                                     value={row.motor_no}
                                     onChange={(e) => updateCartRow(idx, { motor_no: e.target.value })}
-                                    placeholder="Motor Serial (Opt.)"
+                                    placeholder={t.motorOptional}
                                     className="rounded border border-slate-300 px-2 py-1 text-[11px] font-mono"
                                   />
                                 </div>
@@ -1348,7 +1567,7 @@ function PosBillingContent({ activeShop }) {
                             data-row-price={idx}
                             onKeyDown={handleGenericEnterJump}
                             value={row.selling_price}
-                            onChange={(e) => updateCartRow(idx, { selling_price: e.target.value })}
+                            onChange={(e) => updateCartRow(idx, { selling_price: sanitizeNumericInput(e.target.value) })}
                             className="w-24 rounded border border-slate-300 px-2 py-1.5 font-semibold text-right tabular-nums"
                           />
                         </td>
@@ -1361,7 +1580,7 @@ function PosBillingContent({ activeShop }) {
                             data-pos-nav="true"
                             onKeyDown={handleGenericEnterJump}
                             value={row.item_discount}
-                            onChange={(e) => updateCartRow(idx, { item_discount: e.target.value })}
+                            onChange={(e) => updateCartRow(idx, { item_discount: sanitizeNumericInput(e.target.value) })}
                             className="w-20 rounded border border-slate-300 px-2 py-1.5 text-right tabular-nums"
                           />
                         </td>
@@ -1374,8 +1593,8 @@ function PosBillingContent({ activeShop }) {
                             data-pos-nav="true"
                             onKeyDown={handleGenericEnterJump}
                             disabled={billingMode !== 'GST'}
-                            value={billingMode === 'GST' ? row.gst_rate : '0'}
-                            onChange={(e) => updateCartRow(idx, { gst_rate: e.target.value })}
+                            value={billingMode === 'GST' ? row.gst_rate : ''}
+                            onChange={(e) => updateCartRow(idx, { gst_rate: sanitizeNumericInput(e.target.value) })}
                             className="w-16 rounded border border-slate-300 px-2 py-1.5 text-right tabular-nums disabled:bg-slate-100"
                           />
                         </td>
@@ -1406,22 +1625,22 @@ function PosBillingContent({ activeShop }) {
           <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
             <h3 className="font-bold text-slate-900 flex items-center gap-1.5">
               <CreditCard className="w-4 h-4 text-[#0F3D91]" />
-              Bill Summary &amp; Split Payment
+              {t.billSummary}
             </h3>
 
             <div className="space-y-2 border-b border-slate-200 pb-3">
               <div className="flex justify-between">
-                <span className="text-slate-600">Subtotal:</span>
+                <span className="text-slate-600">{t.subtotal}:</span>
                 <span className="font-semibold tabular-nums">{formatINR(subtotal, { decimals: 2 })}</span>
               </div>
               {itemDiscounts > 0 && (
                 <div className="flex justify-between text-emerald-700">
-                  <span>Item Discounts:</span>
+                  <span>{t.itemDiscounts}:</span>
                   <span className="tabular-nums">-{formatINR(itemDiscounts, { decimals: 2 })}</span>
                 </div>
               )}
               <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-600">Bill Discount:</span>
+                <span className="text-slate-600">{t.billDiscount}:</span>
                 <div className="flex gap-1">
                   <select
                     value={discountType}
@@ -1439,13 +1658,13 @@ function PosBillingContent({ activeShop }) {
                     data-pos-nav="true"
                     onKeyDown={handleGenericEnterJump}
                     value={discountValue}
-                    onChange={(e) => setDiscountValue(e.target.value)}
+                    onChange={(e) => setDiscountValue(sanitizeNumericInput(e.target.value))}
                     className="w-20 rounded border border-slate-300 px-2 py-1 text-right tabular-nums"
                   />
                 </div>
               </div>
               <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-600">Fitting / Delivery (+):</span>
+                <span className="text-slate-600">{t.fittingDelivery}</span>
                 <input
                   type="number"
                   min={0}
@@ -1454,7 +1673,7 @@ function PosBillingContent({ activeShop }) {
                   data-pos-nav="true"
                   onKeyDown={handleGenericEnterJump}
                   value={additionalCharges}
-                  onChange={(e) => setAdditionalCharges(e.target.value)}
+                  onChange={(e) => setAdditionalCharges(sanitizeNumericInput(e.target.value))}
                   className="w-24 rounded border border-slate-300 px-2 py-1 text-right tabular-nums"
                 />
               </div>
@@ -1468,7 +1687,7 @@ function PosBillingContent({ activeShop }) {
               )}
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
-                  <span className="text-slate-600">Round Off:</span>
+                  <span className="text-slate-600">{t.roundOff}:</span>
                   <button
                     type="button"
                     onClick={() => {
@@ -1487,12 +1706,12 @@ function PosBillingContent({ activeShop }) {
                   data-pos-nav="true"
                   onKeyDown={handleGenericEnterJump}
                   value={roundOff}
-                  onChange={(e) => setRoundOff(e.target.value)}
+                  onChange={(e) => setRoundOff(sanitizeNumericInput(e.target.value, { allowNegative: true }))}
                   className="w-24 rounded border border-slate-300 px-2 py-1 text-right tabular-nums"
                 />
               </div>
               <div className="flex justify-between text-base font-extrabold text-slate-900 pt-2 border-t border-slate-200">
-                <span>Grand Total:</span>
+                <span>{t.grandTotal}:</span>
                 <span className="tabular-nums">{formatINR(grandTotal, { decimals: 2 })}</span>
               </div>
             </div>
@@ -1500,7 +1719,7 @@ function PosBillingContent({ activeShop }) {
             {/* Split Payments */}
             <div className="space-y-2.5">
               <div className="flex items-center justify-between">
-                <span className="font-bold text-slate-700">Payment Split</span>
+                <span className="font-bold text-slate-700">{t.paymentSplit}</span>
                 <button
                   type="button"
                   onClick={() =>
@@ -1514,12 +1733,12 @@ function PosBillingContent({ activeShop }) {
                   }
                   className="text-[11px] font-semibold text-[#0F3D91] hover:underline cursor-pointer"
                 >
-                  Fill Full Cash
+                  {t.fillCash}
                 </button>
               </div>
 
               <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-600">Cash (₹):</span>
+                <span className="text-slate-600">{t.cash}:</span>
                 <input
                   type="number"
                   min={0}
@@ -1528,14 +1747,14 @@ function PosBillingContent({ activeShop }) {
                   data-pos-nav="true"
                   onKeyDown={handleGenericEnterJump}
                   value={splitPayments.cash_amount}
-                  onChange={(e) => setSplitPayments({ ...splitPayments, cash_amount: e.target.value })}
+                  onChange={(e) => setSplitPayments({ ...splitPayments, cash_amount: sanitizeNumericInput(e.target.value) })}
                   className="w-28 rounded border border-slate-300 px-2 py-1 text-right font-semibold tabular-nums"
                 />
               </div>
 
               <div className="space-y-1">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-slate-600">UPI (₹):</span>
+                  <span className="text-slate-600">{t.upi}:</span>
                   <input
                     type="number"
                     min={0}
@@ -1544,7 +1763,7 @@ function PosBillingContent({ activeShop }) {
                     data-pos-nav="true"
                     onKeyDown={handleGenericEnterJump}
                     value={splitPayments.upi_amount}
-                    onChange={(e) => setSplitPayments({ ...splitPayments, upi_amount: e.target.value })}
+                    onChange={(e) => setSplitPayments({ ...splitPayments, upi_amount: sanitizeNumericInput(e.target.value) })}
                     className="w-28 rounded border border-slate-300 px-2 py-1 text-right font-semibold tabular-nums"
                   />
                 </div>
@@ -1563,7 +1782,7 @@ function PosBillingContent({ activeShop }) {
 
               <div className="space-y-1">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-slate-600">Bank Transfer (₹):</span>
+                  <span className="text-slate-600">{t.bank}:</span>
                   <input
                     type="number"
                     min={0}
@@ -1572,7 +1791,7 @@ function PosBillingContent({ activeShop }) {
                     data-pos-nav="true"
                     onKeyDown={handleGenericEnterJump}
                     value={splitPayments.bank_amount}
-                    onChange={(e) => setSplitPayments({ ...splitPayments, bank_amount: e.target.value })}
+                    onChange={(e) => setSplitPayments({ ...splitPayments, bank_amount: sanitizeNumericInput(e.target.value) })}
                     className="w-28 rounded border border-slate-300 px-2 py-1 text-right font-semibold tabular-nums"
                   />
                 </div>
@@ -1591,7 +1810,7 @@ function PosBillingContent({ activeShop }) {
 
               {Number(selectedCustomer?.advance_balance || 0) > 0 && (
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-emerald-700">Adjust Advance (₹):</span>
+                  <span className="text-emerald-700">{t.adjustAdvance}:</span>
                   <input
                     type="number"
                     min={0}
@@ -1601,7 +1820,7 @@ function PosBillingContent({ activeShop }) {
                     data-pos-nav="true"
                     onKeyDown={handleGenericEnterJump}
                     value={advanceAdjusted}
-                    onChange={(e) => setAdvanceAdjusted(e.target.value)}
+                    onChange={(e) => setAdvanceAdjusted(sanitizeNumericInput(e.target.value))}
                     className="w-28 rounded border border-emerald-300 px-2 py-1 text-right font-semibold tabular-nums"
                   />
                 </div>
@@ -1609,7 +1828,7 @@ function PosBillingContent({ activeShop }) {
 
               <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5 flex justify-between font-bold">
                 <span className={creditUdhar > 0 ? 'text-red-700' : 'text-emerald-700'}>
-                  {creditUdhar > 0 ? 'Credit / Udhar Balance:' : 'Fully Settled'}
+                  {creditUdhar > 0 ? t.creditBalance : t.fullySettled}
                 </span>
                 <span className={`tabular-nums ${creditUdhar > 0 ? 'text-red-700' : 'text-emerald-700'}`}>
                   {formatINR(creditUdhar, { decimals: 2 })}
@@ -1629,48 +1848,10 @@ function PosBillingContent({ activeShop }) {
               <button
                 type="button"
                 disabled={submitting || activeRows.length === 0}
-                onClick={async () => {
-                  setSubmitting(true);
-                  setError('');
-                  try {
-                    const custName =
-                      customerMode === 'existing'
-                        ? selectedCustomer?.full_name || 'Customer'
-                        : customerMode === 'new'
-                          ? newCustomer.full_name || 'Customer'
-                          : 'Walk-in Customer';
-                    const custMobile =
-                      customerMode === 'existing'
-                        ? selectedCustomer?.mobile || ''
-                        : customerMode === 'new'
-                          ? newCustomer.mobile || ''
-                          : '';
-                    const estPayload = {
-                      customer_id: customerMode === 'existing' ? selectedCustomer?.id : undefined,
-                      customer_name: custName,
-                      customer_mobile: custMobile,
-                      discount_amount: Number(billDiscountAmount || 0),
-                      items: activeRows.map((r) => ({
-                        unit_id: r.cycle_unit_id || undefined,
-                        description: [r.brand_name, r.model_name].filter(Boolean).join(' ') || r.model_name || 'Cycle',
-                        frame_number: r.frame_number || undefined,
-                        qty: 1,
-                        unit_price: Number(r.selling_price || 0),
-                        discount: Number(r.item_discount || 0),
-                        gst_rate: Number(r.gst_rate ?? 5),
-                      })),
-                    };
-                    const { data } = await apiClient.post('/sales/estimations', estPayload);
-                    setCreatedEstimate(data.estimation);
-                  } catch (err) {
-                    setError(err.response?.data?.error || 'Failed to save estimation');
-                  } finally {
-                    setSubmitting(false);
-                  }
-                }}
+                onClick={handleSaveEstimation}
                 className="sm:col-span-1 inline-flex items-center justify-center rounded-xl border border-indigo-300 bg-indigo-50 text-indigo-800 py-2.5 text-xs font-bold hover:bg-indigo-100 disabled:opacity-40 cursor-pointer"
               >
-                Save Estimation
+                Save Estimation ({posShortcuts.save_estimation || 'F8'})
               </button>
               <button
                 type="submit"
@@ -1678,7 +1859,7 @@ function PosBillingContent({ activeShop }) {
                 disabled={submitting || activeRows.length === 0}
                 className="sm:col-span-1 w-full rounded-xl bg-[#0F3D91] py-2.5 text-xs font-bold text-white hover:bg-[#0c3176] disabled:opacity-50 cursor-pointer"
               >
-                {submitting ? 'Saving...' : 'Complete Sale'}
+                {submitting ? 'Saving...' : `Save & Print Bill (${posShortcuts.save_print || 'F4'})`}
               </button>
             </div>
           </div>
@@ -1706,6 +1887,8 @@ function PosBillingContent({ activeShop }) {
                 invoice_type: invoiceType,
                 billing_mode: billingMode,
                 invoice_date: new Date().toISOString(),
+                custom_field_values: customFieldValues,
+                custom_bill_fields: shopSettings?.custom_bill_fields || [],
                 payment_status: creditUdhar > 0 ? (paidNow > 0 ? 'PARTIAL' : 'UNPAID') : 'PAID',
                 customer_name:
                   customerMode === 'existing'

@@ -1,26 +1,33 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Bell,
   Building2,
   CalendarClock,
   CheckCircle2,
   Database,
+  Info,
   Languages,
   Lock,
   Printer,
   Receipt,
   Settings2,
   Sliders,
+  Volume2,
   WifiOff,
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
 import { useSettings } from '../context/SettingsContext';
-import { SETTINGS_STRINGS } from '../i18n/settingsStrings';
+import { useLanguage } from '../i18n/LanguageContext';
+import { useTheme } from '../context/ThemeContext';
 import {
+  AppearancePanel,
+  ExperienceAudioPanel,
   GeneralSettingsPanel,
   ShopProfilePanel,
 } from '../components/settings/GeneralAndProfilePanels';
+import TechVisionBrand from '../components/TechVisionBrand';
 import BillingInvoicePanel from '../components/settings/BillingInvoicePanel';
 import {
   LanguageSettingsPanel,
@@ -44,12 +51,14 @@ const SECTION_ICONS = {
   offline_sync: WifiOff,
   notifications: Bell,
   preferences: Sliders,
+  experience: Volume2,
   advanced: Database,
+  about: Info,
 };
 
 function SettingsContent({ reloadProfile }) {
+  const [searchParams] = useSearchParams();
   const {
-    language,
     shopProfile,
     shopSettings,
     userPrefs,
@@ -61,12 +70,19 @@ function SettingsContent({ reloadProfile }) {
     saveUserPrefs,
   } = useSettings();
 
-  const strings = SETTINGS_STRINGS[language] || SETTINGS_STRINGS.en;
-  const [activeSection, setActiveSection] = useState('general');
+  const { locale, setLanguage } = useLanguage();
+  const { setMode } = useTheme();
+  const strings = locale.settings;
+  const [activeSection, setActiveSection] = useState(searchParams.get('section') || 'general');
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [systemInfo, setSystemInfo] = useState(null);
+
+  useEffect(() => {
+    const section = searchParams.get('section');
+    if (section) setActiveSection(section);
+  }, [searchParams]);
 
   const canManage = Boolean(access?.can_manage_settings || access?.is_owner);
 
@@ -103,7 +119,7 @@ function SettingsContent({ reloadProfile }) {
     loadSystemInfo();
   }, [refreshSettings, loadSystemInfo]);
 
-  const notifySaved = (msg = strings.savedSuccess) => {
+  const notifySaved = (msg = strings.saved) => {
     setError('');
     setNotice(msg);
     setTimeout(() => setNotice(''), 3500);
@@ -117,7 +133,7 @@ function SettingsContent({ reloadProfile }) {
       await fn();
       notifySaved(successMsg);
     } catch (err) {
-      setError(err?.response?.data?.error || err.message || 'Operation failed');
+      setError(err?.response?.data?.error || err.message || strings.operationFailed);
     } finally {
       setSaving(false);
     }
@@ -128,15 +144,15 @@ function SettingsContent({ reloadProfile }) {
       {/* Header */}
       <div className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-slate-900">{strings.pageTitle}</h1>
-          <p className="text-xs text-slate-500 mt-0.5">{strings.pageSubtitle}</p>
+          <h1 className="text-xl font-bold text-slate-900">{strings.title}</h1>
+          <p className="text-xs text-slate-500 mt-0.5">{strings.subtitle}</p>
         </div>
       </div>
 
       {!canManage && (
         <div className="bg-amber-50 border border-amber-200 rounded-xl p-3.5 flex items-center gap-2.5 text-xs text-amber-900">
           <Lock className="w-4 h-4 text-amber-600 shrink-0" />
-          <span>{strings.readOnlyBanner}</span>
+          <span>{strings.readOnly}</span>
         </div>
       )}
 
@@ -210,31 +226,33 @@ function SettingsContent({ reloadProfile }) {
               canManage={canManage}
               saving={saving}
               onSaveBilling={(patch) => runAction(() => updateShopSection('billing', patch))}
+              customBillFields={shopSettings?.custom_bill_fields}
+              onSaveCustomBillFields={(fields) => runAction(() => updateShopSection('custom_bill_fields', { custom_bill_fields: fields }))}
               onSaveApprovals={(patch) => runAction(() => updateShopSection('approval_rules', patch))}
               onCreateTemplate={(tpl) =>
                 runAction(async () => {
                   await apiClient.post('/settings/invoice-templates', tpl);
                   await refreshSettings();
-                }, 'Invoice template created.')
+                }, strings.templateCreated)
               }
               onUpdateTemplate={(id, tpl) =>
                 runAction(async () => {
                   await apiClient.put(`/settings/invoice-templates/${id}`, tpl);
                   await refreshSettings();
-                }, 'Invoice template updated.')
+                }, strings.templateUpdated)
               }
               onSetDefaultTemplate={(id) =>
                 runAction(async () => {
                   await apiClient.patch(`/settings/invoice-templates/${id}/set-default`);
                   await refreshSettings();
-                }, 'Default invoice template updated.')
+                }, strings.defaultTemplateUpdated)
               }
               onDeleteTemplate={(id) => {
-                if (!window.confirm('Delete this invoice template?')) return;
+                if (!window.confirm(strings.deleteTemplateConfirm)) return;
                 runAction(async () => {
                   await apiClient.delete(`/settings/invoice-templates/${id}`);
                   await refreshSettings();
-                }, 'Invoice template deleted.');
+                }, strings.templateDeleted);
               }}
             />
           )}
@@ -287,13 +305,45 @@ function SettingsContent({ reloadProfile }) {
           )}
 
           {activeSection === 'preferences' && (
-            <UserPreferencesPanel
-              preferences={userPrefs}
+            <>
+              <AppearancePanel strings={strings} />
+              <UserPreferencesPanel
+                preferences={userPrefs}
+                saving={saving}
+                onSave={(patch) =>
+                  runAction(async () => {
+                    await saveUserPrefs(patch);
+                    if (
+                      patch.language !== userPrefs?.language &&
+                      (patch.language === 'en' || patch.language === 'mr')
+                    ) {
+                      setLanguage(patch.language);
+                    }
+                    if (patch.theme) setMode(patch.theme, { syncPreference: false });
+                  }, strings.personalPreferencesSaved)
+                }
+              />
+            </>
+          )}
+
+          {activeSection === 'experience' && (
+            <ExperienceAudioPanel
+              preferences={shopSettings?.ux_preferences}
+              canManage={canManage}
               saving={saving}
-              onSave={(patch) =>
-                runAction(() => saveUserPrefs(patch), 'Personal UI preferences saved.')
-              }
+              onSave={(patch) => runAction(() => updateShopSection('ux_preferences', { ux_preferences: patch }))}
             />
+          )}
+
+          {activeSection === 'about' && (
+            <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-6">
+              <TechVisionBrand />
+              <div className="border-t border-slate-200 pt-4">
+                <h2 className="text-lg font-bold text-slate-900">About CyclePro ERP</h2>
+                <p className="mt-2 text-sm text-slate-600">CyclePro ERP is built for complete bicycle and e-cycle retailers.</p>
+                <p className="mt-3 text-sm font-semibold text-indigo-700">CyclePro ERP by Tech Vision</p>
+              </div>
+            </section>
           )}
 
           {activeSection === 'advanced' && (
@@ -301,6 +351,7 @@ function SettingsContent({ reloadProfile }) {
               advanced={shopSettings?.advanced}
               systemInfo={systemInfo}
               canManage={canManage}
+              isOwner={Boolean(access?.is_owner)}
               saving={saving}
               onSave={(patch) => runAction(() => updateShopSection('advanced', patch))}
               onRefreshSystemInfo={() => loadSystemInfo()}
@@ -309,8 +360,21 @@ function SettingsContent({ reloadProfile }) {
                   const res = await apiClient.post('/settings/system-info/clear-cache');
                   await loadSystemInfo();
                   return res;
-                }, 'Purged synced queue rows safely.')
+                }, strings.syncCachePurged)
               }
+              onResetTransactionalData={async ({ confirmation_text, current_password }) => {
+                const { data } = await apiClient.post('/settings/reset-transactional-data', {
+                  confirmation_text,
+                  current_password,
+                });
+                setError('');
+                setNotice(
+                  `${data.message} (${data.backup_file})`
+                );
+                await Promise.all([refreshSettings(), loadSystemInfo()]);
+                if (typeof reloadProfile === 'function') await reloadProfile();
+                return data;
+              }}
             />
           )}
         </section>

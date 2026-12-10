@@ -124,15 +124,15 @@ export default function Gstr1Tab({ data, strings, onExportJson, exportingJson })
             <table className="w-full text-sm">
               <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600 uppercase">
                 <tr>
-                  <th className="px-4 py-3 text-left">GSTIN / Buyer</th>
-                  <th className="px-4 py-3 text-left">Invoice No</th>
-                  <th className="px-4 py-3 text-left">Date</th>
-                  <th className="px-4 py-3 text-center">POS</th>
-                  <th className="px-4 py-3 text-right">Taxable</th>
-                  <th className="px-4 py-3 text-right">CGST</th>
-                  <th className="px-4 py-3 text-right">SGST</th>
-                  <th className="px-4 py-3 text-right">IGST</th>
-                  <th className="px-4 py-3 text-right">Invoice Value</th>
+                  <th className="px-4 py-3 text-left">{strings.gstinBuyer}</th>
+                  <th className="px-4 py-3 text-left">{strings.invoiceNo}</th>
+                  <th className="px-4 py-3 text-left">{strings.date}</th>
+                  <th className="px-4 py-3 text-center">{strings.pos}</th>
+                  <th className="px-4 py-3 text-right">{strings.taxable}</th>
+                  <th className="px-4 py-3 text-right">{strings.cgst}</th>
+                  <th className="px-4 py-3 text-right">{strings.sgst}</th>
+                  <th className="px-4 py-3 text-right">{strings.igst}</th>
+                  <th className="px-4 py-3 text-right">{strings.invoiceValue}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">

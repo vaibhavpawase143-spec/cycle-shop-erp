@@ -13,6 +13,9 @@ import {
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
+import { emptyIfZero, sanitizeNumericInput } from '../utils/numericInput';
+import { useLanguage } from '../i18n/LanguageContext';
+import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
 
 const TABS = [
   { id: 'directory', label: 'Staff Directory' },
@@ -34,6 +37,9 @@ const PERMISSION_MODULES = [
 ];
 
 function StaffManagementContent({ profile, activeShop }) {
+  const { language } = useLanguage();
+  const s = REMAINING_STRINGS[language].staff;
+  const tr = (value, replacements) => remainingText(s, value, replacements);
   const [activeTab, setActiveTab] = useState('directory');
   const [feedback, setFeedback] = useState({ type: '', text: '' });
 
@@ -171,7 +177,7 @@ function StaffManagementContent({ profile, activeShop }) {
         setRolePerms(cashier.permissions_json || {});
       }
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to load staff data');
+      notify('error', err.response?.data?.error || tr("Failed to load staff data"));
     }
   }
 
@@ -181,7 +187,7 @@ function StaffManagementContent({ profile, activeShop }) {
       setAttRecords(data.records || []);
       setMyToday(data.my_today || null);
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to load attendance');
+      notify('error', err.response?.data?.error || tr("Failed to load attendance"));
     }
   }
 
@@ -190,7 +196,7 @@ function StaffManagementContent({ profile, activeShop }) {
       const { data } = await apiClient.get('/staff/leaves');
       setLeaves(data.leaves || []);
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to load leaves');
+      notify('error', err.response?.data?.error || tr("Failed to load leaves"));
     }
   }
 
@@ -199,7 +205,7 @@ function StaffManagementContent({ profile, activeShop }) {
       const { data } = await apiClient.get(`/staff/salaries?month=${monthVal}`);
       setSalaries(data.salaries || []);
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to load salaries');
+      notify('error', err.response?.data?.error || tr("Failed to load salaries"));
     }
   }
 
@@ -230,9 +236,9 @@ function StaffManagementContent({ profile, activeShop }) {
       }));
       await loadAllBase();
       await loadAttendance();
-      notify('success', 'Staff member created and assigned.');
+      notify('success', tr("Staff member created and assigned."));
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to create staff');
+      notify('error', err.response?.data?.error || tr("Failed to create staff"));
     } finally {
       setCreatingStaff(false);
     }
@@ -246,8 +252,11 @@ function StaffManagementContent({ profile, activeShop }) {
     if (staff.is_active) {
       setStaffConfirmModal({
         type: 'DEACTIVATE_STAFF',
-        title: `Deactivate ${staff.full_name}`,
-        summary: `This will disable login access for ${staff.full_name} (${staff.role_name}).`,
+        title: tr('Deactivate {{name}}', { name: staff.full_name }),
+        summary: tr('This will disable login access for {{name}} ({{role}}).', {
+          name: staff.full_name,
+          role: staff.role_name,
+        }),
         payload: { staff },
       });
       setStaffConfirmStep(1);
@@ -257,9 +266,9 @@ function StaffManagementContent({ profile, activeShop }) {
     try {
       await apiClient.patch(`/staff/${staff.id}/status`, { is_active: true });
       await loadAllBase();
-      notify('success', `${staff.full_name} activated.`);
+      notify('success', tr('{{name}} activated.', { name: staff.full_name }));
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to update status');
+      notify('error', err.response?.data?.error || tr("Failed to update status"));
     }
   }
 
@@ -287,9 +296,9 @@ function StaffManagementContent({ profile, activeShop }) {
         permissions_json: rolePerms,
       });
       await loadAllBase();
-      notify('success', 'Role permissions updated.');
+      notify('success', tr("Role permissions updated."));
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to update permissions');
+      notify('error', err.response?.data?.error || tr("Failed to update permissions"));
     } finally {
       setSavingRole(false);
     }
@@ -312,9 +321,9 @@ function StaffManagementContent({ profile, activeShop }) {
       await loadAllBase();
       setSelectedRoleId(data.role.id);
       setRolePerms(data.role.permissions_json);
-      notify('success', `Custom role ${data.role.name} created.`);
+      notify('success', tr('Custom role {{name}} created.', { name: data.role.name }));
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to create role');
+      notify('error', err.response?.data?.error || tr("Failed to create role"));
     }
   }
 
@@ -322,9 +331,9 @@ function StaffManagementContent({ profile, activeShop }) {
     try {
       await apiClient.post('/staff/attendance/check-in', { action });
       await loadAttendance(attDate);
-      notify('success', action === 'CHECK_IN' ? 'Checked in for today.' : 'Checked out.');
+      notify('success', action === 'CHECK_IN' ? tr("Checked in for today.") : tr("Checked out."));
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Attendance action failed');
+      notify('error', err.response?.data?.error || tr("Attendance action failed"));
     }
   }
 
@@ -336,9 +345,9 @@ function StaffManagementContent({ profile, activeShop }) {
         status,
       });
       await loadAttendance(attDate);
-      notify('success', `Marked ${status}.`);
+      notify('success', tr('Marked {{status}}.', { status }));
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to mark attendance');
+      notify('error', err.response?.data?.error || tr("Failed to mark attendance"));
     }
   }
 
@@ -349,9 +358,9 @@ function StaffManagementContent({ profile, activeShop }) {
       setLeaveModalOpen(false);
       setLeaveForm({ ...leaveForm, reason: '' });
       await loadLeaves();
-      notify('success', 'Leave request submitted.');
+      notify('success', tr("Leave request submitted."));
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to submit leave');
+      notify('error', err.response?.data?.error || tr("Failed to submit leave"));
     }
   }
 
@@ -359,9 +368,9 @@ function StaffManagementContent({ profile, activeShop }) {
     try {
       await apiClient.patch(`/staff/leaves/${id}/status`, { status });
       await loadLeaves();
-      notify('success', `Leave ${status.toLowerCase()}.`);
+      notify('success', tr('Leave {{status}}.', { status: status.toLowerCase() }));
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to update leave');
+      notify('error', err.response?.data?.error || tr("Failed to update leave"));
     }
   }
 
@@ -380,9 +389,12 @@ function StaffManagementContent({ profile, activeShop }) {
       });
       setPayModalUser(null);
       await loadSalaries(salaryMonth);
-      notify('success', `Salary paid for ${payModalUser.full_name} and posted to expenses.`);
+      notify(
+        'success',
+        tr('Salary paid for {{name}} and posted to expenses.', { name: payModalUser.full_name })
+      );
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to pay salary');
+      notify('error', err.response?.data?.error || tr("Failed to pay salary"));
     }
   }
 
@@ -390,9 +402,9 @@ function StaffManagementContent({ profile, activeShop }) {
     try {
       await apiClient.post(`/staff/devices/${deviceId}/logout`);
       await loadAllBase();
-      notify('success', 'Device session forced out.');
+      notify('success', tr("Device session forced out."));
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to logout device');
+      notify('error', err.response?.data?.error || tr("Failed to logout device"));
     }
   }
 
@@ -402,9 +414,9 @@ function StaffManagementContent({ profile, activeShop }) {
       await apiClient.post('/staff/ownership-transfer', transferForm);
       setTransferModalOpen(false);
       setTransferForm({ to_name: '', to_mobile: '' });
-      notify('success', 'Ownership transfer request submitted (PENDING Super Admin approval).');
+      notify('success', tr("Ownership transfer request submitted (PENDING Super Admin approval)."));
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to submit ownership transfer');
+      notify('error', err.response?.data?.error || tr("Failed to submit ownership transfer"));
     }
   }
 
@@ -418,10 +430,8 @@ function StaffManagementContent({ profile, activeShop }) {
       {/* Page Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-bold text-slate-900">Staff, Roles &amp; Payroll</h2>
-          <p className="text-sm text-slate-500">
-            Manage store team, granular role permissions, attendance, leaves, and monthly salaries.
-          </p>
+          <h2 className="text-2xl font-bold text-slate-900">{s.title}</h2>
+          <p className="text-sm text-slate-500">{tr("Manage store team, granular role permissions, attendance, leaves, and monthly salaries.")}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
@@ -431,18 +441,14 @@ function StaffManagementContent({ profile, activeShop }) {
               onClick={() => setTransferModalOpen(true)}
               className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-800 hover:bg-amber-100 cursor-pointer"
             >
-              <Shield className="w-3.5 h-3.5" />
-              Ownership Transfer
-            </button>
+              <Shield className="w-3.5 h-3.5" />{tr("Ownership Transfer")}</button>
           )}
           <button
             type="button"
             onClick={() => setAddDrawerOpen(true)}
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
           >
-            <UserPlus className="w-4 h-4" />
-            Add Staff
-          </button>
+            <UserPlus className="w-4 h-4" />{tr("Add Staff")}</button>
         </div>
       </div>
 
@@ -476,7 +482,7 @@ function StaffManagementContent({ profile, activeShop }) {
                 : 'border-transparent text-slate-500 hover:text-slate-800'
             }`}
           >
-            {tab.label}
+            {tr(tab.label)}
           </button>
         ))}
       </div>
@@ -487,12 +493,12 @@ function StaffManagementContent({ profile, activeShop }) {
           <table className="w-full text-left text-sm">
             <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
               <tr>
-                <th className="px-4 py-3">Name &amp; Mobile</th>
-                <th className="px-4 py-3">Role</th>
-                <th className="px-4 py-3">Multi-Shop Access</th>
-                <th className="px-4 py-3">Base Salary</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3 text-right">Action</th>
+                <th className="px-4 py-3">{tr("Name & Mobile")}</th>
+                <th className="px-4 py-3">{tr("Role")}</th>
+                <th className="px-4 py-3">{tr("Multi-Shop Access")}</th>
+                <th className="px-4 py-3">{tr("Base Salary")}</th>
+                <th className="px-4 py-3">{tr("Status")}</th>
+                <th className="px-4 py-3 text-right">{tr("Action")}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -532,7 +538,7 @@ function StaffManagementContent({ profile, activeShop }) {
                           : 'bg-slate-100 text-slate-500'
                       }`}
                     >
-                      {s.is_active ? 'Active' : 'Inactive'}
+                      {s.is_active ? tr("Active") : tr("Inactive")}
                     </span>
                   </td>
                   <td className="px-4 py-3 text-right">
@@ -542,7 +548,7 @@ function StaffManagementContent({ profile, activeShop }) {
                         onClick={() => handleToggleStatus(s)}
                         className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                       >
-                        {s.is_active ? 'Deactivate' : 'Activate'}
+                        {s.is_active ? tr("Deactivate") : tr("Activate")}
                       </button>
                     )}
                   </td>
@@ -557,7 +563,7 @@ function StaffManagementContent({ profile, activeShop }) {
       {activeTab === 'roles' && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
           <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
-            <h3 className="text-sm font-bold text-slate-900">Roles</h3>
+            <h3 className="text-sm font-bold text-slate-900">{tr("Roles")}</h3>
             <div className="space-y-1.5">
               {roles.map((r) => (
                 <button
@@ -579,7 +585,7 @@ function StaffManagementContent({ profile, activeShop }) {
                 type="text"
                 value={newRoleName}
                 onChange={(e) => setNewRoleName(e.target.value)}
-                placeholder="New custom role..."
+                placeholder={tr("New custom role...")}
                 className="flex-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-[#0F3D91] focus:outline-none"
               />
               <button
@@ -593,8 +599,7 @@ function StaffManagementContent({ profile, activeShop }) {
 
           <div className="lg:col-span-2 bg-white rounded-xl border border-slate-200 p-5 space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-900">
-                Permission Matrix — {roles.find((r) => r.id === selectedRoleId)?.name}
+              <h3 className="text-sm font-bold text-slate-900">{tr("Permission Matrix —")}{roles.find((r) => r.id === selectedRoleId)?.name}
               </h3>
               <button
                 type="button"
@@ -602,19 +607,19 @@ function StaffManagementContent({ profile, activeShop }) {
                 onClick={handleSaveRolePermissions}
                 className="rounded-lg bg-[#0F3D91] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#0c3176] disabled:opacity-60 cursor-pointer"
               >
-                {savingRole ? 'Saving...' : 'Save Permissions'}
+                {savingRole ? tr("Saving...") : tr("Save Permissions")}
               </button>
             </div>
 
             <table className="w-full text-xs">
               <thead className="bg-slate-50 text-slate-500 uppercase">
                 <tr>
-                  <th className="px-3 py-2 text-left">Module</th>
-                  <th className="px-3 py-2 text-center">View</th>
-                  <th className="px-3 py-2 text-center">Create</th>
-                  <th className="px-3 py-2 text-center">Edit</th>
-                  <th className="px-3 py-2 text-center">Delete</th>
-                  <th className="px-3 py-2 text-center">Profit / Cost</th>
+                  <th className="px-3 py-2 text-left">{tr("Module")}</th>
+                  <th className="px-3 py-2 text-center">{tr("View")}</th>
+                  <th className="px-3 py-2 text-center">{tr("Create")}</th>
+                  <th className="px-3 py-2 text-center">{tr("Edit")}</th>
+                  <th className="px-3 py-2 text-center">{tr("Delete")}</th>
+                  <th className="px-3 py-2 text-center">{tr("Profit / Cost")}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -639,7 +644,7 @@ function StaffManagementContent({ profile, activeShop }) {
                       {mod.isSpecial ? (
                         <input
                           type="checkbox"
-                          aria-label="View Profit and Cost"
+                          aria-label={tr("View Profit and Cost")}
                           checked={Boolean(rolePerms.reports?.profit)}
                           onChange={() => {
                             const nextVal = !rolePerms.reports?.profit;
@@ -673,9 +678,8 @@ function StaffManagementContent({ profile, activeShop }) {
             <div className="flex items-center gap-3">
               <Clock className="w-5 h-5 text-[#0F3D91]" />
               <div>
-                <p className="text-sm font-bold text-slate-900">Today&apos;s Self Check-In / Out</p>
-                <p className="text-xs text-slate-600">
-                  Status: {myToday?.status || 'Not checked in yet'}
+                <p className="text-sm font-bold text-slate-900">{tr("Today's Self Check-In / Out")}</p>
+                <p className="text-xs text-slate-600">{tr("Status:")}{myToday?.status || tr("Not checked in yet")}
                 </p>
               </div>
             </div>
@@ -684,22 +688,18 @@ function StaffManagementContent({ profile, activeShop }) {
                 type="button"
                 onClick={() => handleSelfCheck('CHECK_IN')}
                 className="rounded-lg bg-[#0F3D91] px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
-              >
-                Check In
-              </button>
+              >{tr("Check In")}</button>
               <button
                 type="button"
                 onClick={() => handleSelfCheck('CHECK_OUT')}
                 className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 cursor-pointer"
-              >
-                Check Out
-              </button>
+              >{tr("Check Out")}</button>
             </div>
           </div>
 
           <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-900">Attendance Register</h3>
+              <h3 className="text-sm font-bold text-slate-900">{tr("Attendance Register")}</h3>
               <input
                 type="date"
                 value={attDate}
@@ -714,9 +714,9 @@ function StaffManagementContent({ profile, activeShop }) {
             <table className="w-full text-sm text-left">
               <thead className="bg-slate-50 text-xs uppercase text-slate-500">
                 <tr>
-                  <th className="px-4 py-2.5">Staff</th>
-                  <th className="px-4 py-2.5">Status</th>
-                  <th className="px-4 py-2.5 text-right">Quick Mark</th>
+                  <th className="px-4 py-2.5">{tr("Staff")}</th>
+                  <th className="px-4 py-2.5">{tr("Status")}</th>
+                  <th className="px-4 py-2.5 text-right">{tr("Quick Mark")}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -728,7 +728,7 @@ function StaffManagementContent({ profile, activeShop }) {
                     </td>
                     <td className="px-4 py-3">
                       <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700">
-                        {rec.status || 'UNMARKED'}
+                        {rec.status || tr("UNMARKED")}
                       </span>
                     </td>
                     <td className="px-4 py-3 text-right space-x-1.5">
@@ -759,32 +759,28 @@ function StaffManagementContent({ profile, activeShop }) {
       {activeTab === 'leaves' && (
         <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-4">
           <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold text-slate-900">Leave Requests</h3>
+            <h3 className="text-sm font-bold text-slate-900">{tr("Leave Requests")}</h3>
             <button
               type="button"
               onClick={() => setLeaveModalOpen(true)}
               className="rounded-lg bg-[#0F3D91] px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
-            >
-              + Apply Leave
-            </button>
+            >{tr("+ Apply Leave")}</button>
           </div>
 
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-50 text-xs uppercase text-slate-500">
               <tr>
-                <th className="px-4 py-2.5">Staff</th>
-                <th className="px-4 py-2.5">Dates &amp; Type</th>
-                <th className="px-4 py-2.5">Reason</th>
-                <th className="px-4 py-2.5">Status</th>
-                <th className="px-4 py-2.5 text-right">Action</th>
+                <th className="px-4 py-2.5">{tr("Staff")}</th>
+                <th className="px-4 py-2.5">{tr("Dates & Type")}</th>
+                <th className="px-4 py-2.5">{tr("Reason")}</th>
+                <th className="px-4 py-2.5">{tr("Status")}</th>
+                <th className="px-4 py-2.5 text-right">{tr("Action")}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {leaves.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-4 py-6 text-center text-xs text-slate-500">
-                    No leave requests yet.
-                  </td>
+                  <td colSpan={5} className="px-4 py-6 text-center text-xs text-slate-500">{tr("No leave requests yet.")}</td>
                 </tr>
               ) : (
                 leaves.map((lv) => (
@@ -814,16 +810,12 @@ function StaffManagementContent({ profile, activeShop }) {
                             type="button"
                             onClick={() => handleLeaveDecision(lv.id, 'APPROVED')}
                             className="rounded bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white cursor-pointer"
-                          >
-                            Approve
-                          </button>
+                          >{tr("Approve")}</button>
                           <button
                             type="button"
                             onClick={() => handleLeaveDecision(lv.id, 'REJECTED')}
                             className="rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white cursor-pointer"
-                          >
-                            Reject
-                          </button>
+                          >{tr("Reject")}</button>
                         </>
                       )}
                     </td>
@@ -839,7 +831,7 @@ function StaffManagementContent({ profile, activeShop }) {
       {activeTab === 'salaries' && (
         <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-4">
           <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold text-slate-900">Monthly Salary &amp; Slips</h3>
+            <h3 className="text-sm font-bold text-slate-900">{tr("Monthly Salary & Slips")}</h3>
             <input
               type="month"
               value={salaryMonth}
@@ -854,12 +846,12 @@ function StaffManagementContent({ profile, activeShop }) {
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-50 text-xs uppercase text-slate-500">
               <tr>
-                <th className="px-4 py-2.5">Staff</th>
-                <th className="px-4 py-2.5">Base</th>
-                <th className="px-4 py-2.5">Advance</th>
-                <th className="px-4 py-2.5">Deductions</th>
-                <th className="px-4 py-2.5">Net Payable</th>
-                <th className="px-4 py-2.5 text-right">Action</th>
+                <th className="px-4 py-2.5">{tr("Staff")}</th>
+                <th className="px-4 py-2.5">{tr("Base")}</th>
+                <th className="px-4 py-2.5">{tr("Advance")}</th>
+                <th className="px-4 py-2.5">{tr("Deductions")}</th>
+                <th className="px-4 py-2.5">{tr("Net Payable")}</th>
+                <th className="px-4 py-2.5 text-right">{tr("Action")}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -891,9 +883,7 @@ function StaffManagementContent({ profile, activeShop }) {
                           onClick={() => setSlipRecord({ ...paid, shopName: activeShop?.name })}
                           className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
                         >
-                          <Printer className="w-3.5 h-3.5" />
-                          Salary Slip
-                        </button>
+                          <Printer className="w-3.5 h-3.5" />{tr("Salary Slip")}</button>
                       ) : (
                         <button
                           type="button"
@@ -908,9 +898,7 @@ function StaffManagementContent({ profile, activeShop }) {
                             });
                           }}
                           className="rounded-lg bg-[#0F3D91] px-3 py-1 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
-                        >
-                          Pay Salary
-                        </button>
+                        >{tr("Pay Salary")}</button>
                       )}
                     </td>
                   </tr>
@@ -925,17 +913,16 @@ function StaffManagementContent({ profile, activeShop }) {
       <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
         <div className="flex items-center gap-2">
           <Laptop className="w-4 h-4 text-[#0F3D91]" />
-          <h3 className="text-sm font-bold text-slate-900">Active Devices &amp; Sessions</h3>
+          <h3 className="text-sm font-bold text-slate-900">{tr("Active Devices & Sessions")}</h3>
         </div>
         <div className="divide-y divide-slate-100">
           {devices.map((d) => (
             <div key={d.id} className="py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
               <div>
                 <p className="font-semibold text-slate-800">
-                  {d.full_name} ({d.role_name}) — {d.device_name || 'Desktop App'}
+                  {d.full_name} ({d.role_name}) — {d.device_name || tr("Desktop App")}
                 </p>
-                <p className="text-slate-500">
-                  IP: {d.ip_address} &bull; Last login: {new Date(d.last_login_at).toLocaleString()}
+                <p className="text-slate-500">{tr("IP:")}{d.ip_address} &bull; Last login: {new Date(d.last_login_at).toLocaleString()}
                 </p>
               </div>
               {d.is_active ? (
@@ -944,11 +931,9 @@ function StaffManagementContent({ profile, activeShop }) {
                   onClick={() => handleForceLogout(d.id)}
                   className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 font-semibold text-red-700 hover:bg-red-100 cursor-pointer"
                 >
-                  <LogOut className="w-3 h-3" />
-                  Force Logout
-                </button>
+                  <LogOut className="w-3 h-3" />{tr("Force Logout")}</button>
               ) : (
-                <span className="text-slate-400 font-medium">Logged Out</span>
+                <span className="text-slate-400 font-medium">{tr("Logged Out")}</span>
               )}
             </div>
           ))}
@@ -961,7 +946,7 @@ function StaffManagementContent({ profile, activeShop }) {
           <div className="w-full max-w-md bg-white h-full overflow-y-auto p-6 shadow-xl flex flex-col justify-between">
             <div>
               <div className="flex items-center justify-between pb-4 border-b border-slate-200">
-                <h3 className="text-lg font-bold text-slate-900">Add Staff Member</h3>
+                <h3 className="text-lg font-bold text-slate-900">{tr("Add Staff Member")}</h3>
                 <button
                   type="button"
                   onClick={() => setAddDrawerOpen(false)}
@@ -973,18 +958,18 @@ function StaffManagementContent({ profile, activeShop }) {
 
               <form id="add-staff-form" onSubmit={handleCreateStaff} className="mt-4 space-y-3.5">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Full Name *</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Full Name *")}</label>
                   <input
                     type="text"
                     required
                     value={newStaff.full_name}
                     onChange={(e) => setNewStaff({ ...newStaff, full_name: e.target.value })}
-                    placeholder="e.g. Rohan Sharma"
+                    placeholder={tr("e.g. Rohan Sharma")}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Mobile Number *</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Mobile Number *")}</label>
                   <input
                     type="tel"
                     required
@@ -993,13 +978,13 @@ function StaffManagementContent({ profile, activeShop }) {
                     onChange={(e) =>
                       setNewStaff({ ...newStaff, phone: e.target.value.replace(/\D/g, '') })
                     }
-                    placeholder="10-digit mobile"
+                    placeholder={tr("10-digit mobile")}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                   />
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Role *</label>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Role *")}</label>
                     <select
                       value={newStaff.role_id}
                       onChange={(e) => setNewStaff({ ...newStaff, role_id: e.target.value })}
@@ -1013,27 +998,28 @@ function StaffManagementContent({ profile, activeShop }) {
                     </select>
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Base Salary (₹)</label>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Base Salary (₹)")}</label>
                     <input
                       type="number"
+                      placeholder="0.00"
                       value={newStaff.base_salary}
-                      onChange={(e) => setNewStaff({ ...newStaff, base_salary: e.target.value })}
+                      onChange={(e) => setNewStaff({ ...newStaff, base_salary: sanitizeNumericInput(e.target.value) })}
                       className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                     />
                   </div>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Designation</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Designation")}</label>
                   <input
                     type="text"
                     value={newStaff.designation}
                     onChange={(e) => setNewStaff({ ...newStaff, designation: e.target.value })}
-                    placeholder="e.g. POS Cashier"
+                    placeholder={tr("e.g. POS Cashier")}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Temp Password *</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Temp Password *")}</label>
                   <input
                     type="text"
                     required
@@ -1044,7 +1030,7 @@ function StaffManagementContent({ profile, activeShop }) {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Shop Access</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Shop Access")}</label>
                   <div className="space-y-1.5">
                     {ownerShops.map((sh) => (
                       <label key={sh.id} className="flex items-center gap-2 text-xs text-slate-700">
@@ -1071,16 +1057,14 @@ function StaffManagementContent({ profile, activeShop }) {
                 type="button"
                 onClick={() => setAddDrawerOpen(false)}
                 className="flex-1 rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 cursor-pointer"
-              >
-                Cancel
-              </button>
+              >{tr("Cancel")}</button>
               <button
                 type="submit"
                 form="add-staff-form"
                 disabled={creatingStaff}
                 className="flex-1 rounded-lg bg-[#0F3D91] px-4 py-2 text-sm font-semibold text-white cursor-pointer"
               >
-                {creatingStaff ? 'Saving...' : 'Create Staff'}
+                {creatingStaff ? tr("Saving...") : tr("Create Staff")}
               </button>
             </div>
           </div>
@@ -1094,52 +1078,54 @@ function StaffManagementContent({ profile, activeShop }) {
             onSubmit={handlePaySalary}
             className="bg-white rounded-xl max-w-md w-full p-6 space-y-4 shadow-xl"
           >
-            <h3 className="text-lg font-bold text-slate-900">
-              Pay Salary — {payModalUser.full_name} ({salaryMonth})
+            <h3 className="text-lg font-bold text-slate-900">{tr("Pay Salary —")}{payModalUser.full_name} ({salaryMonth})
             </h3>
             <div className="grid grid-cols-3 gap-3">
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Base (₹)</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Base (₹)")}</label>
                 <input
                   type="number"
+                  placeholder="0.00"
                   value={payForm.base_salary}
-                  onChange={(e) => setPayForm({ ...payForm, base_salary: e.target.value })}
+                  onChange={(e) => setPayForm({ ...payForm, base_salary: sanitizeNumericInput(e.target.value) })}
                   className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Advance (₹)</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Advance (₹)")}</label>
                 <input
                   type="number"
+                  placeholder="0.00"
                   value={payForm.advance_amount}
-                  onChange={(e) => setPayForm({ ...payForm, advance_amount: e.target.value })}
+                  onChange={(e) => setPayForm({ ...payForm, advance_amount: sanitizeNumericInput(e.target.value) })}
                   className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Deductions (₹)</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Deductions (₹)")}</label>
                 <input
                   type="number"
+                  placeholder="0.00"
                   value={payForm.deductions}
-                  onChange={(e) => setPayForm({ ...payForm, deductions: e.target.value })}
+                  onChange={(e) => setPayForm({ ...payForm, deductions: sanitizeNumericInput(e.target.value) })}
                   className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
                 />
               </div>
             </div>
             <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 flex justify-between text-sm font-bold">
-              <span>Net Payable:</span>
+              <span>{tr("Net Payable:")}</span>
               <span className="text-[#0F3D91]">₹{netPayPreview.toLocaleString('en-IN')}</span>
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Payment Mode</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Payment Mode")}</label>
               <select
                 value={payForm.payment_mode}
                 onChange={(e) => setPayForm({ ...payForm, payment_mode: e.target.value })}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
               >
-                <option value="CASH">Cash</option>
-                <option value="UPI">UPI</option>
-                <option value="BANK_TRANSFER">Bank Transfer</option>
+                <option value="CASH">{tr("Cash")}</option>
+                <option value="UPI">{tr("UPI")}</option>
+                <option value="BANK_TRANSFER">{tr("Bank Transfer")}</option>
               </select>
             </div>
             <div className="flex justify-end gap-2 pt-2">
@@ -1147,15 +1133,11 @@ function StaffManagementContent({ profile, activeShop }) {
                 type="button"
                 onClick={() => setPayModalUser(null)}
                 className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 cursor-pointer"
-              >
-                Cancel
-              </button>
+              >{tr("Cancel")}</button>
               <button
                 type="submit"
                 className="rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white cursor-pointer"
-              >
-                Confirm &amp; Pay Salary
-              </button>
+              >{tr("Confirm & Pay Salary")}</button>
             </div>
           </form>
         </div>
@@ -1168,7 +1150,7 @@ function StaffManagementContent({ profile, activeShop }) {
             <div className="border-b border-slate-200 pb-3 flex justify-between items-center">
               <div>
                 <h3 className="font-bold text-slate-900">{slipRecord.shopName}</h3>
-                <p className="text-xs text-slate-500">Salary Slip — {slipRecord.salary_month}</p>
+                <p className="text-xs text-slate-500">{tr("Salary Slip —")}{' '}{slipRecord.salary_month}</p>
               </div>
               <button
                 type="button"
@@ -1179,12 +1161,11 @@ function StaffManagementContent({ profile, activeShop }) {
               </button>
             </div>
             <div className="text-sm space-y-1.5">
-              <p><strong>Employee:</strong> {slipRecord.full_name} ({slipRecord.role_name})</p>
-              <p><strong>Base Salary:</strong> ₹{Number(slipRecord.base_salary).toLocaleString('en-IN')}</p>
-              <p><strong>Advance Adjusted:</strong> -₹{Number(slipRecord.advance_amount).toLocaleString('en-IN')}</p>
-              <p><strong>Deductions:</strong> -₹{Number(slipRecord.deductions).toLocaleString('en-IN')}</p>
-              <p className="text-base font-bold text-[#0F3D91] pt-2 border-t border-slate-100">
-                Net Paid: ₹{Number(slipRecord.net_payable).toLocaleString('en-IN')} ({slipRecord.payment_mode})
+              <p><strong>{tr("Employee:")}</strong> {slipRecord.full_name} ({slipRecord.role_name})</p>
+              <p><strong>{tr("Base Salary:")}</strong> ₹{Number(slipRecord.base_salary).toLocaleString('en-IN')}</p>
+              <p><strong>{tr("Advance Adjusted:")}</strong> -₹{Number(slipRecord.advance_amount).toLocaleString('en-IN')}</p>
+              <p><strong>{tr("Deductions:")}</strong> -₹{Number(slipRecord.deductions).toLocaleString('en-IN')}</p>
+              <p className="text-base font-bold text-[#0F3D91] pt-2 border-t border-slate-100">{tr("Net Paid: ₹")}{Number(slipRecord.net_payable).toLocaleString('en-IN')} ({slipRecord.payment_mode})
               </p>
             </div>
             <div className="flex justify-end gap-2">
@@ -1193,9 +1174,7 @@ function StaffManagementContent({ profile, activeShop }) {
                 onClick={() => window.print()}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white cursor-pointer"
               >
-                <Printer className="w-3.5 h-3.5" />
-                Print Slip
-              </button>
+                <Printer className="w-3.5 h-3.5" />{tr("Print Slip")}</button>
             </div>
           </div>
         </div>
@@ -1208,23 +1187,23 @@ function StaffManagementContent({ profile, activeShop }) {
             onSubmit={handleApplyLeave}
             className="bg-white rounded-xl max-w-md w-full p-6 space-y-4 shadow-xl"
           >
-            <h3 className="text-lg font-bold text-slate-900">Apply Leave</h3>
+            <h3 className="text-lg font-bold text-slate-900">{tr("Apply Leave")}</h3>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Leave Type</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Leave Type")}</label>
               <select
                 value={leaveForm.leave_type}
                 onChange={(e) => setLeaveForm({ ...leaveForm, leave_type: e.target.value })}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
               >
-                <option value="CASUAL">Casual</option>
-                <option value="SICK">Sick</option>
-                <option value="EARNED">Earned</option>
-                <option value="UNPAID">Unpaid</option>
+                <option value="CASUAL">{tr("Casual")}</option>
+                <option value="SICK">{tr("Sick")}</option>
+                <option value="EARNED">{tr("Earned")}</option>
+                <option value="UNPAID">{tr("Unpaid")}</option>
               </select>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">From</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">{tr("From")}</label>
                 <input
                   type="date"
                   required
@@ -1234,7 +1213,7 @@ function StaffManagementContent({ profile, activeShop }) {
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">To</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">{tr("To")}</label>
                 <input
                   type="date"
                   required
@@ -1245,7 +1224,7 @@ function StaffManagementContent({ profile, activeShop }) {
               </div>
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Reason</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Reason")}</label>
               <textarea
                 rows={2}
                 required
@@ -1259,15 +1238,11 @@ function StaffManagementContent({ profile, activeShop }) {
                 type="button"
                 onClick={() => setLeaveModalOpen(false)}
                 className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 cursor-pointer"
-              >
-                Cancel
-              </button>
+              >{tr("Cancel")}</button>
               <button
                 type="submit"
                 className="rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white cursor-pointer"
-              >
-                Submit Leave
-              </button>
+              >{tr("Submit Leave")}</button>
             </div>
           </form>
         </div>
@@ -1279,7 +1254,7 @@ function StaffManagementContent({ profile, activeShop }) {
           <div className="flex flex-wrap items-end justify-between gap-4 bg-white rounded-xl border border-slate-200 p-4 text-xs">
             <div className="flex flex-wrap items-end gap-3">
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Payroll Month</label>
+                <label className="block font-semibold text-slate-700 mb-1">{tr("Payroll Month")}</label>
                 <input
                   type="month"
                   value={payrollMonth}
@@ -1288,7 +1263,7 @@ function StaffManagementContent({ profile, activeShop }) {
                 />
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Mark Attendance Date</label>
+                <label className="block font-semibold text-slate-700 mb-1">{tr("Mark Attendance Date")}</label>
                 <input
                   type="date"
                   value={payrollDate}
@@ -1305,8 +1280,13 @@ function StaffManagementContent({ profile, activeShop }) {
                 const targetStaff = payrollRows.find((r) => r.user_id === payrollPayForm.user_id);
                 setStaffConfirmModal({
                   type: 'RECORD_PAYMENT',
-                  title: `Confirm ${payrollPayForm.payment_type} Payment`,
-                  summary: `Record ₹${Number(payrollPayForm.amount || 0).toLocaleString('en-IN')} (${payrollPayForm.payment_type} via ${payrollPayForm.payment_mode}) for ${targetStaff?.full_name || 'staff member'}.`,
+                  title: tr('Confirm {{type}} Payment', { type: payrollPayForm.payment_type }),
+                  summary: tr('Record ₹{{amount}} ({{type}} via {{mode}}) for {{name}}.', {
+                    amount: Number(payrollPayForm.amount || 0).toLocaleString('en-IN'),
+                    type: payrollPayForm.payment_type,
+                    mode: payrollPayForm.payment_mode,
+                    name: targetStaff?.full_name || 'staff member',
+                  }),
                   payload: { ...payrollPayForm, amount: Number(payrollPayForm.amount), salary_month: payrollMonth },
                 });
                 setStaffConfirmStep(1);
@@ -1314,7 +1294,7 @@ function StaffManagementContent({ profile, activeShop }) {
               }}
             >
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Staff Member</label>
+                <label className="block font-semibold text-slate-700 mb-1">{tr("Staff Member")}</label>
                 <select
                   value={payrollPayForm.user_id}
                   onChange={(e) => setPayrollPayForm({ ...payrollPayForm, user_id: e.target.value })}
@@ -1326,36 +1306,36 @@ function StaffManagementContent({ profile, activeShop }) {
                 </select>
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Type</label>
+                <label className="block font-semibold text-slate-700 mb-1">{tr("Type")}</label>
                 <select
                   value={payrollPayForm.payment_type}
                   onChange={(e) => setPayrollPayForm({ ...payrollPayForm, payment_type: e.target.value })}
                   className="rounded-lg border border-slate-300 px-2.5 py-2 bg-white"
                 >
-                  <option value="ADVANCE">Advance</option>
-                  <option value="SALARY">Salary</option>
+                  <option value="ADVANCE">{tr("Advance")}</option>
+                  <option value="SALARY">{tr("Salary")}</option>
                 </select>
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Mode</label>
+                <label className="block font-semibold text-slate-700 mb-1">{tr("Mode")}</label>
                 <select
                   value={payrollPayForm.payment_mode}
                   onChange={(e) => setPayrollPayForm({ ...payrollPayForm, payment_mode: e.target.value })}
                   className="rounded-lg border border-slate-300 px-2.5 py-2 bg-white"
                 >
-                  <option value="CASH">Cash</option>
-                  <option value="UPI">UPI</option>
-                  <option value="BANK">Bank</option>
+                  <option value="CASH">{tr("Cash")}</option>
+                  <option value="UPI">{tr("UPI")}</option>
+                  <option value="BANK">{tr("Bank")}</option>
                 </select>
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Amount (₹)</label>
+                <label className="block font-semibold text-slate-700 mb-1">{tr("Amount (₹)")}</label>
                 <input
                   type="number"
                   required
                   min="1"
                   value={payrollPayForm.amount}
-                  onChange={(e) => setPayrollPayForm({ ...payrollPayForm, amount: e.target.value })}
+                  onChange={(e) => setPayrollPayForm({ ...payrollPayForm, amount: sanitizeNumericInput(e.target.value) })}
                   placeholder="2000"
                   className="w-24 rounded-lg border border-slate-300 px-2.5 py-2"
                 />
@@ -1363,9 +1343,7 @@ function StaffManagementContent({ profile, activeShop }) {
               <button
                 type="submit"
                 className="rounded-lg bg-[#0F3D91] px-4 py-2 font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
-              >
-                Record Payment
-              </button>
+              >{tr("Record Payment")}</button>
             </form>
           </div>
 
@@ -1373,14 +1351,14 @@ function StaffManagementContent({ profile, activeShop }) {
             <table className="w-full text-xs text-left">
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase">
                 <tr>
-                  <th className="px-4 py-3">Staff</th>
-                  <th className="px-4 py-3">Base Salary (₹/mo)</th>
-                  <th className="px-4 py-3">Mark ({payrollDate})</th>
-                  <th className="px-4 py-3">Present / Half</th>
-                  <th className="px-4 py-3 text-right">Earned</th>
-                  <th className="px-4 py-3 text-right">Advance</th>
-                  <th className="px-4 py-3 text-right">Paid</th>
-                  <th className="px-4 py-3 text-right">Remaining</th>
+                  <th className="px-4 py-3">{tr("Staff")}</th>
+                  <th className="px-4 py-3">{tr("Base Salary (₹/mo)")}</th>
+                  <th className="px-4 py-3">{tr("Mark (")}{payrollDate})</th>
+                  <th className="px-4 py-3">{tr("Present / Half")}</th>
+                  <th className="px-4 py-3 text-right">{tr("Earned")}</th>
+                  <th className="px-4 py-3 text-right">{tr("Advance")}</th>
+                  <th className="px-4 py-3 text-right">{tr("Paid")}</th>
+                  <th className="px-4 py-3 text-right">{tr("Remaining")}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -1394,8 +1372,9 @@ function StaffManagementContent({ profile, activeShop }) {
                       <div className="flex items-center gap-1">
                         <input
                           type="number"
-                          value={salaryEdits[r.user_id] ?? r.base_salary}
-                          onChange={(e) => setSalaryEdits({ ...salaryEdits, [r.user_id]: e.target.value })}
+                          placeholder="0.00"
+                          value={salaryEdits[r.user_id] ?? emptyIfZero(r.base_salary)}
+                          onChange={(e) => setSalaryEdits({ ...salaryEdits, [r.user_id]: sanitizeNumericInput(e.target.value) })}
                           className="w-24 rounded border border-slate-300 px-2 py-1 text-xs"
                         />
                         <button
@@ -1406,15 +1385,13 @@ function StaffManagementContent({ profile, activeShop }) {
                                 monthly_salary: Number(salaryEdits[r.user_id] || 0),
                               });
                               await loadPayrollAndAttendance(payrollMonth, payrollDate);
-                              notify('success', `Salary updated for ${r.full_name}.`);
+                              notify('success', tr('Salary updated for {{name}}.', { name: r.full_name }));
                             } catch (err) {
-                              notify('error', err.response?.data?.error || 'Failed to update salary');
+                              notify('error', err.response?.data?.error || tr("Failed to update salary"));
                             }
                           }}
                           className="rounded border border-slate-300 px-2 py-1 text-[11px] font-semibold hover:bg-slate-50 cursor-pointer"
-                        >
-                          Save
-                        </button>
+                        >{tr("Save")}</button>
                       </div>
                     </td>
                     <td className="px-4 py-3">
@@ -1431,9 +1408,16 @@ function StaffManagementContent({ profile, activeShop }) {
                                   status: st,
                                 });
                                 await loadPayrollAndAttendance(payrollMonth, payrollDate);
-                                notify('success', `${r.full_name} marked ${st} for ${payrollDate}.`);
+                                notify(
+                                  'success',
+                                  tr('{{name}} marked {{status}} for {{date}}.', {
+                                    name: r.full_name,
+                                    status: st,
+                                    date: payrollDate,
+                                  })
+                                );
                               } catch (err) {
-                                notify('error', err.response?.data?.error || 'Failed to mark attendance');
+                                notify('error', err.response?.data?.error || tr("Failed to mark attendance"));
                               }
                             }}
                             className={`rounded px-2 py-1 text-[10px] font-bold cursor-pointer ${
@@ -1446,14 +1430,13 @@ function StaffManagementContent({ profile, activeShop }) {
                                 : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                             }`}
                           >
-                            {st === 'HALF_DAY' ? 'Half' : st === 'PRESENT' ? 'P' : 'A'}
+                            {st === 'HALF_DAY' ? tr("Half") : st === 'PRESENT' ? tr("P") : 'A'}
                           </button>
                         ))}
                       </div>
                     </td>
                     <td className="px-4 py-3 font-medium">
-                      {r.present_days} P / {r.half_days} H
-                    </td>
+                      {r.present_days} P / {r.half_days}{tr("H")}</td>
                     <td className="px-4 py-3 text-right font-semibold">
                       ₹{Number(r.earned_salary).toLocaleString('en-IN')}
                     </td>
@@ -1474,14 +1457,13 @@ function StaffManagementContent({ profile, activeShop }) {
 
           {payrollPayments.length > 0 && (
             <div className="bg-white rounded-xl border border-slate-200 p-4">
-              <p className="text-xs font-bold uppercase text-slate-600 mb-2">
-                Advances &amp; Salary Payments ({payrollMonth})
+              <p className="text-xs font-bold uppercase text-slate-600 mb-2">{tr("Advances & Salary Payments (")}{payrollMonth})
               </p>
               <div className="divide-y divide-slate-100 text-xs">
                 {payrollPayments.map((p) => (
                   <div key={p.id} className="py-2 flex items-center justify-between">
                     <span>
-                      <strong>{p.staff_name}</strong> &bull; {p.payment_type} via {p.payment_mode}
+                      <strong>{p.staff_name}</strong> &bull; {p.payment_type}{' '}{tr("via")}{' '}{p.payment_mode}
                     </span>
                     <span className="font-bold text-slate-900">
                       ₹{Number(p.amount).toLocaleString('en-IN')} ({new Date(p.payment_date).toLocaleDateString()})
@@ -1499,8 +1481,7 @@ function StaffManagementContent({ profile, activeShop }) {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
           <div className="bg-white rounded-xl max-w-md w-full p-6 space-y-4 shadow-2xl text-xs">
             <h3 className="text-base font-bold text-slate-900">
-              {staffConfirmModal.title} — Step {staffConfirmStep} of 2
-            </h3>
+              {staffConfirmModal.title}{' '}{tr("— Step")}{' '}{staffConfirmStep}{tr("of 2")}</h3>
             {staffConfirmStep === 1 ? (
               <div className="space-y-3">
                 <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900">
@@ -1511,9 +1492,7 @@ function StaffManagementContent({ profile, activeShop }) {
                     type="button"
                     onClick={() => setStaffConfirmModal(null)}
                     className="rounded-lg border border-slate-300 px-4 py-2 font-semibold text-slate-700 cursor-pointer"
-                  >
-                    Cancel
-                  </button>
+                  >{tr("Cancel")}</button>
                   <button
                     type="button"
                     onClick={() => setStaffConfirmStep(2)}
@@ -1532,7 +1511,7 @@ function StaffManagementContent({ profile, activeShop }) {
                     onChange={(e) => setStaffConfirmChecked(e.target.checked)}
                     className="mt-0.5"
                   />
-                  <span>I have verified the details and confirm executing this action.</span>
+                  <span>{tr("I have verified the details and confirm executing this action.")}</span>
                 </label>
                 <div className="flex justify-end gap-2">
                   <button
@@ -1555,7 +1534,7 @@ function StaffManagementContent({ profile, activeShop }) {
                             confirm_step_2: true,
                           });
                           await loadAllBase();
-                          notify('success', `${s.full_name} deactivated.`);
+                          notify('success', tr('{{name}} deactivated.', { name: s.full_name }));
                         } else if (staffConfirmModal.type === 'RECORD_PAYMENT') {
                           await apiClient.post('/staff/payments', {
                             ...staffConfirmModal.payload,
@@ -1564,17 +1543,20 @@ function StaffManagementContent({ profile, activeShop }) {
                           });
                           setPayrollPayForm((p) => ({ ...p, amount: '', notes: '' }));
                           await loadPayrollAndAttendance(payrollMonth, payrollDate);
-                          notify('success', `${staffConfirmModal.payload.payment_type} payment recorded.`);
+                          notify(
+                            'success',
+                            tr('{{type}} payment recorded.', {
+                              type: staffConfirmModal.payload.payment_type,
+                            })
+                          );
                         }
                         setStaffConfirmModal(null);
                       } catch (err) {
-                        notify('error', err.response?.data?.error || 'Action failed');
+                        notify('error', err.response?.data?.error || tr("Action failed"));
                       }
                     }}
                     className="rounded-lg bg-emerald-600 px-4 py-2 font-semibold text-white disabled:opacity-50 cursor-pointer"
-                  >
-                    Confirm &amp; Execute
-                  </button>
+                  >{tr("Confirm & Execute")}</button>
                 </div>
               </div>
             )}
@@ -1589,12 +1571,10 @@ function StaffManagementContent({ profile, activeShop }) {
             onSubmit={handleOwnershipTransfer}
             className="bg-white rounded-xl max-w-md w-full p-6 space-y-4 shadow-xl"
           >
-            <h3 className="text-lg font-bold text-slate-900">Request Ownership Transfer</h3>
-            <p className="text-xs text-slate-500">
-              Creates a PENDING transfer request for Super Admin approval.
-            </p>
+            <h3 className="text-lg font-bold text-slate-900">{tr("Request Ownership Transfer")}</h3>
+            <p className="text-xs text-slate-500">{tr("Creates a PENDING transfer request for Super Admin approval.")}</p>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">New Owner Name</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">{tr("New Owner Name")}</label>
               <input
                 type="text"
                 required
@@ -1604,7 +1584,7 @@ function StaffManagementContent({ profile, activeShop }) {
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">New Owner Mobile</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">{tr("New Owner Mobile")}</label>
               <input
                 type="tel"
                 required
@@ -1621,15 +1601,11 @@ function StaffManagementContent({ profile, activeShop }) {
                 type="button"
                 onClick={() => setTransferModalOpen(false)}
                 className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 cursor-pointer"
-              >
-                Cancel
-              </button>
+              >{tr("Cancel")}</button>
               <button
                 type="submit"
                 className="rounded-lg bg-amber-600 px-4 py-2 text-xs font-semibold text-white cursor-pointer"
-              >
-                Submit Transfer Request
-              </button>
+              >{tr("Submit Transfer Request")}</button>
             </div>
           </form>
         </div>

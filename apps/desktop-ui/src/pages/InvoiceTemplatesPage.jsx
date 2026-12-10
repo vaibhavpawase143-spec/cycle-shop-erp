@@ -24,6 +24,8 @@ import {
   buildSamplePreviewInvoice,
   normalizeTemplateState,
 } from '../utils/invoiceTemplateDefaults';
+import { useLanguage } from '../i18n/LanguageContext';
+import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
 
 const ACCENT_SWATCHES = ['#0F3D91', '#7C2D12', '#047857', '#1E293B', '#B91C1C', '#4338CA'];
 
@@ -51,6 +53,9 @@ function AccordionSection({ title, subtitle, isOpen, onToggle, children }) {
 }
 
 function InvoiceTemplatesContent({ activeShop }) {
+  const { language } = useLanguage();
+  const s = REMAINING_STRINGS[language].invoiceTemplates;
+  const tr = (value, replacements) => remainingText(s, value, replacements);
   const shopId = activeShop?.id || '';
   const [templates, setTemplates] = useState([]);
   const [firms, setFirms] = useState([]);
@@ -164,7 +169,9 @@ function InvoiceTemplatesContent({ activeShop }) {
       firm_id: prev.firm_id,
       is_default: prev.is_default,
     }));
-    setStatusMsg(`Loaded "${preset.template_name}" preset — click Save to keep changes.`);
+    setStatusMsg(
+      tr('Loaded "{{name}}" preset — click Save to keep changes.', { name: preset.template_name })
+    );
     setErrorMsg('');
   };
 
@@ -227,8 +234,10 @@ function InvoiceTemplatesContent({ activeShop }) {
       if (savedTpl) setForm(normalizeTemplateState(savedTpl));
       setStatusMsg(
         setAsDefault
-          ? `"${savedTpl?.template_name}" saved and set as Active Default template!`
-          : `"${savedTpl?.template_name}" saved cleanly.`
+          ? tr('"{{name}}" saved and set as Active Default template!', {
+              name: savedTpl?.template_name,
+            })
+          : tr('"{{name}}" saved cleanly.', { name: savedTpl?.template_name })
       );
     } catch (err) {
       setErrorMsg(err.response?.data?.error || 'Failed to save invoice template');
@@ -259,10 +268,10 @@ function InvoiceTemplatesContent({ activeShop }) {
           <div>
             <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
               <LayoutTemplate className="w-4 h-4 text-[#0F3D91]" />
-              Visual Invoice &amp; Bill Customizer
+              {language === 'mr' ? 'दृश्य चलन आणि बिल सानुकूलक' : 'Visual Invoice & Bill Customizer'}
             </h2>
             <p className="text-xs text-slate-500">
-              Recreate any showroom bill format (A4, A5, or 80mm Thermal) visually and print identically
+              {s.subtitle}
             </p>
           </div>
         </div>
@@ -273,24 +282,21 @@ function InvoiceTemplatesContent({ activeShop }) {
             onClick={handleNewBlank}
             className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
           >
-            <Plus className="w-3.5 h-3.5" /> New Template
-          </button>
+            <Plus className="w-3.5 h-3.5" />{tr("New Template")}</button>
 
           <button
             type="button"
             onClick={() => setPreviewModalOpen(true)}
             className="inline-flex items-center gap-1.5 rounded-lg border border-[#0F3D91] text-[#0F3D91] px-3 py-1.5 font-semibold hover:bg-blue-50 cursor-pointer"
           >
-            <Eye className="w-3.5 h-3.5" /> Print Preview
-          </button>
+            <Eye className="w-3.5 h-3.5" />{tr("Print Preview")}</button>
 
           <button
             type="button"
             onClick={triggerTestPrint}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
           >
-            <Printer className="w-3.5 h-3.5" /> Test Print
-          </button>
+            <Printer className="w-3.5 h-3.5" />{tr("Test Print")}</button>
 
           <button
             type="button"
@@ -298,8 +304,7 @@ function InvoiceTemplatesContent({ activeShop }) {
             onClick={() => persistTemplate({ setAsDefault: false })}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
           >
-            <Save className="w-3.5 h-3.5" /> Save Draft
-          </button>
+            <Save className="w-3.5 h-3.5" />{tr("Save Draft")}</button>
 
           <button
             type="button"
@@ -308,7 +313,7 @@ function InvoiceTemplatesContent({ activeShop }) {
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-1.5 font-semibold text-white hover:bg-[#0c3176] cursor-pointer disabled:opacity-50"
           >
             <Star className="w-3.5 h-3.5" />
-            {saving ? 'Saving...' : 'Save & Set Default'}
+            {saving ? tr("Saving...") : tr("Save & Set Default")}
           </button>
         </div>
       </div>
@@ -332,7 +337,7 @@ function InvoiceTemplatesContent({ activeShop }) {
           <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Saved Templates ({templates.length})</label>
+                <label className="block font-semibold text-slate-700 mb-1">{tr("Saved Templates (")}{templates.length})</label>
                 <select
                   value={form.id || ''}
                   onChange={(e) => {
@@ -345,18 +350,17 @@ function InvoiceTemplatesContent({ activeShop }) {
                   }}
                   className="w-full rounded-lg border border-slate-300 px-2.5 py-2 font-medium"
                 >
-                  {!form.id && <option value="">Unsaved New Template</option>}
+                  {!form.id && <option value="">{tr("Unsaved New Template")}</option>}
                   {templates.map((t) => (
                     <option key={t.id} value={t.id}>
-                      {t.template_name} ({t.paper_size}){t.is_default ? ' ★ Default' : ''}
+                      {t.template_name} ({t.paper_size}){t.is_default ? tr(" ★ Default") : ''}
                     </option>
                   ))}
                 </select>
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 mb-1 flex items-center gap-1">
-                  <Sparkles className="w-3.5 h-3.5 text-amber-600" /> Load Starter Preset
-                </label>
+                  <Sparkles className="w-3.5 h-3.5 text-amber-600" />{tr("Load Starter Preset")}</label>
                 <select
                   value=""
                   onChange={(e) => {
@@ -364,7 +368,7 @@ function InvoiceTemplatesContent({ activeShop }) {
                   }}
                   className="w-full rounded-lg border border-slate-300 px-2.5 py-2"
                 >
-                  <option value="">Apply preset layout...</option>
+                  <option value="">{tr("Apply preset layout...")}</option>
                   {BUILTIN_PRESETS.map((p) => (
                     <option key={p.key} value={p.key}>
                       {p.template_name}
@@ -377,29 +381,29 @@ function InvoiceTemplatesContent({ activeShop }) {
 
           {/* 1. General & Paper Size */}
           <AccordionSection
-            title="1. Template Name, Paper Size & Layout Style"
+            title={tr("1. Template Name, Paper Size & Layout Style")}
             subtitle={`${form.paper_size} • ${form.layout_style}`}
             isOpen={openSections.general}
             onToggle={() => toggleSection('general')}
           >
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Template Name</label>
+                <label className="block font-semibold text-slate-700 mb-1">{tr("Template Name")}</label>
                 <input
                   value={form.template_name}
                   onChange={(e) => setForm({ ...form, template_name: e.target.value })}
-                  placeholder="e.g. Pawar Cycles Vyapari A4"
+                  placeholder={tr("e.g. Pawar Cycles Vyapari A4")}
                   className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
                 />
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Apply To Firm (Optional)</label>
+                <label className="block font-semibold text-slate-700 mb-1">{tr("Apply To Firm (Optional)")}</label>
                 <select
                   value={form.firm_id || ''}
                   onChange={(e) => setForm({ ...form, firm_id: e.target.value || null })}
                   className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
                 >
-                  <option value="">All Firms (Shop Default)</option>
+                  <option value="">{tr("All Firms (Shop Default)")}</option>
                   {firms.map((f) => (
                     <option key={f.id} value={f.id}>
                       {f.legal_name} ({f.gst_registration_type})
@@ -410,7 +414,7 @@ function InvoiceTemplatesContent({ activeShop }) {
             </div>
 
             <div>
-              <label className="block font-semibold text-slate-700 mb-1.5">Paper Size</label>
+              <label className="block font-semibold text-slate-700 mb-1.5">{tr("Paper Size")}</label>
               <div className="grid grid-cols-3 gap-2">
                 {[
                   ['A4', 'A4 (210mm Full)'],
@@ -446,7 +450,7 @@ function InvoiceTemplatesContent({ activeShop }) {
             </div>
 
             <div>
-              <label className="block font-semibold text-slate-700 mb-1.5">Layout Style</label>
+              <label className="block font-semibold text-slate-700 mb-1.5">{tr("Layout Style")}</label>
               <div className="grid grid-cols-3 gap-2">
                 {[
                   ['CLASSIC_BOXED', 'Classic Boxed'],
@@ -472,86 +476,90 @@ function InvoiceTemplatesContent({ activeShop }) {
 
           {/* 2. Branding, Logo & Typography */}
           <AccordionSection
-            title="2. Branding, Logo, Borders & Typography"
-            subtitle={`Logo ${cfg.branding.logo_position} • ${cfg.branding.font_family} • ${cfg.branding.border_style}`}
+            title={tr("2. Branding, Logo, Borders & Typography")}
+            subtitle={tr('Logo {{position}} • {{font}} • {{border}}', {
+              position: cfg.branding.logo_position,
+              font: cfg.branding.font_family,
+              border: cfg.branding.border_style,
+            })}
             isOpen={openSections.branding}
             onToggle={() => toggleSection('branding')}
           >
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Logo Position</label>
+                <label className="block font-semibold text-slate-700 mb-1">{tr("Logo Position")}</label>
                 <select
                   value={cfg.branding.logo_position}
                   onChange={(e) => updateConfig('branding', { logo_position: e.target.value })}
                   className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
                 >
-                  <option value="LEFT">Left of Firm Name</option>
-                  <option value="CENTER">Center Above Title</option>
-                  <option value="RIGHT">Right Side</option>
-                  <option value="NONE">Hide Logo</option>
+                  <option value="LEFT">{tr("Left of Firm Name")}</option>
+                  <option value="CENTER">{tr("Center Above Title")}</option>
+                  <option value="RIGHT">{tr("Right Side")}</option>
+                  <option value="NONE">{tr("Hide Logo")}</option>
                 </select>
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Upload Logo Image</label>
+                <label className="block font-semibold text-slate-700 mb-1">{tr("Upload Logo Image")}</label>
                 <label className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer">
                   <Upload className="w-3.5 h-3.5" />
-                  {cfg.branding.logo_url ? 'Change Logo' : 'Upload PNG / JPG'}
+                  {cfg.branding.logo_url ? tr("Change Logo") : tr("Upload PNG / JPG")}
                   <input type="file" accept="image/*" onChange={handleLogoFileUpload} className="hidden" />
                 </label>
               </div>
             </div>
 
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Showroom Subtitle / Tagline</label>
+              <label className="block font-semibold text-slate-700 mb-1">{tr("Showroom Subtitle / Tagline")}</label>
               <input
                 value={cfg.branding.dealer_subtitle}
                 onChange={(e) => updateConfig('branding', { dealer_subtitle: e.target.value })}
-                placeholder="Complete Bicycles & E-Cycles Showroom"
+                placeholder={tr("Complete Bicycles & E-Cycles Showroom")}
                 className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
               />
             </div>
 
             <div className="grid grid-cols-3 gap-2">
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Border Style</label>
+                <label className="block font-semibold text-slate-700 mb-1">{tr("Border Style")}</label>
                 <select
                   value={cfg.branding.border_style}
                   onChange={(e) => updateConfig('branding', { border_style: e.target.value })}
                   className="w-full rounded-lg border border-slate-300 px-2 py-1.5"
                 >
-                  <option value="SOLID">Solid Grid</option>
-                  <option value="DOUBLE">Double (Vyapari)</option>
-                  <option value="NONE">Clean Borderless</option>
+                  <option value="SOLID">{tr("Solid Grid")}</option>
+                  <option value="DOUBLE">{tr("Double (Vyapari)")}</option>
+                  <option value="NONE">{tr("Clean Borderless")}</option>
                 </select>
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Font Family</label>
+                <label className="block font-semibold text-slate-700 mb-1">{tr("Font Family")}</label>
                 <select
                   value={cfg.branding.font_family}
                   onChange={(e) => updateConfig('branding', { font_family: e.target.value })}
                   className="w-full rounded-lg border border-slate-300 px-2 py-1.5"
                 >
-                  <option value="SANS">Modern Sans</option>
-                  <option value="SERIF">Traditional Serif</option>
-                  <option value="MONO">Receipt Mono</option>
+                  <option value="SANS">{tr("Modern Sans")}</option>
+                  <option value="SERIF">{tr("Traditional Serif")}</option>
+                  <option value="MONO">{tr("Receipt Mono")}</option>
                 </select>
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Font Size</label>
+                <label className="block font-semibold text-slate-700 mb-1">{tr("Font Size")}</label>
                 <select
                   value={cfg.branding.font_scale}
                   onChange={(e) => updateConfig('branding', { font_scale: e.target.value })}
                   className="w-full rounded-lg border border-slate-300 px-2 py-1.5"
                 >
-                  <option value="SMALL">Compact</option>
-                  <option value="MEDIUM">Standard</option>
-                  <option value="LARGE">Large Print</option>
+                  <option value="SMALL">{tr("Compact")}</option>
+                  <option value="MEDIUM">{tr("Standard")}</option>
+                  <option value="LARGE">{tr("Large Print")}</option>
                 </select>
               </div>
             </div>
 
             <div>
-              <label className="block font-semibold text-slate-700 mb-1.5">Accent Colour</label>
+              <label className="block font-semibold text-slate-700 mb-1.5">{tr("Accent Colour")}</label>
               <div className="flex flex-wrap items-center gap-2">
                 {ACCENT_SWATCHES.map((col) => (
                   <button
@@ -577,18 +585,18 @@ function InvoiceTemplatesContent({ activeShop }) {
 
           {/* 3. Header & Customer Fields */}
           <AccordionSection
-            title="3. Header & Customer Fields"
-            subtitle={`Title: "${cfg.header_fields.invoice_title}"`}
+            title={tr("3. Header & Customer Fields")}
+            subtitle={tr('Title: "{{title}}"', { title: cfg.header_fields.invoice_title })}
             isOpen={openSections.header_customer}
             onToggle={() => toggleSection('header_customer')}
           >
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Invoice Heading Title</label>
+              <label className="block font-semibold text-slate-700 mb-1">{tr("Invoice Heading Title")}</label>
               <div className="flex gap-2">
                 <input
                   value={cfg.header_fields.invoice_title}
                   onChange={(e) => updateConfig('header_fields', { invoice_title: e.target.value })}
-                  placeholder="TAX INVOICE"
+                  placeholder={tr("TAX INVOICE")}
                   className="flex-1 rounded-lg border border-slate-300 px-3 py-1.5 font-semibold"
                 />
                 {['TAX INVOICE', 'CASH MEMO', 'ESTIMATE'].map((presetTitle) => (
@@ -605,7 +613,7 @@ function InvoiceTemplatesContent({ activeShop }) {
             </div>
 
             <div>
-              <p className="font-semibold text-slate-700 mb-1.5">Showroom Header Toggles</p>
+              <p className="font-semibold text-slate-700 mb-1.5">{tr("Showroom Header Toggles")}</p>
               <div className="grid grid-cols-2 gap-2">
                 {[
                   ['show_gstin', 'Show GSTIN'],
@@ -627,7 +635,7 @@ function InvoiceTemplatesContent({ activeShop }) {
             </div>
 
             <div className="pt-2 border-t border-slate-100">
-              <p className="font-semibold text-slate-700 mb-1.5">Customer &amp; Meta Toggles</p>
+              <p className="font-semibold text-slate-700 mb-1.5">{tr("Customer & Meta Toggles")}</p>
               <div className="grid grid-cols-2 gap-2">
                 {[
                   ['show_customer_address', 'Customer Address'],
@@ -651,15 +659,18 @@ function InvoiceTemplatesContent({ activeShop }) {
 
           {/* 4. Line-Item Columns, Custom Headings & Filler Rows */}
           <AccordionSection
-            title="4. Columns, Custom Headings & Filler Rows"
-            subtitle={`${COLUMN_DEFINITIONS.filter((c) => cfg.columns[c.key]?.visible).length} visible cols • ${cfg.columns.min_filler_rows} filler rows`}
+            title={tr("4. Columns, Custom Headings & Filler Rows")}
+            subtitle={tr('{{count}} visible cols • {{rows}} filler rows', {
+              count: COLUMN_DEFINITIONS.filter((c) => cfg.columns[c.key]?.visible).length,
+              rows: cfg.columns.min_filler_rows,
+            })}
             isOpen={openSections.columns}
             onToggle={() => toggleSection('columns')}
           >
             <div className="space-y-1.5">
               <div className="grid grid-cols-12 text-[10px] font-bold uppercase text-slate-400 px-1">
-                <span className="col-span-6">Show Column</span>
-                <span className="col-span-6">Printed Column Heading</span>
+                <span className="col-span-6">{tr("Show Column")}</span>
+                <span className="col-span-6">{tr("Printed Column Heading")}</span>
               </div>
               {COLUMN_DEFINITIONS.map((colDef) => {
                 const colCfg = cfg.columns[colDef.key] || { visible: true, label: colDef.title };
@@ -689,8 +700,8 @@ function InvoiceTemplatesContent({ activeShop }) {
 
             <div className="pt-2 border-t border-slate-100">
               <div className="flex items-center justify-between mb-1">
-                <label className="font-semibold text-slate-700">Minimum Table Rows (Stationery Height)</label>
-                <span className="font-mono font-bold text-[#0F3D91]">{cfg.columns.min_filler_rows} rows</span>
+                <label className="font-semibold text-slate-700">{tr("Minimum Table Rows (Stationery Height)")}</label>
+                <span className="font-mono font-bold text-[#0F3D91]">{cfg.columns.min_filler_rows}{' '}{tr("rows")}</span>
               </div>
               <input
                 type="range"
@@ -708,15 +719,13 @@ function InvoiceTemplatesContent({ activeShop }) {
                 }
                 className="w-full"
               />
-              <p className="text-[10px] text-slate-500">
-                Pads blank bordered lines on half-empty A4/A5 bills so the printed frame keeps full stationery height.
-              </p>
+              <p className="text-[10px] text-slate-500">{tr("Pads blank bordered lines on half-empty A4/A5 bills so the printed frame keeps full stationery height.")}</p>
             </div>
           </AccordionSection>
 
           {/* 5. Footer, UPI QR, Bank & Terms */}
           <AccordionSection
-            title="5. Footer, UPI QR, Bank, Udhar & Terms"
+            title={tr("5. Footer, UPI QR, Bank, Udhar & Terms")}
             subtitle="Signatures, Amount in Words, HSN Summary & Payment QR"
             isOpen={openSections.footer}
             onToggle={() => toggleSection('footer')}
@@ -744,7 +753,7 @@ function InvoiceTemplatesContent({ activeShop }) {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Custom UPI ID (for QR)</label>
+                <label className="block font-semibold text-slate-700 mb-1">{tr("Custom UPI ID (for QR)")}</label>
                 <input
                   value={cfg.footer.upi_id}
                   onChange={(e) => updateConfig('footer', { upi_id: e.target.value })}
@@ -753,7 +762,7 @@ function InvoiceTemplatesContent({ activeShop }) {
                 />
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Signatory Label</label>
+                <label className="block font-semibold text-slate-700 mb-1">{tr("Signatory Label")}</label>
                 <input
                   value={cfg.footer.auth_sign_label}
                   onChange={(e) => updateConfig('footer', { auth_sign_label: e.target.value })}
@@ -763,7 +772,7 @@ function InvoiceTemplatesContent({ activeShop }) {
             </div>
 
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Terms &amp; Conditions (one per line)</label>
+              <label className="block font-semibold text-slate-700 mb-1">{tr("Terms & Conditions (one per line)")}</label>
               <textarea
                 rows={3}
                 value={(cfg.footer.terms_lines || []).join('\n')}
@@ -777,7 +786,7 @@ function InvoiceTemplatesContent({ activeShop }) {
             </div>
 
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Footer Greeting</label>
+              <label className="block font-semibold text-slate-700 mb-1">{tr("Footer Greeting")}</label>
               <input
                 value={cfg.footer.footer_greeting}
                 onChange={(e) => updateConfig('footer', { footer_greeting: e.target.value })}
@@ -792,7 +801,7 @@ function InvoiceTemplatesContent({ activeShop }) {
           <div className="bg-white rounded-xl border border-slate-200 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2 font-bold text-slate-800">
               <Eye className="w-4 h-4 text-[#0F3D91]" />
-              <span>Live Bill Preview ({form.paper_size})</span>
+              <span>{tr("Live Bill Preview (")}{form.paper_size})</span>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -806,7 +815,9 @@ function InvoiceTemplatesContent({ activeShop }) {
                       : 'border-slate-300 text-slate-600 hover:bg-slate-50'
                   }`}
                 >
-                  {useRealInvoice ? `Real Bill: ${latestInvoice.invoice_no}` : 'Using Sample Data'}
+                  {useRealInvoice
+                    ? tr('Real Bill: {{number}}', { number: latestInvoice.invoice_no })
+                    : tr("Using Sample Data")}
                 </button>
               )}
 
@@ -857,10 +868,9 @@ function InvoiceTemplatesContent({ activeShop }) {
           >
             <div className="no-print px-5 py-3 border-b border-slate-200 flex items-center justify-between bg-slate-50">
               <div>
-                <h3 className="text-sm font-bold text-slate-900">
-                  Full Print Preview — {form.template_name} ({form.paper_size})
+                <h3 className="text-sm font-bold text-slate-900">{tr("Full Print Preview —")}{form.template_name} ({form.paper_size})
                 </h3>
-                <p className="text-[11px] text-slate-500">Verify alignment, columns, and QR code before printing</p>
+                <p className="text-[11px] text-slate-500">{tr("Verify alignment, columns, and QR code before printing")}</p>
               </div>
               <div className="flex items-center gap-2">
                 <button
@@ -868,8 +878,7 @@ function InvoiceTemplatesContent({ activeShop }) {
                   onClick={() => window.print()}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
                 >
-                  <Printer className="w-3.5 h-3.5" /> Print / Save PDF
-                </button>
+                  <Printer className="w-3.5 h-3.5" />{tr("Print / Save PDF")}</button>
                 <button
                   type="button"
                   onClick={() => setPreviewModalOpen(false)}

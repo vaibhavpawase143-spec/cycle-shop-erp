@@ -408,7 +408,8 @@ async function getShopSettingsAndProfile({ shopId, userId }) {
               gstin,
               ${hasPan ? 'pan_number' : 'NULL::varchar AS pan_number'},
               ${hasAadhar ? 'aadhar_number' : 'NULL::varchar AS aadhar_number'},
-              ${hasLogoUrl ? 'logo_url' : 'NULL::text AS logo_url'}
+              ${hasLogoUrl ? 'logo_url' : 'NULL::text AS logo_url'},
+              custom_bill_fields, ux_preferences
        FROM shops
        WHERE id = $1
        LIMIT 1`,
@@ -425,7 +426,11 @@ async function getShopSettingsAndProfile({ shopId, userId }) {
 
     return {
       shop_profile: shopRes.rows[0] || null,
-      settings,
+      settings: {
+        ...settings,
+        custom_bill_fields: shopRes.rows[0]?.custom_bill_fields || [],
+        ux_preferences: shopRes.rows[0]?.ux_preferences || {},
+      },
       templates: tplRes.rows,
       access: {
         is_owner: access.isOwner,
@@ -437,6 +442,117 @@ async function getShopSettingsAndProfile({ shopId, userId }) {
 }
 
 async function updateShopSection({ shopId, userId, section, payload, ipAddress, deviceId }) {
+  if (section === 'custom_bill_fields' || section === 'ux_preferences') {
+    if (!isPlainObject(payload)) {
+      throw createHttpError('Request body must be a JSON object', 400);
+    }
+
+    return withShopRls(shopId, async (client) => {
+      await requireSettingsPermission(client, userId);
+      const currentRes = await client.query(
+        `SELECT custom_bill_fields, ux_preferences FROM shops WHERE id = $1 LIMIT 1`,
+        [shopId]
+      );
+      if (currentRes.rows.length === 0) throw createHttpError('Shop not found', 404);
+      const current = currentRes.rows[0];
+      let updatedValue;
+
+      if (section === 'custom_bill_fields') {
+        const fields = payload.custom_bill_fields;
+        if (!Array.isArray(fields) || fields.length > 30) {
+          throw createHttpError('custom_bill_fields must be an array of at most 30 fields', 400);
+        }
+        const ids = new Set();
+        updatedValue = fields.map((field) => {
+          if (!isPlainObject(field)) throw createHttpError('Each custom bill field must be an object', 400);
+          const id = String(field.id || '').trim();
+          const label = String(field.label || '').trim();
+          const fieldType = String(field.field_type || '').trim().toLowerCase();
+          if (!id || id.length > 100 || ids.has(id)) throw createHttpError('Custom bill field IDs must be unique', 400);
+          if (!label || label.length > 100) throw createHttpError('Custom bill field labels are required (max 100 characters)', 400);
+          if (!['text', 'number', 'select', 'date'].includes(fieldType)) {
+            throw createHttpError(`Unsupported custom bill field type: ${fieldType}`, 400);
+          }
+          ids.add(id);
+          const options = Array.isArray(field.options)
+            ? field.options.map((option) => String(option).trim()).filter(Boolean).slice(0, 50)
+            : [];
+          if (fieldType === 'select' && options.length === 0) {
+            throw createHttpError(`Select field "${label}" requires at least one option`, 400);
+          }
+          return {
+            id,
+            label,
+            field_type: fieldType,
+            options,
+            required: Boolean(field.required),
+            show_on_print: Boolean(field.show_on_print),
+            active: field.active !== false,
+          };
+        });
+        await client.query(
+          `UPDATE shops SET custom_bill_fields = $1::jsonb, updated_at = NOW() WHERE id = $2`,
+          [JSON.stringify(updatedValue), shopId]
+        );
+      } else {
+        const incoming = payload.ux_preferences;
+        if (!isPlainObject(incoming)) throw createHttpError('ux_preferences must be an object', 400);
+        updatedValue = { ...(current.ux_preferences || {}), ...incoming };
+        if (updatedValue.audio !== undefined) {
+          if (!isPlainObject(updatedValue.audio)) throw createHttpError('Audio preferences must be an object', 400);
+          updatedValue.audio = {
+            startup_chime: updatedValue.audio.startup_chime !== false,
+            login_voice: updatedValue.audio.login_voice !== false,
+            greeting_name: updatedValue.audio.greeting_name === 'owner' ? 'owner' : 'shop',
+          };
+        }
+        if (updatedValue.shortcuts !== undefined) {
+          if (!isPlainObject(updatedValue.shortcuts)) throw createHttpError('Shortcut preferences must be an object', 400);
+          for (const key of ['new_bill', 'save_print', 'save_estimation']) {
+            const value = String(updatedValue.shortcuts[key] || '').toUpperCase();
+            if (!/^F(?:[1-9]|1[0-2])$/.test(value)) {
+              throw createHttpError(`Shortcut ${key} must use a function key from F1 to F12`, 400);
+            }
+            updatedValue.shortcuts[key] = value;
+          }
+        }
+        await client.query(
+          `UPDATE shops SET ux_preferences = $1::jsonb, updated_at = NOW() WHERE id = $2`,
+          [JSON.stringify(updatedValue), shopId]
+        );
+      }
+
+      await enqueueSync(client, {
+        shopId,
+        entityType: 'shops',
+        entityId: shopId,
+        operation: 'UPDATE',
+        payload: { [section]: updatedValue },
+      });
+      await recordAuditLog(client, {
+        shopId,
+        userId,
+        moduleName: 'SETTINGS',
+        actionType: `UPDATE_SHOP_SETTINGS_${section.toUpperCase()}`,
+        recordId: shopId,
+        oldValue: current[section],
+        newValue: updatedValue,
+        ipAddress,
+        deviceId,
+      });
+
+      const settings = await ensureShopSettings(client, shopId);
+      return {
+        section,
+        settings: {
+          ...settings,
+          custom_bill_fields: section === 'custom_bill_fields' ? updatedValue : current.custom_bill_fields || [],
+          ux_preferences: section === 'ux_preferences' ? updatedValue : current.ux_preferences || {},
+        },
+      };
+    });
+  }
+
   const columnName = SECTION_COLUMN_MAP[section];
   if (!columnName) {
     throw createHttpError(`Invalid settings section: ${section}`, 400);

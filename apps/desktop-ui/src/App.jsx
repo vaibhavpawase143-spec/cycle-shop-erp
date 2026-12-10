@@ -20,6 +20,8 @@ import SecurityBackupPage from './pages/SecurityBackupPage';
 import SyncCenterPage from './pages/SyncCenterPage';
 import LicensePage from './pages/LicensePage';
 import SettingsPage from './pages/SettingsPage';
+import ProfilePage from './pages/ProfilePage';
+import HelpAndGuidePage from './pages/HelpAndGuidePage';
 import SuperAdminLoginPage from './pages/SuperAdminLoginPage';
 import SuperAdminPage from './pages/SuperAdminPage';
 
@@ -210,6 +212,22 @@ export default function App() {
         element={
           <ProtectedRoute>
             <SettingsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/profile"
+        element={
+          <ProtectedRoute>
+            <ProfilePage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/help"
+        element={
+          <ProtectedRoute>
+            <HelpAndGuidePage />
           </ProtectedRoute>
         }
       />

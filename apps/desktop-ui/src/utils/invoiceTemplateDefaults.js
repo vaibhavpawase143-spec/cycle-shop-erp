@@ -281,9 +281,57 @@ export function normalizeTemplateState(tpl = {}) {
   };
 }
 
-// Convert numeric INR amount into Indian numbering words
-export function amountToIndianWords(num) {
+const MARATHI_NUMBER_WORDS = [
+  'शून्य', 'एक', 'दोन', 'तीन', 'चार', 'पाच', 'सहा', 'सात', 'आठ', 'नऊ',
+  'दहा', 'अकरा', 'बारा', 'तेरा', 'चौदा', 'पंधरा', 'सोळा', 'सतरा', 'अठरा', 'एकोणीस',
+  'वीस', 'एकवीस', 'बावीस', 'तेवीस', 'चोवीस', 'पंचवीस', 'सव्वीस', 'सत्तावीस', 'अठ्ठावीस', 'एकोणतीस',
+  'तीस', 'एकतीस', 'बत्तीस', 'तेहतीस', 'चौतीस', 'पस्तीस', 'छत्तीस', 'सदतीस', 'अडतीस', 'एकोणचाळीस',
+  'चाळीस', 'एकेचाळीस', 'बेचाळीस', 'त्रेचाळीस', 'चव्वेचाळीस', 'पंचेचाळीस', 'सेहेचाळीस', 'सत्तेचाळीस', 'अठ्ठेचाळीस', 'एकोणपन्नास',
+  'पन्नास', 'एकावन्न', 'बावन्न', 'त्रेपन्न', 'चौपन्न', 'पंचावन्न', 'छप्पन्न', 'सत्तावन्न', 'अठ्ठावन्न', 'एकोणसाठ',
+  'साठ', 'एकसष्ठ', 'बासष्ठ', 'त्रेसष्ठ', 'चौसष्ठ', 'पासष्ठ', 'सहासष्ठ', 'सदुसष्ठ', 'अडुसष्ठ', 'एकोणसत्तर',
+  'सत्तर', 'एकाहत्तर', 'बहात्तर', 'त्र्याहत्तर', 'चौऱ्याहत्तर', 'पंचाहत्तर', 'शहात्तर', 'सत्याहत्तर', 'अठ्ठ्याहत्तर', 'एकोणऐंशी',
+  'ऐंशी', 'एक्याऐंशी', 'ब्याऐंशी', 'त्र्याऐंशी', 'चौऱ्याऐंशी', 'पंच्याऐंशी', 'शहाऐंशी', 'सत्त्याऐंशी', 'अठ्ठ्याऐंशी', 'एकोणनव्वद',
+  'नव्वद', 'एक्याण्णव', 'ब्याण्णव', 'त्र्याण्णव', 'चौऱ्याण्णव', 'पंच्याण्णव', 'शहाण्णव', 'सत्त्याण्णव', 'अठ्ठ्याण्णव', 'नव्याण्णव',
+];
+
+function amountToMarathiWords(amount) {
+  if (amount <= 0) return 'रुपये शून्य फक्त';
+  let whole = Math.floor(amount);
+  let paise = Math.round((amount - whole) * 100);
+  if (paise === 100) {
+    whole += 1;
+    paise = 0;
+  }
+  const numberWords = (value) => {
+    if (value < 100) return MARATHI_NUMBER_WORDS[value];
+    if (value >= 1000) {
+      const thousands = Math.floor(value / 1000);
+      const remainder = value % 1000;
+      return `${numberWords(thousands)} हजार${remainder ? ` ${numberWords(remainder)}` : ''}`;
+    }
+    const hundreds = Math.floor(value / 100);
+    const remainder = value % 100;
+    return `${MARATHI_NUMBER_WORDS[hundreds]}शे${remainder ? ` ${MARATHI_NUMBER_WORDS[remainder]}` : ''}`;
+  };
+  const groups = [
+    [Math.floor(whole / 10000000), 'कोटी'],
+    [Math.floor((whole % 10000000) / 100000), 'लाख'],
+    [Math.floor((whole % 100000) / 1000), 'हजार'],
+    [Math.floor((whole % 1000) / 100), 'शे'],
+    [whole % 100, ''],
+  ];
+  const parts = groups
+    .filter(([value]) => value > 0)
+    .map(([value, unit]) => `${numberWords(value)}${unit === 'शे' ? unit : unit ? ` ${unit}` : ''}`);
+  const rupeesInWords = parts.join(' ') || 'शून्य';
+  const paiseInWords = paise > 0 && paise < 100 ? ` आणि ${numberWords(paise)} पैसे` : '';
+  return `रुपये ${rupeesInWords}${paiseInWords} फक्त`;
+}
+
+// Convert numeric INR amount into Indian numbering words.
+export function amountToIndianWords(num, language = 'en') {
   const amount = Number(num) || 0;
+  if (language === 'mr') return amountToMarathiWords(amount);
   if (amount <= 0) return 'Rupees Zero Only';
   const ones = [
     '', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine',
@@ -298,8 +346,12 @@ export function amountToIndianWords(num) {
     return `${tens[Math.floor(n / 10)]}${n % 10 ? ` ${ones[n % 10]}` : ''}`;
   };
 
-  const whole = Math.floor(amount);
-  const paise = Math.round((amount - whole) * 100);
+  let whole = Math.floor(amount);
+  let paise = Math.round((amount - whole) * 100);
+  if (paise === 100) {
+    whole += 1;
+    paise = 0;
+  }
 
   const parts = [];
   const crore = Math.floor(whole / 10000000);

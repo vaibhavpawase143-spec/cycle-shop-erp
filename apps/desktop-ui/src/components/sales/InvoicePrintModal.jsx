@@ -5,6 +5,14 @@ import apiClient from '../../api/client';
 import DynamicInvoiceRenderer from './DynamicInvoiceRenderer';
 import { buildSmsInvoiceUrl, buildWhatsAppInvoiceUrl } from '../../utils/barcodeAndWhatsapp';
 
+function getSavedPrintLanguage() {
+  try {
+    return localStorage.getItem('cyclepro_invoice_lang') === 'mr' ? 'mr' : 'en';
+  } catch (_error) {
+    return 'en';
+  }
+}
+
 export default function InvoicePrintModal({
   open,
   onClose,
@@ -17,6 +25,17 @@ export default function InvoicePrintModal({
   const [selectedTplId, setSelectedTplId] = useState('');
   const [paperOverride, setPaperOverride] = useState(paperSizeOverride || '');
   const [zoom, setZoom] = useState(0.85);
+  const [printLanguage, setPrintLanguage] = useState(getSavedPrintLanguage);
+
+  function changePrintLanguage(nextLanguage) {
+    const safeLanguage = nextLanguage === 'mr' ? 'mr' : 'en';
+    setPrintLanguage(safeLanguage);
+    try {
+      localStorage.setItem('cyclepro_invoice_lang', safeLanguage);
+    } catch (_error) {
+      // The selected language remains active for this preview.
+    }
+  }
 
   useEffect(() => {
     setPaperOverride(paperSizeOverride || '');
@@ -88,6 +107,32 @@ export default function InvoicePrintModal({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs">
+            <div className="flex items-center gap-1.5" role="group" aria-label="Bill Print Language">
+              <span className="text-[11px] font-semibold text-slate-600">
+                {printLanguage === 'mr' ? 'बिल प्रिंट भाषा' : 'Bill Print Language'}
+              </span>
+              <button
+                type="button"
+                aria-pressed={printLanguage === 'en'}
+                onClick={() => changePrintLanguage('en')}
+                className={`rounded-lg border px-2.5 py-1.5 font-semibold ${
+                  printLanguage === 'en' ? 'bg-[#0F3D91] text-white' : 'bg-white text-slate-700'
+                }`}
+              >
+                English
+              </button>
+              <button
+                type="button"
+                aria-pressed={printLanguage === 'mr'}
+                onClick={() => changePrintLanguage('mr')}
+                className={`rounded-lg border px-2.5 py-1.5 font-semibold ${
+                  printLanguage === 'mr' ? 'bg-[#0F3D91] text-white' : 'bg-white text-slate-700'
+                }`}
+              >
+                मराठी
+              </button>
+            </div>
+
             {/* Template Switcher */}
             {templates.length > 0 && (
               <select
@@ -191,6 +236,7 @@ export default function InvoicePrintModal({
             paperSizeOverride={paperOverride || null}
             printable
             previewZoom={zoom}
+            language={printLanguage}
           />
         </div>
       </div>

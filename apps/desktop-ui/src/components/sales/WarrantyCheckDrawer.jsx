@@ -2,8 +2,11 @@ import { useState } from 'react';
 import { Search, ShieldCheck, X } from 'lucide-react';
 import apiClient from '../../api/client';
 import { formatIndianDate } from '../../utils/formatters';
+import { useLanguage } from '../../i18n/LanguageContext';
 
 export default function WarrantyCheckDrawer({ open, onClose }) {
+  const { language } = useLanguage();
+  const mr = language === 'mr';
   const [frameNo, setFrameNo] = useState('');
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState(null);
@@ -35,7 +38,7 @@ export default function WarrantyCheckDrawer({ open, onClose }) {
         <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-[#0F3D91]" />
-            <h3 className="text-sm font-bold text-slate-900">Instant Warranty Validity Lookup</h3>
+            <h3 className="text-sm font-bold text-slate-900">{mr ? 'त्वरित वॉरंटी वैधता तपासणी' : 'Instant Warranty Validity Lookup'}</h3>
           </div>
           <button type="button" onClick={onClose} className="text-slate-400 hover:text-slate-700 cursor-pointer">
             <X className="w-4 h-4" />
@@ -49,7 +52,7 @@ export default function WarrantyCheckDrawer({ open, onClose }) {
               <input
                 value={frameNo}
                 onChange={(e) => setFrameNo(e.target.value.toUpperCase())}
-                placeholder="Enter Frame Number (e.g. HSN26-2026-0001)"
+                placeholder={mr ? 'फ्रेम क्रमांक लिहा (उदा. HSN26-2026-0001)' : 'Enter Frame Number (e.g. HSN26-2026-0001)'}
                 className="w-full rounded-lg border border-slate-300 pl-8 pr-3 py-2 font-mono uppercase"
               />
             </div>
@@ -58,13 +61,13 @@ export default function WarrantyCheckDrawer({ open, onClose }) {
               disabled={loading}
               className="rounded-lg bg-[#0F3D91] px-4 py-2 font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
             >
-              {loading ? '...' : 'Check'}
+              {loading ? '...' : (mr ? 'तपासा' : 'Check')}
             </button>
           </form>
 
           {result && !result.found && (
             <p className="text-center text-slate-500 py-6 border border-dashed border-slate-200 rounded-xl">
-              No cycle unit found with that Frame Number.
+              {mr ? 'या फ्रेम क्रमांकासह सायकल नग सापडला नाही.' : 'No cycle unit found with that Frame Number.'}
             </p>
           )}
 
@@ -76,14 +79,14 @@ export default function WarrantyCheckDrawer({ open, onClose }) {
                   {result.unit.brand_name} {result.unit.model_name} ({result.unit.sku})
                 </p>
                 <p className="text-[11px] text-slate-500">
-                  Status: <strong>{result.unit.status}</strong>
-                  {result.unit.battery_no ? ` • Battery: ${result.unit.battery_no}` : ''}
+                  {mr ? 'स्थिती: ' : 'Status: '}<strong>{result.unit.status}</strong>
+                  {result.unit.battery_no ? ` • ${mr ? 'बॅटरी:' : 'Battery:'} ${result.unit.battery_no}` : ''}
                 </p>
               </div>
 
               {(result.warranties || []).length === 0 ? (
                 <p className="text-slate-500 text-center py-4">
-                  Unit is not sold yet or has no active warranty records.
+                  {mr ? 'हा नग अजून विकला नाही किंवा सक्रिय वॉरंटी नोंद नाही.' : 'Unit is not sold yet or has no active warranty records.'}
                 </p>
               ) : (
                 <div className="space-y-2">
@@ -102,10 +105,10 @@ export default function WarrantyCheckDrawer({ open, onClose }) {
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-600">
-                        Customer: {w.customer_name || '—'} ({w.customer_mobile || '—'})
+                        {mr ? 'ग्राहक: ' : 'Customer: '}{w.customer_name || '—'} ({w.customer_mobile || '—'})
                       </p>
                       <p className="text-[11px] text-slate-500">
-                        Invoice: {w.invoice_no || '—'} &bull; Valid {formatIndianDate(w.start_date)} to{' '}
+                        {mr ? 'पावती: ' : 'Invoice: '}{w.invoice_no || '—'} &bull; {mr ? 'वैध ' : 'Valid '}{formatIndianDate(w.start_date)} {mr ? 'ते ' : 'to '}
                         {formatIndianDate(w.end_date || w.expiry_date)}
                       </p>
                     </div>

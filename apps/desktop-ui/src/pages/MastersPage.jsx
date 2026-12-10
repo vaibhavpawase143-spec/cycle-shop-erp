@@ -10,6 +10,9 @@ import {
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
+import { sanitizeNumericInput } from '../utils/numericInput';
+import { useLanguage } from '../i18n/LanguageContext';
+import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
 
 const TABS = [
   { id: 'categories', label: 'Categories', singular: 'Category' },
@@ -34,6 +37,9 @@ const ATTRIBUTE_TYPES = [
 ];
 
 function MastersContent() {
+  const { language } = useLanguage();
+  const s = REMAINING_STRINGS[language].masters;
+  const tr = (value) => remainingText(s, value);
   const [activeTab, setActiveTab] = useState('categories');
   const [feedback, setFeedback] = useState({ type: '', text: '' });
 
@@ -72,7 +78,7 @@ function MastersContent() {
       setVariants(varRes.data.variants || []);
       setAttributes(attrRes.data.attributes || []);
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to load catalog masters');
+      notify('error', err.response?.data?.error || tr("Failed to load catalog masters"));
     }
   }
 
@@ -198,15 +204,15 @@ function MastersContent() {
       const endpoint = `/masters/${activeTab}`;
       if (editingId) {
         await apiClient.put(`${endpoint}/${editingId}`, form);
-        notify('success', 'Master record updated.');
+        notify('success', tr("Master record updated."));
       } else {
         await apiClient.post(endpoint, form);
-        notify('success', 'Master record created.');
+        notify('success', tr("Master record created."));
       }
       setDrawerOpen(false);
       await loadAllMasters();
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to save record');
+      notify('error', err.response?.data?.error || tr("Failed to save record"));
     } finally {
       setSaving(false);
     }
@@ -216,9 +222,9 @@ function MastersContent() {
     try {
       await apiClient.delete(`/masters/${activeTab}/${id}`);
       await loadAllMasters();
-      notify('success', 'Record deactivated.');
+      notify('success', tr("Record deactivated."));
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to deactivate record');
+      notify('error', err.response?.data?.error || tr("Failed to deactivate record"));
     }
   }
 
@@ -236,10 +242,10 @@ function MastersContent() {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="text-2xl font-bold text-slate-900">
-            Catalog Masters <span className="text-sm font-medium text-[#0F3D91]">(Complete Bicycles &amp; E-Cycles — PCS Only)</span>
+            {language === 'mr' ? 'कॅटलॉग मास्टर' : 'Catalog Masters'} <span className="text-sm font-medium text-[#0F3D91]">{language === 'mr' ? '(पूर्ण सायकली आणि ई-सायकली — PCS)' : '(Complete Bicycles & E-Cycles — PCS Only)'}</span>
           </h2>
           <p className="text-sm text-slate-500">
-            Manage categories, companies, brands, cycle models, variants, and technical attributes.
+            {s.subtitle}
           </p>
         </div>
         <button
@@ -247,8 +253,7 @@ function MastersContent() {
           onClick={openAddDrawer}
           className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
         >
-          <Plus className="w-4 h-4" />
-          Add {TABS.find((t) => t.id === activeTab)?.singular}
+          <Plus className="w-4 h-4" />{tr("Add")} {tr(TABS.find((t) => t.id === activeTab)?.singular || '')}
         </button>
       </div>
 
@@ -282,7 +287,7 @@ function MastersContent() {
                 : 'border-transparent text-slate-500 hover:text-slate-800'
             }`}
           >
-            {tab.label}
+            {tr(tab.label)}
           </button>
         ))}
       </div>
@@ -293,10 +298,10 @@ function MastersContent() {
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
               <tr>
-                <th className="px-4 py-3">Category Name</th>
-                <th className="px-4 py-3">E-Cycle Category</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3 text-right">Actions</th>
+                <th className="px-4 py-3">{tr("Category Name")}</th>
+                <th className="px-4 py-3">{tr("E-Cycle Category")}</th>
+                <th className="px-4 py-3">{tr("Status")}</th>
+                <th className="px-4 py-3 text-right">{tr("Actions")}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -306,15 +311,14 @@ function MastersContent() {
                   <td className="px-4 py-3 text-xs">
                     {c.is_e_cycle_category ? (
                       <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 font-semibold text-amber-800">
-                        <Zap className="w-3 h-3" /> E-Cycle
-                      </span>
+                        <Zap className="w-3 h-3" />{tr("E-Cycle")}</span>
                     ) : (
-                      'Standard'
+                      tr("Standard")
                     )}
                   </td>
                   <td className="px-4 py-3">
                     <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${c.is_active ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>
-                      {c.is_active ? 'Active' : 'Inactive'}
+                      {c.is_active ? tr("Active") : tr("Inactive")}
                     </span>
                   </td>
                   <td className="px-4 py-3 text-right space-x-2">
@@ -334,10 +338,10 @@ function MastersContent() {
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
               <tr>
-                <th className="px-4 py-3">Company / Manufacturer</th>
-                <th className="px-4 py-3">Description</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3 text-right">Actions</th>
+                <th className="px-4 py-3">{tr("Company / Manufacturer")}</th>
+                <th className="px-4 py-3">{tr("Description")}</th>
+                <th className="px-4 py-3">{tr("Status")}</th>
+                <th className="px-4 py-3 text-right">{tr("Actions")}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -347,7 +351,7 @@ function MastersContent() {
                   <td className="px-4 py-3 text-xs text-slate-600">{c.description || '—'}</td>
                   <td className="px-4 py-3">
                     <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${c.is_active ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>
-                      {c.is_active ? 'Active' : 'Inactive'}
+                      {c.is_active ? tr("Active") : tr("Inactive")}
                     </span>
                   </td>
                   <td className="px-4 py-3 text-right space-x-2">
@@ -367,10 +371,10 @@ function MastersContent() {
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
               <tr>
-                <th className="px-4 py-3">Brand Name</th>
-                <th className="px-4 py-3">Company</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3 text-right">Actions</th>
+                <th className="px-4 py-3">{tr("Brand Name")}</th>
+                <th className="px-4 py-3">{tr("Company")}</th>
+                <th className="px-4 py-3">{tr("Status")}</th>
+                <th className="px-4 py-3 text-right">{tr("Actions")}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -380,7 +384,7 @@ function MastersContent() {
                   <td className="px-4 py-3 text-xs text-slate-600">{b.company_name}</td>
                   <td className="px-4 py-3">
                     <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${b.is_active ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>
-                      {b.is_active ? 'Active' : 'Inactive'}
+                      {b.is_active ? tr("Active") : tr("Inactive")}
                     </span>
                   </td>
                   <td className="px-4 py-3 text-right space-x-2">
@@ -400,12 +404,12 @@ function MastersContent() {
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
               <tr>
-                <th className="px-4 py-3">Model Name</th>
-                <th className="px-4 py-3">Brand / Category</th>
-                <th className="px-4 py-3">HSN / GST / UQC</th>
-                <th className="px-4 py-3">Specs</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3 text-right">Actions</th>
+                <th className="px-4 py-3">{tr("Model Name")}</th>
+                <th className="px-4 py-3">{tr("Brand / Category")}</th>
+                <th className="px-4 py-3">{tr("HSN / GST / UQC")}</th>
+                <th className="px-4 py-3">{tr("Specs")}</th>
+                <th className="px-4 py-3">{tr("Status")}</th>
+                <th className="px-4 py-3 text-right">{tr("Actions")}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -416,11 +420,10 @@ function MastersContent() {
                       {m.name}
                       {m.is_electric && (
                         <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
-                          <Zap className="w-3 h-3" /> E-Cycle
-                        </span>
+                          <Zap className="w-3 h-3" />{tr("E-Cycle")}</span>
                       )}
                     </div>
-                    <p className="text-xs text-slate-500">Warranty: {m.warranty_months} mo</p>
+                    <p className="text-xs text-slate-500">{tr("Warranty:")}{' '}{m.warranty_months} mo</p>
                   </td>
                   <td className="px-4 py-3 text-xs text-slate-600">
                     {m.brand_name} &bull; {m.category_name}
@@ -433,7 +436,7 @@ function MastersContent() {
                   </td>
                   <td className="px-4 py-3">
                     <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${m.is_active ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>
-                      {m.is_active ? 'Active' : 'Inactive'}
+                      {m.is_active ? tr("Active") : tr("Inactive")}
                     </span>
                   </td>
                   <td className="px-4 py-3 text-right space-x-2">
@@ -453,11 +456,11 @@ function MastersContent() {
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
               <tr>
-                <th className="px-4 py-3">Model &amp; Variant</th>
-                <th className="px-4 py-3">SKU Code</th>
-                <th className="px-4 py-3">Selling Price / MRP</th>
-                <th className="px-4 py-3">Available Stock</th>
-                <th className="px-4 py-3 text-right">Actions</th>
+                <th className="px-4 py-3">{tr("Model & Variant")}</th>
+                <th className="px-4 py-3">{tr("SKU Code")}</th>
+                <th className="px-4 py-3">{tr("Selling Price / MRP")}</th>
+                <th className="px-4 py-3">{tr("Available Stock")}</th>
+                <th className="px-4 py-3 text-right">{tr("Actions")}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -501,7 +504,7 @@ function MastersContent() {
         <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <select
-              aria-label="Filter Attribute Type"
+              aria-label={tr("Filter Attribute Type")}
               value={attrFilter}
               onChange={(e) => setAttrFilter(e.target.value)}
               className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white"
@@ -548,7 +551,7 @@ function MastersContent() {
             <div>
               <div className="flex items-center justify-between pb-4 border-b border-slate-200">
                 <h3 className="text-lg font-bold text-slate-900">
-                  {editingId ? 'Edit' : 'Add'} {TABS.find((t) => t.id === activeTab)?.label}
+                  {editingId ? tr("Edit") : tr("Add")} {tr(TABS.find((t) => t.id === activeTab)?.label || '')}
                 </h3>
                 <button
                   type="button"
@@ -563,24 +566,22 @@ function MastersContent() {
                 {activeTab === 'categories' && (
                   <>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Category Name *</label>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Category Name *")}</label>
                       <input type="text" required value={form.name || ''} onChange={(e) => setForm({ ...form, name: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                     </div>
                     <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
-                      <input type="checkbox" checked={Boolean(form.is_e_cycle_category)} onChange={(e) => setForm({ ...form, is_e_cycle_category: e.target.checked })} />
-                      E-Cycle Category
-                    </label>
+                      <input type="checkbox" checked={Boolean(form.is_e_cycle_category)} onChange={(e) => setForm({ ...form, is_e_cycle_category: e.target.checked })} />{tr("E-Cycle Category")}</label>
                   </>
                 )}
 
                 {activeTab === 'companies' && (
                   <>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Company Name *</label>
-                      <input type="text" required value={form.name || ''} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="e.g. Hero Cycles, Ninety One" className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                      <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Company Name *")}</label>
+                      <input type="text" required value={form.name || ''} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder={tr("e.g. Hero Cycles, Ninety One")} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Description</label>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Description")}</label>
                       <input type="text" value={form.description || ''} onChange={(e) => setForm({ ...form, description: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                     </div>
                   </>
@@ -589,7 +590,7 @@ function MastersContent() {
                 {activeTab === 'brands' && (
                   <>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Company *</label>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Company *")}</label>
                       <select required value={form.company_id || ''} onChange={(e) => setForm({ ...form, company_id: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
                         {companies.filter((c) => c.is_active).map((c) => (
                           <option key={c.id} value={c.id}>{c.name}</option>
@@ -597,8 +598,8 @@ function MastersContent() {
                       </select>
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Brand Name *</label>
-                      <input type="text" required value={form.name || ''} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="e.g. Meraki" className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                      <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Brand Name *")}</label>
+                      <input type="text" required value={form.name || ''} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder={tr("e.g. Meraki")} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                     </div>
                   </>
                 )}
@@ -606,12 +607,12 @@ function MastersContent() {
                 {activeTab === 'models' && (
                   <>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Model Name *</label>
-                      <input type="text" required value={form.name || ''} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="e.g. Meraki 27.5T E-Cycle" className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                      <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Model Name *")}</label>
+                      <input type="text" required value={form.name || ''} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder={tr("e.g. Meraki 27.5T E-Cycle")} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                     </div>
                     <div className="grid grid-cols-2 gap-3">
                       <div>
-                        <label className="block text-xs font-medium text-slate-700 mb-1">Brand *</label>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Brand *")}</label>
                         <select required value={form.brand_id || ''} onChange={(e) => setForm({ ...form, brand_id: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
                           {brands.filter((b) => b.is_active).map((b) => (
                             <option key={b.id} value={b.id}>{b.name} ({b.company_name})</option>
@@ -619,7 +620,7 @@ function MastersContent() {
                         </select>
                       </div>
                       <div>
-                        <label className="block text-xs font-medium text-slate-700 mb-1">Category *</label>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Category *")}</label>
                         <select required value={form.category_id || ''} onChange={(e) => setForm({ ...form, category_id: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
                           {categories.filter((c) => c.is_active).map((c) => (
                             <option key={c.id} value={c.id}>{c.name}</option>
@@ -629,82 +630,80 @@ function MastersContent() {
                     </div>
                     <div className="grid grid-cols-3 gap-3">
                       <div>
-                        <label className="block text-xs font-medium text-slate-700 mb-1">Wheel Size</label>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Wheel Size")}</label>
                         <input
                           type="text"
                           value={form.variant_size || ''}
                           onChange={(e) => setForm({ ...form, variant_size: e.target.value })}
-                          placeholder="e.g. 27.5T / 29T"
+                          placeholder={tr("e.g. 27.5T / 29T")}
                           className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                         />
                       </div>
                       <div>
-                        <label className="block text-xs font-medium text-slate-700 mb-1">Colour</label>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Colour")}</label>
                         <input
                           type="text"
                           value={form.variant_color || ''}
                           onChange={(e) => setForm({ ...form, variant_color: e.target.value })}
-                          placeholder="e.g. Matte Black"
+                          placeholder={tr("e.g. Matte Black")}
                           className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                         />
                       </div>
                       <div>
-                        <label className="block text-xs font-medium text-slate-700 mb-1">Gear Type</label>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Gear Type")}</label>
                         <select
                           value={form.gear_type || 'SINGLE_SPEED'}
                           onChange={(e) => setForm({ ...form, gear_type: e.target.value })}
                           className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
                         >
-                          <option value="SINGLE_SPEED">Single Speed</option>
-                          <option value="MULTI_GEAR">Multi Gear (21/24 Speed)</option>
-                          <option value="ELECTRIC">Electric (E-Cycle)</option>
+                          <option value="SINGLE_SPEED">{tr("Single Speed")}</option>
+                          <option value="MULTI_GEAR">{tr("Multi Gear (21/24 Speed)")}</option>
+                          <option value="ELECTRIC">{tr("Electric (E-Cycle)")}</option>
                         </select>
                       </div>
                     </div>
                     <div className="grid grid-cols-3 gap-3">
                       <div>
-                        <label className="block text-xs font-medium text-slate-700 mb-1">HSN Code</label>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">{tr("HSN Code")}</label>
                         <input type="text" value={form.hsn_code || '87120010'} onChange={(e) => setForm({ ...form, hsn_code: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                       </div>
                       <div>
-                        <label className="block text-xs font-medium text-slate-700 mb-1">GST %</label>
-                        <input type="number" step="0.01" value={form.gst_rate ?? '5.00'} onChange={(e) => setForm({ ...form, gst_rate: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                        <label className="block text-xs font-medium text-slate-700 mb-1">{tr("GST %")}</label>
+                        <input type="number" step="0.01" placeholder="5.00" value={form.gst_rate ?? ''} onChange={(e) => setForm({ ...form, gst_rate: sanitizeNumericInput(e.target.value) })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                       </div>
                       <div>
-                        <label className="block text-xs font-medium text-slate-700 mb-1">Warranty (Mo)</label>
-                        <input type="number" value={form.warranty_months ?? '12'} onChange={(e) => setForm({ ...form, warranty_months: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                        <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Warranty (Mo)")}</label>
+                        <input type="number" placeholder="12" value={form.warranty_months ?? ''} onChange={(e) => setForm({ ...form, warranty_months: sanitizeNumericInput(e.target.value, { allowDecimal: false }) })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                       </div>
                     </div>
                     <label className="flex items-center gap-2 text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-                      <input type="checkbox" checked={Boolean(form.is_electric)} onChange={(e) => setForm({ ...form, is_electric: e.target.checked })} />
-                      Electric Cycle (E-Cycle) — Enables Battery/Charger/Motor Serial Tracking
-                    </label>
+                      <input type="checkbox" checked={Boolean(form.is_electric)} onChange={(e) => setForm({ ...form, is_electric: e.target.checked })} />{tr("Electric Cycle (E-Cycle) — Enables Battery/Charger/Motor Serial Tracking")}</label>
                     <div className="grid grid-cols-2 gap-3">
                       <div>
-                        <label className="block text-xs font-medium text-slate-700 mb-1">Gear</label>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Gear")}</label>
                         <select value={form.gear_spec || ''} onChange={(e) => setForm({ ...form, gear_spec: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
-                          <option value="">Select</option>
+                          <option value="">{tr("Select")}</option>
                           {attrOptions('GEAR').map((a) => <option key={a.id} value={a.value}>{a.value}</option>)}
                         </select>
                       </div>
                       <div>
-                        <label className="block text-xs font-medium text-slate-700 mb-1">Brake</label>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Brake")}</label>
                         <select value={form.brake_spec || ''} onChange={(e) => setForm({ ...form, brake_spec: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
-                          <option value="">Select</option>
+                          <option value="">{tr("Select")}</option>
                           {attrOptions('BRAKE').map((a) => <option key={a.id} value={a.value}>{a.value}</option>)}
                         </select>
                       </div>
                       <div>
-                        <label className="block text-xs font-medium text-slate-700 mb-1">Frame Material</label>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Frame Material")}</label>
                         <select value={form.frame_material || ''} onChange={(e) => setForm({ ...form, frame_material: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
-                          <option value="">Select</option>
+                          <option value="">{tr("Select")}</option>
                           {attrOptions('FRAME_MATERIAL').map((a) => <option key={a.id} value={a.value}>{a.value}</option>)}
                         </select>
                       </div>
                       <div>
-                        <label className="block text-xs font-medium text-slate-700 mb-1">Suspension</label>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Suspension")}</label>
                         <select value={form.suspension_spec || ''} onChange={(e) => setForm({ ...form, suspension_spec: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
-                          <option value="">Select</option>
+                          <option value="">{tr("Select")}</option>
                           {attrOptions('SUSPENSION').map((a) => <option key={a.id} value={a.value}>{a.value}</option>)}
                         </select>
                       </div>
@@ -715,7 +714,7 @@ function MastersContent() {
                 {activeTab === 'variants' && (
                   <>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Cycle Model *</label>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Cycle Model *")}</label>
                       <select
                         required
                         value={form.model_id || ''}
@@ -733,7 +732,7 @@ function MastersContent() {
                     </div>
                     <div className="grid grid-cols-2 gap-3">
                       <div>
-                        <label className="block text-xs font-medium text-slate-700 mb-1">Wheel / Frame Size *</label>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Wheel / Frame Size *")}</label>
                         <input
                           type="text"
                           required
@@ -743,12 +742,12 @@ function MastersContent() {
                             if (!editingId) next.sku_code = autoGenerateSku(next);
                             setForm(next);
                           }}
-                          placeholder="e.g. 27.5T"
+                          placeholder={tr("e.g. 27.5T")}
                           className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                         />
                       </div>
                       <div>
-                        <label className="block text-xs font-medium text-slate-700 mb-1">Color *</label>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Color *")}</label>
                         <input
                           type="text"
                           required
@@ -758,27 +757,27 @@ function MastersContent() {
                             if (!editingId) next.sku_code = autoGenerateSku(next);
                             setForm(next);
                           }}
-                          placeholder="e.g. Matte Black"
+                          placeholder={tr("e.g. Matte Black")}
                           className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                         />
                       </div>
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">SKU Code (Auto-generated, Unit: PCS)</label>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">{tr("SKU Code (Auto-generated, Unit: PCS)")}</label>
                       <input type="text" value={form.sku_code || ''} onChange={(e) => setForm({ ...form, sku_code: e.target.value.toUpperCase() })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono uppercase" />
                     </div>
                     <div className="grid grid-cols-3 gap-3">
                       <div>
-                        <label className="block text-xs font-medium text-slate-700 mb-1">Selling Price (₹)</label>
-                        <input type="number" required value={form.default_selling_price || ''} onChange={(e) => setForm({ ...form, default_selling_price: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                        <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Selling Price (₹)")}</label>
+                        <input type="number" required placeholder="0.00" value={form.default_selling_price || ''} onChange={(e) => setForm({ ...form, default_selling_price: sanitizeNumericInput(e.target.value) })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                       </div>
                       <div>
-                        <label className="block text-xs font-medium text-slate-700 mb-1">MRP (₹)</label>
-                        <input type="number" value={form.mrp || ''} onChange={(e) => setForm({ ...form, mrp: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                        <label className="block text-xs font-medium text-slate-700 mb-1">{tr("MRP (₹)")}</label>
+                        <input type="number" placeholder="0.00" value={form.mrp || ''} onChange={(e) => setForm({ ...form, mrp: sanitizeNumericInput(e.target.value) })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                       </div>
                       <div>
-                        <label className="block text-xs font-medium text-slate-700 mb-1">Min Alert</label>
-                        <input type="number" value={form.min_stock_alert ?? '2'} onChange={(e) => setForm({ ...form, min_stock_alert: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                        <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Min Alert")}</label>
+                        <input type="number" placeholder="2" value={form.min_stock_alert ?? ''} onChange={(e) => setForm({ ...form, min_stock_alert: sanitizeNumericInput(e.target.value, { allowDecimal: false }) })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                       </div>
                     </div>
                   </>
@@ -787,14 +786,14 @@ function MastersContent() {
                 {activeTab === 'attributes' && (
                   <>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Attribute Type</label>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Attribute Type")}</label>
                       <select value={form.attribute_type || attrFilter} onChange={(e) => setForm({ ...form, attribute_type: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
                         {ATTRIBUTE_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
                       </select>
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Value *</label>
-                      <input type="text" required value={form.value || ''} onChange={(e) => setForm({ ...form, value: e.target.value })} placeholder="e.g. Hydraulic Disc" className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                      <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Value *")}</label>
+                      <input type="text" required value={form.value || ''} onChange={(e) => setForm({ ...form, value: e.target.value })} placeholder={tr("e.g. Hydraulic Disc")} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                     </div>
                   </>
                 )}
@@ -802,11 +801,9 @@ function MastersContent() {
             </div>
 
             <div className="pt-4 border-t border-slate-200 flex gap-3">
-              <button type="button" onClick={() => setDrawerOpen(false)} className="flex-1 rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 cursor-pointer">
-                Cancel
-              </button>
+              <button type="button" onClick={() => setDrawerOpen(false)} className="flex-1 rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 cursor-pointer">{tr("Cancel")}</button>
               <button type="submit" form="master-drawer-form" disabled={saving} className="flex-1 rounded-lg bg-[#0F3D91] px-4 py-2 text-sm font-semibold text-white cursor-pointer">
-                {saving ? 'Saving...' : 'Save'}
+                {saving ? tr("Saving...") : tr("Save")}
               </button>
             </div>
           </div>

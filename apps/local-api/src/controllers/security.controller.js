@@ -183,7 +183,7 @@ async function uploadToGoogleDrive(config, shopCode, fileName, fileBuffer) {
 
 async function performEncryptedBackupAndCloudUpload(
   client,
-  { shopId, userId, firmId, backupType, triggerSource, ipAddress }
+  { shopId, userId, firmId, backupType, triggerSource, ipAddress, filePrefix = 'cyclepro' }
 ) {
   const shopRes = await client.query(`SELECT code, name FROM shops WHERE id = $1 LIMIT 1`, [shopId]);
   const shopCode = shopRes.rows[0]?.code || shopId.slice(0, 8);
@@ -270,7 +270,8 @@ async function performEncryptedBackupAndCloudUpload(
   fs.mkdirSync(shopBackupDir, { recursive: true });
 
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const fileName = `cyclepro_${shopCode}_${stamp}.enc`;
+  const safePrefix = String(filePrefix || 'cyclepro').replace(/[^a-zA-Z0-9_-]/g, '');
+  const fileName = `${safePrefix}_${shopCode}_${stamp}.enc`;
   const filePath = path.join(shopBackupDir, fileName);
   fs.writeFileSync(filePath, encryptedBuf);
 
@@ -956,18 +957,57 @@ async function verifyBackupDr(req, res) {
 // 5. Restore Wizard & Audit Logs
 // ----------------------------------------------------------------------------
 
+async function downloadBackup(req, res) {
+  const { shop_id: shopId } = req.user;
+  const { id } = req.params;
+
+  try {
+    const backup = await withShopRls(shopId, async (client) => {
+      const allowed = await assertOwnerOrBackupPermission(client, req.user);
+      if (!allowed) {
+        const err = new Error('Forbidden');
+        err.statusCode = 403;
+        throw err;
+      }
+      const bRes = await client.query(
+        `SELECT * FROM backup_logs WHERE id = $1 AND shop_id = $2 LIMIT 1`,
+        [id, shopId]
+      );
+      if (bRes.rows.length === 0) {
+        const err = new Error('Backup record not found');
+        err.statusCode = 404;
+        throw err;
+      }
+      return bRes.rows[0];
+    });
+
+    if (!backup.file_path || !fs.existsSync(backup.file_path)) {
+      return res.status(404).json({ error: 'Backup file not found on disk' });
+    }
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Disposition', `attachment; filename="${backup.file_name}"`);
+    return res.sendFile(path.resolve(backup.file_path));
+  } catch (err) {
+    if (err.statusCode) return res.status(err.statusCode).json({ error: err.message });
+    console.error('downloadBackup error:', err);
+    return res.status(500).json({ error: 'Failed to download backup' });
+  }
+}
+
 async function restoreBackup(req, res) {
   const { shop_id: shopId, user_id: userId } = req.user;
   const {
     backup_id,
+    uploaded_file_name = '',
+    uploaded_file_base64 = '',
     restore_mode = 'SELECTIVE',
     modules = [],
     preview = true,
     confirm_token = '',
   } = req.body || {};
 
-  if (!backup_id) {
-    return res.status(400).json({ error: 'backup_id is required' });
+  if (!backup_id && !uploaded_file_base64) {
+    return res.status(400).json({ error: 'backup_id or uploaded backup file is required' });
   }
 
   try {
@@ -979,18 +1019,43 @@ async function restoreBackup(req, res) {
         throw err;
       }
 
-      const bRes = await client.query(
-        `SELECT * FROM backup_logs WHERE id = $1 AND shop_id = $2 LIMIT 1`,
-        [backup_id, shopId]
-      );
-      if (bRes.rows.length === 0) {
-        const err = new Error('Backup record not found');
-        err.statusCode = 404;
-        throw err;
+      let backupName = uploaded_file_name || 'uploaded_backup';
+      let recordId = null;
+      let snapshot;
+
+      if (uploaded_file_base64) {
+        try {
+          const rawBuf = Buffer.from(String(uploaded_file_base64), 'base64');
+          const textProbe = rawBuf.toString('utf8').trim();
+          if (textProbe.startsWith('{')) {
+            snapshot = JSON.parse(textProbe);
+          } else {
+            snapshot = JSON.parse(decryptAes256Gcm(rawBuf));
+          }
+          if (!snapshot || typeof snapshot !== 'object' || !snapshot.tables) {
+            throw new Error('Missing snapshot.tables');
+          }
+        } catch (_parseErr) {
+          const err = new Error('Invalid or corrupted backup file. Please upload a valid CyclePro .enc or .json backup.');
+          err.statusCode = 400;
+          throw err;
+        }
+      } else {
+        const bRes = await client.query(
+          `SELECT * FROM backup_logs WHERE id = $1 AND shop_id = $2 LIMIT 1`,
+          [backup_id, shopId]
+        );
+        if (bRes.rows.length === 0) {
+          const err = new Error('Backup record not found');
+          err.statusCode = 404;
+          throw err;
+        }
+        const backup = bRes.rows[0];
+        backupName = backup.file_name;
+        recordId = backup_id;
+        const buf = fs.readFileSync(backup.file_path);
+        snapshot = JSON.parse(decryptAes256Gcm(buf));
       }
-      const backup = bRes.rows[0];
-      const buf = fs.readFileSync(backup.file_path);
-      const snapshot = JSON.parse(decryptAes256Gcm(buf));
 
       const moduleTableMap = {
         MASTERS: ['categories', 'companies', 'brands', 'cycle_models', 'cycle_variants'],
@@ -1013,7 +1078,7 @@ async function restoreBackup(req, res) {
         return {
           preview: true,
           restore_mode,
-          backup_file: backup.file_name,
+          backup_file: backupName,
           snapshot_created_at: snapshot.meta?.created_at,
           table_counts: summary,
         };
@@ -1056,8 +1121,8 @@ async function restoreBackup(req, res) {
         user_name_snapshot: userRes.rows[0]?.full_name || 'Owner',
         module_name: 'BACKUP_SECURITY',
         action_type: 'RESTORE_EXECUTED',
-        record_id: backup_id,
-        new_value_json: { restore_mode, modules, restored_records: restoredRecords },
+        record_id: recordId,
+        new_value_json: { backup_file: backupName, restore_mode, modules, restored_records: restoredRecords },
         ip_address: req.ip || '127.0.0.1',
       });
 
@@ -1125,6 +1190,7 @@ module.exports = {
   createBackupNow,
   autoCloseBackup,
   listBackupLogs,
+  downloadBackup,
   verifyBackupDr,
   restoreBackup,
   listAuditLogs,

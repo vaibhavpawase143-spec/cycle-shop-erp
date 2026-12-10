@@ -1,4 +1,5 @@
 import { Bike, ShieldCheck, WifiOff, Building2 } from 'lucide-react';
+import TechVisionBrand from './TechVisionBrand';
 
 export default function AuthLayout({ title, subtitle, children }) {
   return (
@@ -54,6 +55,7 @@ export default function AuthLayout({ title, subtitle, children }) {
         <p className="text-xs text-blue-200/80 mt-10">
           Complete Bicycles &amp; E-Cycles Only &bull; HSN 87120010
         </p>
+        <TechVisionBrand className="mt-4 [&_p]:text-white [&_p+p]:text-blue-200" />
       </aside>
 
       {/* Right Content Area */}
