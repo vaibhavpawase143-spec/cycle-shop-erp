@@ -31,6 +31,11 @@ function getDateRangePreset(preset) {
     const start = new Date(now.getFullYear(), now.getMonth(), 1);
     return { from: iso(start), to: today };
   }
+  if (preset === 'QUARTER') {
+    const qMonth = Math.floor(now.getMonth() / 3) * 3;
+    const start = new Date(now.getFullYear(), qMonth, 1);
+    return { from: iso(start), to: today };
+  }
   if (preset === 'FY') {
     const fyYear = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
     return { from: `${fyYear}-04-01`, to: today };
@@ -43,7 +48,7 @@ function ReportsContent({ profile }) {
   const t = REPORTS_STRINGS[language] || REPORTS_STRINGS.en;
   const [categories, setCategories] = useState({});
   const [customSources, setCustomSources] = useState({});
-  const [activeCat, setActiveCat] = useState('PURCHASE');
+  const [activeCat, setActiveCat] = useState('SALES');
   const [activeReport, setActiveReport] = useState(null);
   const [reportResult, setReportResult] = useState(null);
   const [loadingReport, setLoadingReport] = useState(false);
@@ -86,9 +91,10 @@ function ReportsContent({ profile }) {
       setCustomSources(catRes.data.custom_sources || {});
       setTemplates(tplRes.data.templates || []);
 
-      const defaultRep = catRes.data.categories?.PURCHASE?.reports?.[0];
+      const defaultRep = catRes.data.categories?.SALES?.reports?.[0] || catRes.data.categories?.PURCHASE?.reports?.[0];
       if (defaultRep) {
-        runReport('PURCHASE', defaultRep);
+        const defaultCat = catRes.data.categories?.SALES?.reports?.[0] ? 'SALES' : 'PURCHASE';
+        runReport(defaultCat, defaultRep);
       }
     } catch (err) {
       notify('error', err.response?.data?.error || t.failedCatalog);
@@ -142,7 +148,7 @@ function ReportsContent({ profile }) {
           scope: overrideParams.scope ?? scope,
         },
       });
-      setReportResult({ title: rep.title, ...data });
+      setReportResult({ title: t.reportTitles?.[rep.key] || rep.title, ...data });
     } catch (err) {
       notify('error', err.response?.data?.error || t.failedReport);
     } finally {
@@ -206,6 +212,7 @@ function ReportsContent({ profile }) {
           title: reportResult.title,
           columns: reportResult.columns,
           rows: reportResult.rows,
+          totals_row: reportResult.totals_row || null,
         },
         { responseType: 'blob' }
       );
@@ -263,6 +270,7 @@ function ReportsContent({ profile }) {
             { id: 'TODAY', label: t.today },
             { id: 'WEEK', label: t.week },
             { id: 'MONTH', label: t.month },
+            { id: 'QUARTER', label: t.quarter },
             { id: 'FY', label: t.fy },
             { id: 'CUSTOM', label: t.custom },
           ].map((p) => (
@@ -396,7 +404,7 @@ function ReportsContent({ profile }) {
                   : 'border-transparent text-slate-500 hover:text-slate-800'
               }`}
             >
-              {cat.label} ({cat.reports.length})
+              {t.categories?.[k] || cat.label} ({cat.reports.length})
             </button>
           );
         })}
@@ -418,7 +426,7 @@ function ReportsContent({ profile }) {
               }`}
             >
               <div className="flex items-center justify-between gap-2">
-                <p className="font-bold text-sm text-slate-900">{rep.title}</p>
+                <p className="font-bold text-sm text-slate-900">{t.reportTitles?.[rep.key] || rep.title}</p>
                 {rep.ownerOnly && (
                   <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" title={t.ownerPermission} />
                 )}
@@ -525,6 +533,26 @@ function ReportsContent({ profile }) {
                     ))
                   )}
                 </tbody>
+                {reportResult.totals_row && (reportResult.rows || []).length > 0 && (
+                  <tfoot className="bg-slate-100 border-t-2 border-slate-300 font-bold text-slate-900">
+                    <tr>
+                      {(reportResult.columns || []).map((col, cIdx) => {
+                        const val = reportResult.totals_row[col.key];
+                        return (
+                          <td key={col.key} className="px-3 py-2.5">
+                            {cIdx === 0 && (val === 'Total' || !val)
+                              ? t.totalLabel || 'Total'
+                              : val !== '' && val !== null && val !== undefined
+                              ? typeof val === 'number'
+                                ? val.toLocaleString('en-IN')
+                                : val
+                              : ''}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  </tfoot>
+                )}
               </table>
             </div>
           )}
