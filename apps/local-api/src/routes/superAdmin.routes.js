@@ -10,6 +10,7 @@ const {
   listLicenseKeys,
   generateLicenseKey,
   revokeLicenseKey,
+  listAuditLogs,
 } = require('../controllers/superAdmin.controller');
 const { getSuperAdminVaultSummary } = require('../controllers/vpsVault.controller');
 
@@ -28,5 +29,6 @@ router.get('/license-keys', listLicenseKeys);
 router.post('/license-keys', generateLicenseKey);
 router.patch('/license-keys/:id/revoke', revokeLicenseKey);
 router.get('/vault-summary', getSuperAdminVaultSummary);
+router.get('/audit-logs', listAuditLogs);
 
 module.exports = router;

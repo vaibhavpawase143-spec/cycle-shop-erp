@@ -115,7 +115,8 @@ async function getOverview(req, res) {
            (SELECT COUNT(*)::int FROM shop_closure_requests WHERE status = 'PENDING') AS pending_approvals`
       ),
       pool.query(
-        `SELECT sal.*, sa.full_name AS admin_name, s.code AS shop_code
+        `SELECT sal.*, sa.full_name AS admin_name, s.code AS shop_code,
+                s.name AS target_shop_name, s.code AS target_shop_code
          FROM super_admin_audit_logs sal
          JOIN super_admins sa ON sa.id = sal.super_admin_id
          LEFT JOIN shops s ON s.id = sal.target_shop_id
@@ -471,6 +472,48 @@ async function revokeLicenseKey(req, res) {
   }
 }
 
+async function listAuditLogs(req, res) {
+  const actionType = String(req.query.action_type || '').trim().toUpperCase();
+  const search = String(req.query.search || '').trim();
+  const limit = Math.min(200, Math.max(10, Number(req.query.limit) || 100));
+
+  try {
+    const params = [];
+    const whereParts = [];
+    if (actionType) {
+      params.push(actionType);
+      whereParts.push(`sal.action_type = $${params.length}`);
+    }
+    if (search) {
+      params.push(`%${search}%`);
+      whereParts.push(`(
+        COALESCE(s.name, '') ILIKE $${params.length}
+        OR COALESCE(s.code, '') ILIKE $${params.length}
+        OR COALESCE(sa.full_name, '') ILIKE $${params.length}
+        OR sal.action_type ILIKE $${params.length}
+        OR sal.details_json::text ILIKE $${params.length}
+      )`);
+    }
+    params.push(limit);
+    const whereSql = whereParts.length ? `WHERE ${whereParts.join(' AND ')}` : '';
+    const r = await pool.query(
+      `SELECT sal.*, sa.full_name AS admin_name,
+              s.name AS target_shop_name, s.code AS target_shop_code
+       FROM super_admin_audit_logs sal
+       JOIN super_admins sa ON sa.id = sal.super_admin_id
+       LEFT JOIN shops s ON s.id = sal.target_shop_id
+       ${whereSql}
+       ORDER BY sal.created_at DESC
+       LIMIT $${params.length}`,
+      params
+    );
+    return res.json({ audit_logs: r.rows });
+  } catch (err) {
+    console.error('listAuditLogs error:', err);
+    return res.status(500).json({ error: 'Failed to load Super Admin audit logs' });
+  }
+}
+
 module.exports = {
   authenticateSuperAdmin,
   loginSuperAdmin,
@@ -482,4 +525,5 @@ module.exports = {
   listLicenseKeys,
   generateLicenseKey,
   revokeLicenseKey,
+  listAuditLogs,
 };

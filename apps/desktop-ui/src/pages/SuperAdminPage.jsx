@@ -58,6 +58,9 @@ export default function SuperAdminPage() {
   const [approvals, setApprovals] = useState({ ownership_transfers: [], shop_closures: [] });
   const [licenseKeys, setLicenseKeys] = useState([]);
   const [vaultFolders, setVaultFolders] = useState([]);
+  const [auditLogs, setAuditLogs] = useState([]);
+  const [auditActionFilter, setAuditActionFilter] = useState('');
+  const [auditSearch, setAuditSearch] = useState('');
   const [newPlanType, setNewPlanType] = useState('YEARLY');
   const [targetShopId, setTargetShopId] = useState('');
   const [keyNotes, setKeyNotes] = useState('');
@@ -85,7 +88,7 @@ export default function SuperAdminPage() {
   async function loadAll(searchVal = shopSearch, statusVal = shopStatusFilter) {
     setLoading(true);
     try {
-      const [ovRes, shRes, apRes, lkRes, vRes] = await Promise.all([
+      const [ovRes, shRes, apRes, lkRes, vRes, alRes] = await Promise.all([
         saClient.get('/super-admin/overview'),
         saClient.get('/super-admin/shops', {
           params: {
@@ -96,12 +99,14 @@ export default function SuperAdminPage() {
         saClient.get('/super-admin/approvals'),
         saClient.get('/super-admin/license-keys'),
         saClient.get('/super-admin/vault-summary').catch(() => ({ data: { folders: [] } })),
+        saClient.get('/super-admin/audit-logs').catch(() => ({ data: { audit_logs: [] } })),
       ]);
       setOverview(ovRes.data);
       setShops(shRes.data.shops || []);
       setApprovals(apRes.data);
       setLicenseKeys(lkRes.data.keys || []);
       setVaultFolders(vRes?.data?.folders || []);
+      setAuditLogs(alRes?.data?.audit_logs || ovRes.data?.audit_logs || []);
     } catch (err) {
       if (err.response?.status === 401 || err.response?.status === 403) {
         handleLogout();
@@ -746,31 +751,96 @@ export default function SuperAdminPage() {
             </div>
           </div>
         ) : (
-          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200">
-                <tr>
-                  <th className="px-4 py-3">{tr("Timestamp")}</th>
-                  <th className="px-4 py-3">{tr("Admin")}</th>
-                  <th className="px-4 py-3">{tr("Action")}</th>
-                  <th className="px-4 py-3">{tr("Target Shop")}</th>
-                  <th className="px-4 py-3">{tr("Details")}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {(overview?.audit_logs || []).map((log) => (
-                  <tr key={log.id}>
-                    <td className="px-4 py-3">{new Date(log.created_at).toLocaleString()}</td>
-                    <td className="px-4 py-3 font-medium">{log.admin_name || tr("Super Admin")}</td>
-                    <td className="px-4 py-3 font-mono font-bold text-indigo-700">{log.action_type}</td>
-                    <td className="px-4 py-3">{log.target_shop_name || tr("Platform-Wide")}</td>
-                    <td className="px-4 py-3 font-mono text-[11px] text-slate-600">
-                      {JSON.stringify(log.details_json)}
-                    </td>
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-3">
+              <input
+                type="text"
+                value={auditSearch}
+                onChange={(e) => setAuditSearch(e.target.value)}
+                placeholder={tr("Search shop, admin, or details...")}
+                className="flex-1 min-w-[200px] rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+              />
+              <select
+                value={auditActionFilter}
+                onChange={(e) => setAuditActionFilter(e.target.value)}
+                aria-label={tr("Filter by Action Type")}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+              >
+                <option value="">{tr("All Governance Actions")}</option>
+                <option value="LICENSE_KEY_GENERATED">LICENSE_KEY_GENERATED</option>
+                <option value="LICENSE_KEY_REVOKED">LICENSE_KEY_REVOKED</option>
+                <option value="SHOP_STATUS_ACTIVE">SHOP_STATUS_ACTIVE</option>
+                <option value="SHOP_STATUS_SUSPENDED">SHOP_STATUS_SUSPENDED</option>
+                <option value="OWNERSHIP_TRANSFER_APPROVED">OWNERSHIP_TRANSFER_APPROVED</option>
+                <option value="SHOP_CLOSURE_APPROVED">SHOP_CLOSURE_APPROVED</option>
+              </select>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const res = await saClient.get('/super-admin/audit-logs', {
+                      params: {
+                        ...(auditActionFilter ? { action_type: auditActionFilter } : {}),
+                        ...(auditSearch ? { search: auditSearch } : {}),
+                      },
+                    });
+                    setAuditLogs(res.data?.audit_logs || []);
+                  } catch {
+                    // ignore
+                  }
+                }}
+                className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+              >
+                {tr("Filter")}
+              </button>
+            </div>
+            <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200">
+                  <tr>
+                    <th className="px-4 py-3">{tr("Timestamp")}</th>
+                    <th className="px-4 py-3">{tr("Admin")}</th>
+                    <th className="px-4 py-3">{tr("Action")}</th>
+                    <th className="px-4 py-3">{tr("Target Shop")}</th>
+                    <th className="px-4 py-3">{tr("Details")}</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {auditLogs
+                    .filter((log) => {
+                      if (auditActionFilter && log.action_type !== auditActionFilter) return false;
+                      if (auditSearch.trim()) {
+                        const q = auditSearch.trim().toLowerCase();
+                        const hay = `${log.target_shop_name || ''} ${log.target_shop_code || ''} ${log.admin_name || ''} ${log.action_type || ''} ${JSON.stringify(log.details_json || {})}`.toLowerCase();
+                        return hay.includes(q);
+                      }
+                      return true;
+                    })
+                    .map((log) => (
+                      <tr key={log.id}>
+                        <td className="px-4 py-3">{new Date(log.created_at).toLocaleString()}</td>
+                        <td className="px-4 py-3 font-medium">{log.admin_name || tr("Super Admin")}</td>
+                        <td className="px-4 py-3 font-mono font-bold text-indigo-700">{log.action_type}</td>
+                        <td className="px-4 py-3">
+                          {log.target_shop_name ? (
+                            <span>
+                              <strong>{log.target_shop_name}</strong>{' '}
+                              {log.target_shop_code && (
+                                <span className="font-mono text-[11px] text-slate-500">({log.target_shop_code})</span>
+                              )}
+                            </span>
+                          ) : (
+                            tr("Platform-Wide")
+                          )}
+                        </td>
+                        <td className="px-4 py-3 font-mono text-[11px] text-slate-600">
+                          {JSON.stringify(log.details_json)}
+                        </td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
       </main>
