@@ -1723,6 +1723,21 @@ async function deleteTemplate(req, res) {
 // 4. Export (CSV / JSON / PRINT_HTML) + Audit Log
 // ----------------------------------------------------------------------------
 
+function escapeHtml(val) {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizeCsvCell(val) {
+  const str = String(val ?? '');
+  const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
 async function exportReport(req, res) {
   const { shop_id: shopId, user_id: userId, full_name: userName } = req.user;
   const { format = 'CSV', title = 'CyclePro Report', columns = [], rows = [], totals_row = null } = req.body || {};
@@ -1760,35 +1775,32 @@ async function exportReport(req, res) {
       }
 
       if (format === 'PRINT_HTML') {
-        const ths = masked.columns.map((c) => `<th>${c.label}</th>`).join('');
+        const safeTitle = escapeHtml(title);
+        const ths = masked.columns.map((c) => `<th>${escapeHtml(c.label)}</th>`).join('');
         const trs = masked.rows
           .map(
             (r) =>
               `<tr>${masked.columns
-                .map((c) => `<td>${r[c.key] ?? ''}</td>`)
+                .map((c) => `<td>${escapeHtml(r[c.key] ?? '')}</td>`)
                 .join('')}</tr>`
           )
           .join('');
         const tfoot = masked.totals_row
           ? `<tfoot><tr>${masked.columns
-              .map((c) => `<td><strong>${masked.totals_row[c.key] ?? ''}</strong></td>`)
+              .map((c) => `<td><strong>${escapeHtml(masked.totals_row[c.key] ?? '')}</strong></td>`)
               .join('')}</tr></tfoot>`
           : '';
-        const html = `<!doctype html><html><head><title>${title}</title><style>body{font-family:Arial,sans-serif;padding:24px;color:#0f172a;background:#fff}h2{margin:0 0 4px 0}p{margin:0 0 16px 0;color:#475569;font-size:12px}table{width:100%;border-collapse:collapse;font-size:12px}th,td{border:1px solid #cbd5e1;padding:6px 8px;text-align:left}th{background:#f8fafc;font-weight:700}tfoot td{background:#f1f5f9;border-top:2px solid #94a3b8}</style></head><body><h2>${title}</h2><p>Generated: ${new Date().toLocaleString()}</p><table><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody>${tfoot}</table></body></html>`;
+        const html = `<!doctype html><html><head><title>${safeTitle}</title><style>body{font-family:Arial,sans-serif;padding:24px;color:#0f172a;background:#fff}h2{margin:0 0 4px 0}p{margin:0 0 16px 0;color:#475569;font-size:12px}table{width:100%;border-collapse:collapse;font-size:12px}th,td{border:1px solid #cbd5e1;padding:6px 8px;text-align:left}th{background:#f8fafc;font-weight:700}tfoot td{background:#f1f5f9;border-top:2px solid #94a3b8}</style></head><body><h2>${safeTitle}</h2><p>Generated: ${escapeHtml(new Date().toLocaleString())}</p><table><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody>${tfoot}</table></body></html>`;
         return { contentType: 'text/html', filename: 'report.html', body: html };
       }
 
-      const header = masked.columns.map((c) => `"${String(c.label).replace(/"/g, '""')}"`).join(',');
+      const header = masked.columns.map((c) => sanitizeCsvCell(c.label)).join(',');
       const lines = masked.rows.map((r) =>
-        masked.columns
-          .map((c) => `"${String(r[c.key] ?? '').replace(/"/g, '""')}"`)
-          .join(',')
+        masked.columns.map((c) => sanitizeCsvCell(r[c.key] ?? '')).join(',')
       );
       if (masked.totals_row) {
         lines.push(
-          masked.columns
-            .map((c) => `"${String(masked.totals_row[c.key] ?? '').replace(/"/g, '""')}"`)
-            .join(',')
+          masked.columns.map((c) => sanitizeCsvCell(masked.totals_row[c.key] ?? '')).join(',')
         );
       }
       return {

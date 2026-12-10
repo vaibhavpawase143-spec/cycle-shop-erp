@@ -191,6 +191,12 @@ export default function AppShell({ children }) {
     const estimateKey = uxShortcuts.save_estimation || 'F8';
     function onKeyDown(e) {
       const isPos = location.pathname === '/sales/new';
+      const isTypingTarget =
+        e.target &&
+        (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName) || e.target.isContentEditable);
+      if (isTypingTarget && !isPos && [newBillKey, savePrintKey, estimateKey].includes(e.key)) {
+        return;
+      }
       if (e.key === newBillKey) {
         e.preventDefault();
         if (isPos) window.dispatchEvent(new Event('cyclepro:pos-new-bill'));

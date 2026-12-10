@@ -577,10 +577,50 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
     throw err;
   }
 
+  if (Number(payload.discount_value || 0) < 0 || Number(payload.additional_charges || 0) < 0 || Number(payload.advance_adjusted || 0) < 0) {
+    const err = new Error('Discount, additional charges, and advance adjusted cannot be negative');
+    err.statusCode = 400;
+    throw err;
+  }
+  const sp = payload.split_payments || {};
+  if (
+    Number(sp.cash || 0) < 0 ||
+    Number(sp.upi || 0) < 0 ||
+    Number(sp.card || 0) < 0 ||
+    Number(sp.bank || 0) < 0
+  ) {
+    const err = new Error('Payment amounts cannot be negative');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (payload.new_customer?.mobile && !/^[6-9]\d{9}$/.test(String(payload.new_customer.mobile).trim())) {
+    const err = new Error('Customer mobile must be a valid 10-digit Indian mobile number');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (
+    payload.new_customer?.gstin &&
+    !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(String(payload.new_customer.gstin).trim().toUpperCase())
+  ) {
+    const err = new Error('Customer GSTIN must be a valid 15-character GSTIN');
+    err.statusCode = 400;
+    throw err;
+  }
+
   // Validate each cart row (either existing cycle_unit_id OR manual model/frame entry)
   const seenUnits = new Set();
   for (let i = 0; i < rawItems.length; i += 1) {
     const item = rawItems[i];
+    if (item?.selling_price !== undefined && Number(item.selling_price) < 0) {
+      const err = new Error(`Item ${i + 1}: Selling price cannot be negative`);
+      err.statusCode = 400;
+      throw err;
+    }
+    if (item?.item_discount !== undefined && Number(item.item_discount) < 0) {
+      const err = new Error(`Item ${i + 1}: Item discount cannot be negative`);
+      err.statusCode = 400;
+      throw err;
+    }
     if (!item?.cycle_unit_id && !item?.frame_number && !item?.model_name) {
       const err = new Error(`Item ${i + 1}: Model Name or Frame Number is required`);
       err.statusCode = 400;
@@ -741,6 +781,14 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
     const availCustomerAdv = toNumber(customer.advance_balance || 0);
     if (calc.advance_adjusted > availCustomerAdv && calc.advance_adjusted > 0) {
       const err = new Error(`Advance adjusted (₹${calc.advance_adjusted}) exceeds customer available advance (₹${availCustomerAdv})`);
+      err.statusCode = 400;
+      throw err;
+    }
+
+    if (calc.paid_amount + calc.advance_adjusted > calc.grand_total + 0.01) {
+      const err = new Error(
+        `Total paid amount (₹${(calc.paid_amount + calc.advance_adjusted).toFixed(2)}) cannot exceed Grand Total (₹${calc.grand_total.toFixed(2)})`
+      );
       err.statusCode = 400;
       throw err;
     }
