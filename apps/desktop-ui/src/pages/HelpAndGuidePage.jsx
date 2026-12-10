@@ -1,0 +1,484 @@
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  BookOpen,
+  CheckCircle2,
+  Clock,
+  Download,
+  ExternalLink,
+  FileText,
+  HelpCircle,
+  Mail,
+  MessageCircle,
+  Phone,
+  PlayCircle,
+  Video,
+  X,
+} from 'lucide-react';
+import AppShell from '../components/AppShell';
+import apiClient from '../api/client';
+import { useLanguage } from '../i18n/LanguageContext';
+
+const WALKTHROUGH_MODULES = [
+  {
+    id: 1,
+    duration: '4 min',
+    route: '/license',
+    titleEn: '1. First-Time Shop Setup, License Activation, Profile & Theme/Audio Customization',
+    titleMr: '१. प्रथमच दुकान सेटअप, परवाना सक्रियण, प्रोफाइल आणि थीम/ऑडिओ कस्टमायझेशन',
+    stepsEn: [
+      'Click "Start Free Trial (Instant Demo Company)" or convert to a Registered Shop using 6-digit Email OTP.',
+      'Open License & Plan, copy your Shop Code (CSM-XXXX), and activate your shop-bound CPRO-XXXX-XXXX-XXXX key.',
+      'Visit My Profile to upload your profile photo and set your name/email.',
+      'Toggle Light/Dark theme in the header and configure Startup Chime & Voice Welcome in Settings.',
+    ],
+    stepsMr: [
+      '"Start Free Trial (Instant Demo Company)" वर क्लिक करा किंवा ६-अंकी ईमेल OTP वापरून नोंदणीकृत दुकानात रूपांतरित करा.',
+      'परवाना व योजना उघडून तुमचा Shop Code कॉपी करा आणि Tech Vision कडून मिळालेली CPRO-XXXX-XXXX-XXXX की सक्रिय करा.',
+      'माझी प्रोफाइल मध्ये तुमचा फोटो अपलोड करा आणि नाव/ईमेल अपडेट करा.',
+      'हेडरमधून Light/Dark थीम बदला आणि सेटिंग्जमध्ये स्टार्टअप चाइम व व्हॉइस वेलकम सुरू करा.',
+    ],
+  },
+  {
+    id: 2,
+    duration: '5 min',
+    route: '/stock',
+    titleEn: '2. Bulk Cycle Stock Entry & Thermal/A4 QR Sticker Printing',
+    titleMr: '२. बल्क सायकल स्टॉक नोंदणी आणि थर्मल / A4 QR स्टिकर प्रिंटिंग',
+    stepsEn: [
+      'Go to Stock & Frame No. and click "Bulk Add Cycles".',
+      'Select Cycle Model, Firm, HSN Code, Purchase Price, Selling Price, and MRP.',
+      'Use Auto-Series Generator (Prefix, Start Number, Padding, Quantity) or Rapid Barcode Scanner mode.',
+      'Click "Save & Print All QR Labels" to print 50x30mm Thermal stickers or A4 3x8 sticker sheets.',
+    ],
+    stepsMr: [
+      'साठा व फ्रेम क्रमांक पेजवर जाऊन "Bulk Add Cycles" वर क्लिक करा.',
+      'सायकल मॉडेल, फर्म, HSN कोड, खरेदी किंमत, विक्री किंमत आणि MRP निवडा.',
+      'Auto-Series Generator किंवा Rapid Barcode Scanner मोड वापरून फ्रेम क्रमांक तयार करा.',
+      '"Save & Print All QR Labels" क्लिक करून 50x30mm थर्मल किंवा A4 (3x8) QR स्टिकर्स प्रिंट करा.',
+    ],
+  },
+  {
+    id: 3,
+    duration: '6 min',
+    route: '/sales/new',
+    titleEn: '3. Fast POS Billing, QR Scanning, Custom Dynamic Bill Fields & WhatsApp Invoice',
+    titleMr: '३. वेगवान POS बिलिंग, QR स्कॅनिंग, कस्टम बिल फील्ड्स आणि WhatsApp बिल',
+    stepsEn: [
+      'Press F2 or open POS Billing. Scan a cycle QR sticker or type the Frame Number to add it to cart.',
+      'Fill shop-defined Custom Dynamic Bill Fields (configured in Settings -> Billing & Invoice).',
+      'Enter Split Payments (Cash / UPI / Bank / Card); any remaining amount is posted to Customer Udhar.',
+      'Save & Print A4/80mm Thermal invoice or click "Send Bill on WhatsApp" for one-click sharing.',
+    ],
+    stepsMr: [
+      'F2 दाबा किंवा POS बिलिंग उघडा. सायकलचा QR कोड स्कॅन करा किंवा फ्रेम नंबर टाइप करा.',
+      'सेटिंग्जमधून तयार केलेले कस्टम डायनॅमिक बिल फील्ड्स (उदा. सेल्समन नाव) भरा.',
+      'रोख / UPI / बँक / कार्ड पेमेंट टाका; उर्वरित रक्कम आपोआप ग्राहक उधार खात्यात जमा होईल.',
+      'A4 किंवा 80mm थर्मल बिल प्रिंट करा किंवा एका क्लिकवर WhatsApp वर बिल पाठवा.',
+    ],
+  },
+  {
+    id: 4,
+    duration: '5 min',
+    route: '/sales/quotations',
+    titleEn: '4. Kaccha Bill (Estimations), Customer Udhar Ledger & Payments',
+    titleMr: '४. कच्चे बिल (अंदाजपत्रक), ग्राहक उधार खातेवही आणि देयके',
+    stepsEn: [
+      'Open Sales -> Quotations / Kaccha Bill (or press F8 in POS) to create price estimates without deducting stock.',
+      'Convert any open Estimation into a confirmed tax/non-GST invoice with one click.',
+      'Open Customers or Ledger & Payments to view customer ageing and record Udhar recovery receipts.',
+    ],
+    stepsMr: [
+      'स्टॉक कमी न करता ग्राहकांना कोटेशन देण्यासाठी विक्री -> कच्चे बिल (किंवा F8) वापरा.',
+      'कोणतेही खुले अंदाजपत्रक एका क्लिकवर पक्क्या बिलामध्ये रूपांतरित करा.',
+      'ग्राहक किंवा खातेवही व देयके मध्ये जाऊन उधार बाकी पहा आणि वसुलीची नोंद करा.',
+    ],
+  },
+  {
+    id: 5,
+    duration: '4 min',
+    route: '/stock',
+    titleEn: '5. E-Cycle Battery, Motor & Charger Serial Tracking',
+    titleMr: '५. ई-सायकल बॅटरी, मोटर आणि चार्जर सीरियल ट्रॅकिंग',
+    stepsEn: [
+      'Mark Electric Cycle models in Masters to enable Battery, Motor, and Charger serial tracking.',
+      'Record all three component serials during Purchase Inward or Bulk Stock Entry.',
+      'Click any E-Cycle in Stock and use "Replace Part" to log warranty replacements with full history.',
+    ],
+    stepsMr: [
+      'मास्टर माहितीमध्ये ई-सायकल मॉडेल निवडून बॅटरी, मोटर आणि चार्जर सीरियल ट्रॅकिंग सुरू करा.',
+      'खरेदी किंवा बल्क स्टॉक नोंदवताना तिन्ही भागांचे सीरियल नंबर टाका.',
+      'वॉरंटीमध्ये भाग बदलल्यास स्टॉक ड्रॉवरमधील "Replace Part" द्वारे नवीन सीरियल नोंदवा.',
+    ],
+  },
+  {
+    id: 6,
+    duration: '4 min',
+    route: '/staff',
+    titleEn: '6. Staff Attendance, Payroll & Role-Based Permissions',
+    titleMr: '६. कर्मचारी हजेरी, पगारपत्रक आणि भूमिका-आधारित परवानग्या',
+    stepsEn: [
+      'Add Cashiers or Managers in Staff & Roles with granular module permissions (purchase cost stays hidden from staff).',
+      'Set monthly salary per staff member and mark daily Present / Half-Day / Absent attendance.',
+      'Track Earned Salary, Advances, Paid Salary, and Remaining Balance in the Payroll tab.',
+    ],
+    stepsMr: [
+      'कर्मचारी व भूमिका मध्ये कॅशियर/मॅनेजर जोडा आणि मर्यादित परवानग्या द्या (खरेदी किंमत व नफा लपवलेला राहतो).',
+      'प्रत्येक कर्मचाऱ्याचा मासिक पगार सेट करा आणि दररोजची हजेरी नोंदवा.',
+      'पगारपत्रक टॅबमध्ये कमावलेला पगार, अ‍ॅडव्हान्स, दिलेला पगार आणि उर्वरित रक्कम पहा.',
+    ],
+  },
+  {
+    id: 7,
+    duration: '7 min',
+    route: '/reports',
+    titleEn: '7. All-Shop Cycle Overview, Sales, Accounts (Cashbook/P&L), GST (GSTR-1/2/3B) Reports & Oracle VPS Backup Vault',
+    titleMr: '७. संपूर्ण दुकान आढावा, विक्री, खातेवही (कॅशबुक/नफा-तोटा), GST अहवाल आणि Oracle VPS बॅकअप व्हॉल्ट',
+    stepsEn: [
+      'Open Reports & Analytics to view the All-Shop Cycle Overview (Source -> Sale -> Profit) for every frame number.',
+      'Review Daily Cashbook, Profit & Loss Statement, Stock Aging, and GSTR-1 / GSTR-2 / GSTR-3B summaries.',
+      'Export any report cleanly to CSV or Print HTML.',
+      'Registered & Active Licensed shops sync AES-256 encrypted backups automatically to the Oracle VPS Vault.',
+    ],
+    stepsMr: [
+      'अहवाल व विश्लेषण मध्ये प्रत्येक सायकलचा संपूर्ण दुकान आढावा (खरेदी -> विक्री -> नफा) पहा.',
+      'दैनिक कॅशबुक, नफा-तोटा पत्रक, स्टॉक एजिंग आणि GSTR-1/2/3B अहवाल तपासा.',
+      'कोणताही अहवाल CSV किंवा Print स्वरूपात डाउनलोड करा.',
+      'नोंदणीकृत व सक्रिय परवाना असलेल्या दुकानांचा AES-256 एन्क्रिप्टेड बॅकअप आपोआप Oracle VPS वर सुरक्षित राहतो.',
+    ],
+  },
+];
+
+function getEmbedInfo(url) {
+  if (!url) return { kind: 'none', src: '' };
+  const ytMatch = url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/)([A-Za-z0-9_-]{6,})/);
+  if (ytMatch) {
+    return { kind: 'iframe', src: `https://www.youtube.com/embed/${ytMatch[1]}?autoplay=1` };
+  }
+  const driveMatch = url.match(/drive\.google\.com\/file\/d\/([^/]+)/);
+  if (driveMatch) {
+    return { kind: 'iframe', src: `https://drive.google.com/file/d/${driveMatch[1]}/preview` };
+  }
+  if (/\.(mp4|webm|ogg)(\?.*)?$/i.test(url)) {
+    return { kind: 'video', src: url };
+  }
+  return { kind: 'external', src: url };
+}
+
+export default function HelpAndGuidePage() {
+  const { language } = useLanguage();
+  const mr = language === 'mr';
+  const [resources, setResources] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [downloadingManual, setDownloadingManual] = useState(false);
+  const [manualNotice, setManualNotice] = useState('');
+  const [activeVideo, setActiveVideo] = useState(null);
+
+  useEffect(() => {
+    let mounted = true;
+    apiClient
+      .get('/system/help-resources')
+      .then((res) => {
+        if (mounted) setResources(res.data || null);
+      })
+      .catch(() => {
+        if (mounted) setResources(null);
+      })
+      .finally(() => {
+        if (mounted) setLoading(false);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  async function handleOpenUserManual() {
+    setManualNotice('');
+    // 1. Desktop Electron native openPath if exposed
+    if (window.cycleproDesktop?.openUserManual) {
+      try {
+        const res = await window.cycleproDesktop.openUserManual();
+        if (res?.ok) return;
+      } catch {
+        // Fallback to HTTP blob download
+      }
+    }
+
+    // 2. Browser / HTTP fallback via authenticated API endpoint
+    setDownloadingManual(true);
+    try {
+      const response = await apiClient.get('/system/user-manual', { responseType: 'blob' });
+      const blob = new Blob([response.data], { type: 'application/pdf' });
+      const blobUrl = URL.createObjectURL(blob);
+      const win = window.open(blobUrl, '_blank', 'noopener,noreferrer');
+      if (!win) {
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = 'CyclePro_ERP_User_Manual.pdf';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+    } catch (err) {
+      setManualNotice(
+        err.response?.data?.error ||
+          (mr ? 'युजर मॅन्युअल PDF लोड करता आला नाही.' : 'Could not open User Manual PDF.')
+      );
+    } finally {
+      setDownloadingManual(false);
+    }
+  }
+
+  const videoMap = {};
+  for (const v of resources?.videos || []) {
+    videoMap[v.id] = v.video_url;
+  }
+
+  return (
+    <AppShell>
+      <div className="space-y-6">
+        {/* Hero Header */}
+        <div className="bg-gradient-to-r from-[#0F3D91] to-[#1E56C5] rounded-2xl p-6 text-white shadow-sm flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <div className="space-y-1.5">
+            <div className="inline-flex items-center gap-2 rounded-full bg-white/15 px-3 py-1 text-[11px] font-semibold">
+              <HelpCircle className="w-3.5 h-3.5" />
+              {mr ? 'Tech Vision द्वारे मदत व प्रशिक्षण केंद्र' : 'CyclePro ERP by Tech Vision — Help & Training Center'}
+            </div>
+            <h1 className="text-xl sm:text-2xl font-extrabold">
+              {mr ? 'मदत, व्हिडिओ गाईड आणि युजर मॅन्युअल' : 'Help, Recorded Video Guide & User Manual'}
+            </h1>
+            <p className="text-xs sm:text-sm text-blue-100 max-w-2xl">
+              {mr
+                ? 'CyclePro ERP मधील प्रत्येक मॉड्यूलसाठी पायरी-पायरीने मार्गदर्शन, डेमो व्हिडिओ आणि संपूर्ण PDF युजर मॅन्युअल येथे उपलब्ध आहे.'
+                : 'Step-by-step operational walkthroughs for all 7 core workflows, recorded demo videos, keyboard shortcuts, and the bundled PDF User Manual.'}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleOpenUserManual}
+              disabled={downloadingManual}
+              className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-xs sm:text-sm font-bold text-[#0F3D91] hover:bg-blue-50 shadow-sm cursor-pointer disabled:opacity-60"
+            >
+              <Download className="w-4 h-4" />
+              {downloadingManual
+                ? mr
+                  ? 'उघडत आहे...'
+                  : 'Opening PDF...'
+                : mr
+                ? 'युजर मॅन्युअल उघडा / डाउनलोड करा (PDF)'
+                : 'Open / Download User Manual (PDF)'}
+            </button>
+          </div>
+        </div>
+
+        {manualNotice && (
+          <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-700">
+            {manualNotice}
+          </div>
+        )}
+
+        {/* Quick Shortcuts & Support Strip */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2">
+            <div className="flex items-center gap-2 text-xs font-bold text-[#0F3D91]">
+              <FileText className="w-4 h-4" />
+              {mr ? 'बंडल केलेले PDF मॅन्युअल' : 'Bundled User Manual PDF'}
+            </div>
+            <p className="text-xs text-slate-600">
+              {mr
+                ? 'सिस्टम आवश्यकता, Windows इंस्टॉलेशन, परवाना सक्रियण, मराठी/इंग्रजी सेटिंग्ज आणि Oracle VPS बॅकअप माहिती.'
+                : 'Covers Windows PC setup, License Activation, Marathi UI switch, Theme/Audio, Shortcuts & Oracle VPS Backup.'}
+            </p>
+            <div className="text-[11px] font-semibold text-emerald-700 flex items-center gap-1">
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              {loading
+                ? mr ? 'तपासत आहे...' : 'Checking bundle...'
+                : resources?.manual_available !== false
+                ? mr ? 'ऑफलाइन PDF उपलब्ध (CyclePro_ERP_User_Manual.pdf)' : 'Offline PDF Ready (CyclePro_ERP_User_Manual.pdf)'
+                : mr ? 'PDF तयार करा: npm run build:manual' : 'Generate PDF via npm run build:manual'}
+            </div>
+          </div>
+
+          <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2">
+            <div className="flex items-center gap-2 text-xs font-bold text-[#0F3D91]">
+              <BookOpen className="w-4 h-4" />
+              {mr ? 'कीबोर्ड शॉर्टकट्स (Keyboard Shortcuts)' : 'Quick Keyboard Shortcuts'}
+            </div>
+            <div className="grid grid-cols-3 gap-2 text-[11px]">
+              <div className="rounded-lg bg-slate-50 border border-slate-200 px-2.5 py-1.5 text-center">
+                <span className="font-extrabold text-slate-900">F2</span>
+                <p className="text-slate-500">{mr ? 'नवीन POS बिल' : 'New POS Bill'}</p>
+              </div>
+              <div className="rounded-lg bg-slate-50 border border-slate-200 px-2.5 py-1.5 text-center">
+                <span className="font-extrabold text-slate-900">F4</span>
+                <p className="text-slate-500">{mr ? 'खरेदी / प्रिंट' : 'Purchases / Print'}</p>
+              </div>
+              <div className="rounded-lg bg-slate-50 border border-slate-200 px-2.5 py-1.5 text-center">
+                <span className="font-extrabold text-slate-900">F8</span>
+                <p className="text-slate-500">{mr ? 'कच्चे बिल' : 'Estimation'}</p>
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2">
+            <div className="flex items-center gap-2 text-xs font-bold text-[#0F3D91]">
+              <Phone className="w-4 h-4" />
+              {mr ? 'Tech Vision सपोर्ट संपर्क' : 'Tech Vision Support Contact'}
+            </div>
+            <div className="text-xs text-slate-600 space-y-1">
+              <p className="flex items-center gap-1.5">
+                <Phone className="w-3.5 h-3.5 text-slate-400" />
+                <span>{resources?.support?.phone || '+91 90000 00000'}</span>
+              </p>
+              <p className="flex items-center gap-1.5">
+                <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
+                <span>WhatsApp: {resources?.support?.whatsapp || '+91 90000 00000'}</span>
+              </p>
+              <p className="flex items-center gap-1.5">
+                <Mail className="w-3.5 h-3.5 text-slate-400" />
+                <span>{resources?.support?.email || 'admin@cyclepro.in'}</span>
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* 7 Module Walkthrough Cards */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {WALKTHROUGH_MODULES.map((mod) => {
+            const videoUrl = videoMap[mod.id] || null;
+            const steps = mr ? mod.stepsMr : mod.stepsEn;
+            const title = mr ? mod.titleMr : mod.titleEn;
+
+            return (
+              <div
+                key={mod.id}
+                className="bg-white rounded-xl border border-slate-200 p-5 flex flex-col justify-between gap-4 shadow-xs"
+              >
+                <div className="space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <h2 className="text-sm font-bold text-slate-900 leading-snug">{title}</h2>
+                    <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 border border-blue-200 px-2.5 py-0.5 text-[11px] font-semibold text-[#0F3D91] shrink-0">
+                      <Clock className="w-3 h-3" />
+                      {mod.duration}
+                    </span>
+                  </div>
+
+                  {/* Video Player / Ready-to-Attach Banner */}
+                  {videoUrl ? (
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-emerald-800">
+                        <Video className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span>{mr ? 'रेकॉर्ड केलेला डेमो व्हिडिओ उपलब्ध आहे' : 'Recorded Demo Video Available'}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveVideo({ title, url: videoUrl })}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#0c3176] cursor-pointer shrink-0"
+                      >
+                        <PlayCircle className="w-3.5 h-3.5" />
+                        {mr ? 'व्हिडिओ पहा' : 'Watch Video'}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3 py-2.5 flex items-center gap-2 text-xs text-slate-600">
+                      <Video className="w-4 h-4 text-slate-400 shrink-0" />
+                      <span>
+                        {mr
+                          ? `डेमो व्हिडिओ जोडण्यासाठी तयार आहे (DEMO_VIDEO_${mod.id}_URL) — खालील पायरी-पायरीने मार्गदर्शक वापरा.`
+                          : `Demo video ready to attach (DEMO_VIDEO_${mod.id}_URL) — follow the step-by-step guide below.`}
+                      </span>
+                    </div>
+                  )}
+
+                  <ol className="space-y-1.5 text-xs text-slate-700 list-decimal list-inside">
+                    {steps.map((step, i) => (
+                      <li key={i} className="leading-relaxed">
+                        {step}
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+
+                <div className="pt-2 border-t border-slate-100 flex items-center justify-between">
+                  <span className="text-[11px] text-slate-400 font-mono">
+                    {mr ? `मॉड्यूल #${mod.id}` : `Module #${mod.id}`}
+                  </span>
+                  <Link
+                    to={mod.route}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F3D91] hover:underline"
+                  >
+                    {mr ? 'संबंधित पेज उघडा' : 'Open Module'}
+                    <ExternalLink className="w-3 h-3" />
+                  </Link>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Video Player Modal */}
+      {activeVideo && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4">
+          <div className="bg-white rounded-2xl max-w-3xl w-full overflow-hidden shadow-2xl">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3">
+              <h3 className="text-sm font-bold text-slate-900 truncate">{activeVideo.title}</h3>
+              <button
+                type="button"
+                onClick={() => setActiveVideo(null)}
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 bg-black">
+              {(() => {
+                const embed = getEmbedInfo(activeVideo.url);
+                if (embed.kind === 'iframe') {
+                  return (
+                    <iframe
+                      title={activeVideo.title}
+                      src={embed.src}
+                      className="w-full aspect-video rounded-lg"
+                      allow="autoplay; fullscreen"
+                      allowFullScreen
+                    />
+                  );
+                }
+                if (embed.kind === 'video') {
+                  return (
+                    <video
+                      src={embed.src}
+                      controls
+                      autoPlay
+                      className="w-full aspect-video rounded-lg"
+                    />
+                  );
+                }
+                return (
+                  <div className="py-12 text-center text-white space-y-3">
+                    <p className="text-xs text-slate-300">
+                      {mr ? 'बाह्य लिंकवर व्हिडिओ उघडा:' : 'Open external video link:'}
+                    </p>
+                    <a
+                      href={embed.src}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-bold text-white"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      {embed.src}
+                    </a>
+                  </div>
+                );
+              })()}
+            </div>
+          </div>
+        </div>
+      )}
+    </AppShell>
+  );
+}

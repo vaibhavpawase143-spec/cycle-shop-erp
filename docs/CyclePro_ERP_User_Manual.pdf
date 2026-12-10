@@ -1,0 +1,292 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [ 5 0 R 7 0 R 9 0 R ] /Count 3 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 6 0 R >>
+endobj
+6 0 obj
+<< /Length 4914 >>
+stream
+0.059 0.239 0.569 rg
+0 797.89 595.28 44 re f
+1 1 1 rg
+BT /F2 13 Tf 48 813.89 Td (CyclePro ERP by Tech Vision - Complete User Manual) Tj ET
+0 0 0 rg
+0.94 0.96 1.0 rg
+48 701.89 499.28 64 re f
+0.059 0.239 0.569 rg
+BT /F2 18 Tf 62 743.89 Td (CyclePro ERP - User & Operations Manual) Tj ET
+0.25 0.30 0.38 rg
+BT /F1 10 Tf 62 723.89 Td (Offline-First Cycle & E-Cycle Showroom ERP | Version 1.0.0 | Published by Tech Vision) Tj ET
+0 0 0 rg
+0.059 0.239 0.569 rg
+BT /F2 13 Tf 48 681.89 Td (1. Welcome to CyclePro ERP by Tech Vision) Tj ET
+0.80 0.85 0.92 RG 0.8 w
+48 675.89 m 547.28 675.89 l S
+0 0 0 rg
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 48 659.89 Td (CyclePro ERP is an offline-first desktop billing, inventory, GST accounting, and) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 48 646.89 Td (multi-firm management platform built specifically for Indian Cycle & E-Cycle showrooms) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 48 633.89 Td (by Tech Vision.) Tj ET
+0.10 0.16 0.28 rg
+BT /F2 10.5 Tf 48 616.89 Td (System Requirements \(Windows PC\)) Tj ET
+0 0 0 rg
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 601.89 Td (* Operating System: Windows 10 or Windows 11 \(64-bit\)) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 586.89 Td (* Processor & RAM: Intel Core i3 / AMD Ryzen 3 or higher, 8 GB RAM recommended) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 571.89 Td (* Storage: 500 MB free disk space for application, QR labels, and local encrypted) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 558.89 Td (  backups) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 543.89 Td (* Database: PostgreSQL 16 \(local service running on port 5432, database:) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 530.89 Td (  cycle_shop_erp\)) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 515.89 Td (* Printers \(Optional\): A4 Laser/Inkjet Printer and/or 80mm / 50x30mm Thermal Label) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 502.89 Td (  Printer) Tj ET
+0.059 0.239 0.569 rg
+BT /F2 13 Tf 48 479.89 Td (2. Windows Installation & First-Time Launch) Tj ET
+0.80 0.85 0.92 RG 0.8 w
+48 473.89 m 547.28 473.89 l S
+0 0 0 rg
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 457.89 Td (* Step 1: Install PostgreSQL 16 on the shop Windows PC and create database) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 444.89 Td (  "cycle_shop_erp".) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 429.89 Td (* Step 2: Double-click CyclePro-ERP-Setup-1.0.0.exe and complete the installation) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 416.89 Td (  wizard.) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 401.89 Td (* Step 3: On first launch, CyclePro automatically creates %APPDATA%\\CyclePro\\.env) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 388.89 Td (  from the production template.) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 373.89 Td (* Step 4: Open %APPDATA%\\CyclePro\\.env, set DB_PASSWORD, JWT_SECRET, and) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 360.89 Td (  BACKUP_ENCRYPTION_KEY, then restart CyclePro ERP.) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 345.89 Td (* Step 5: Database migrations run automatically on startup via autoMigrate - no) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 332.89 Td (  manual SQL commands are required.) Tj ET
+0.059 0.239 0.569 rg
+BT /F2 13 Tf 48 309.89 Td (3. Free Trial \(Demo Company\) vs Registered License Activation) Tj ET
+0.80 0.85 0.92 RG 0.8 w
+48 303.89 m 547.28 303.89 l S
+0 0 0 rg
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 48 287.89 Td (New users can click "Start Free Trial \(Instant Demo Company\)" on the Login screen to) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 48 274.89 Td (explore CyclePro ERP immediately with pre-loaded sample cycles, suppliers, and) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 48 261.89 Td (customers.) Tj ET
+0.10 0.16 0.28 rg
+BT /F2 10.5 Tf 48 244.89 Td (Converting to a Registered Shop & Activating License) Tj ET
+0 0 0 rg
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 229.89 Td (* Open License & Plan in the sidebar and click "Register Actual Shop / Activate) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 216.89 Td (  License".) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 201.89 Td (* Enter your shop details and verify your owner email address using the 6-digit) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 188.89 Td (  Email OTP.) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 173.89 Td (* Copy your unique Shop Code \(e.g. CSM-XXXX\) and share it with Tech Vision Super) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 160.89 Td (  Admin.) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 145.89 Td (* Enter the shop-bound HMAC-SHA256 license key \(format: CPRO-XXXX-XXXX-XXXX\) and) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 132.89 Td (  click Activate.) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 48 117.89 Td (Note: License keys are cryptographically bound to your Shop Code and validated) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 48 104.89 Td (offline.) Tj ET
+0.50 0.55 0.62 rg
+BT /F1 8.5 Tf 48 28 Td (Tech Vision - CyclePro ERP User Manual | Offline-First Cycle Showroom Software) Tj ET
+BT /F1 8.5 Tf 492.28 28 Td (Page 1 of 3) Tj ET
+endstream
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 8 0 R >>
+endobj
+8 0 obj
+<< /Length 5713 >>
+stream
+0.059 0.239 0.569 rg
+0 797.89 595.28 44 re f
+1 1 1 rg
+BT /F2 13 Tf 48 813.89 Td (CyclePro ERP by Tech Vision - Complete User Manual) Tj ET
+0 0 0 rg
+0.059 0.239 0.569 rg
+BT /F2 13 Tf 48 769.89 Td (4. Core Showroom Workflows \(Step-by-Step\)) Tj ET
+0.80 0.85 0.92 RG 0.8 w
+48 763.89 m 547.28 763.89 l S
+0 0 0 rg
+0.10 0.16 0.28 rg
+BT /F2 10.5 Tf 48 747.89 Td (A. Bulk Cycle Stock & QR Sticker Printing) Tj ET
+0 0 0 rg
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 732.89 Td (* Go to Stock & Frame No. -> click "Bulk Add Cycles".) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 717.89 Td (* Choose Auto-Series Generator \(Prefix, Start No., Padding, Quantity\) or Rapid) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 704.89 Td (  Barcode Scanner mode.) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 689.89 Td (* Click "Save & Print All QR Labels" to print 50x30mm thermal stickers or A4 3x8) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 676.89 Td (  sticker sheets.) Tj ET
+0.10 0.16 0.28 rg
+BT /F2 10.5 Tf 48 661.89 Td (B. Fast POS Billing, Custom Fields & WhatsApp Invoice) Tj ET
+0 0 0 rg
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 646.89 Td (* Press F2 or open POS Billing. Scan the cycle QR sticker or search by Frame Number.) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 631.89 Td (* Fill any shop-configured Custom Dynamic Bill Fields \(e.g. Salesman Name, Helmet) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 618.89 Td (  Included\).) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 603.89 Td (* Enter Split Payments \(Cash / UPI / Bank / Card\); unpaid balance automatically) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 590.89 Td (  posts to Customer Udhar.) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 575.89 Td (* Print A4/80mm Thermal bill or click "Send on WhatsApp" for one-click customer bill) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 562.89 Td (  sharing.) Tj ET
+0.10 0.16 0.28 rg
+BT /F2 10.5 Tf 48 547.89 Td (C. Kaccha Bill \(Estimations\) & Customer Udhar Ledger) Tj ET
+0 0 0 rg
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 532.89 Td (* Create quotations in Sales -> Quotations / Kaccha Bill without deducting cycle) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 519.89 Td (  stock.) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 504.89 Td (* Convert open estimations to a confirmed GST/Non-GST invoice in one click.) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 489.89 Td (* Record partial or full Udhar recoveries under Ledger & Payments or Customers.) Tj ET
+0.10 0.16 0.28 rg
+BT /F2 10.5 Tf 48 474.89 Td (D. E-Cycle Battery, Motor & Charger Serial Tracking) Tj ET
+0 0 0 rg
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 459.89 Td (* For electric models, record Battery, Motor, and Charger serial numbers at) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 446.89 Td (  inward/stock entry.) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 431.89 Td (* Use "Replace Part" in Stock Drawer to log warranty replacements with full audit) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 418.89 Td (  history.) Tj ET
+0.059 0.239 0.569 rg
+BT /F2 13 Tf 48 395.89 Td (5. Staff Payroll, Marathi UI, Themes & Keyboard Shortcuts) Tj ET
+0.80 0.85 0.92 RG 0.8 w
+48 389.89 m 547.28 389.89 l S
+0 0 0 rg
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 373.89 Td (* Staff & Roles: Add Cashiers/Managers with granular module permissions, mark daily) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 360.89 Td (  attendance, and calculate monthly earned salary minus advances.) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 345.89 Td (* Marathi Language Switch: Click the EN /       button in the top header anytime to) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 332.89 Td (  switch the entire ERP interface between English and Marathi.) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 317.89 Td (* Theme & Audio: Toggle Light / Dark mode from the header and configure Startup) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 304.89 Td (  Chime & Voice Welcome in Settings -> UX Preferences.) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 289.89 Td (* Custom Bill Fields: Add custom text/number/dropdown fields in Settings -> Billing) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 276.89 Td (  & Invoice.) Tj ET
+0.10 0.16 0.28 rg
+BT /F2 10.5 Tf 48 261.89 Td (Keyboard Shortcuts) Tj ET
+0 0 0 rg
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 246.89 Td (* F2 -> Open / Start New POS Bill) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 231.89 Td (* F4 -> Open Purchases / Save & Print Bill) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 216.89 Td (* F8 -> Save Kaccha Bill / Estimation) Tj ET
+0.059 0.239 0.569 rg
+BT /F2 13 Tf 48 193.89 Td (6. Reports, AES-256 Backups & Oracle VPS Vault) Tj ET
+0.80 0.85 0.92 RG 0.8 w
+48 187.89 m 547.28 187.89 l S
+0 0 0 rg
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 171.89 Td (* Reports & Analytics: Includes the flagship All-Shop Cycle Overview \(Source -> Sale) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 158.89 Td (  -> Profit\), Sales Register, Stock Aging, Daily Cashbook, P&L Statement, and GSTR-1) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 145.89 Td (  / GSTR-2 / GSTR-3B.) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 130.89 Td (* Local AES-256-GCM Backups: Encrypted .enc snapshots are stored in) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 117.89 Td (  %APPDATA%\\CyclePro\\backups and can be verified monthly with DR Testing.) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 102.89 Td (* Automatic Oracle VPS Backup Vault: For Registered & Active Licensed shops,) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 89.89 Td (  encrypted snapshots sync automatically in the background to the Tech Vision Oracle) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 76.89 Td (  VPS vault \(keeping shop_info.json + latest_backup.enc\).) Tj ET
+0.50 0.55 0.62 rg
+BT /F1 8.5 Tf 48 28 Td (Tech Vision - CyclePro ERP User Manual | Offline-First Cycle Showroom Software) Tj ET
+BT /F1 8.5 Tf 492.28 28 Td (Page 2 of 3) Tj ET
+endstream
+endobj
+9 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 10 0 R >>
+endobj
+10 0 obj
+<< /Length 788 >>
+stream
+0.059 0.239 0.569 rg
+0 797.89 595.28 44 re f
+1 1 1 rg
+BT /F2 13 Tf 48 813.89 Td (CyclePro ERP by Tech Vision - Complete User Manual) Tj ET
+0 0 0 rg
+0.10 0.16 0.28 rg
+BT /F2 10.5 Tf 48 769.89 Td (Tech Vision Support Contacts) Tj ET
+0 0 0 rg
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 754.89 Td (* Support Phone: +91 90000 00000 \(Configure SUPPORT_PHONE in .env\)) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 739.89 Td (* WhatsApp Support: +91 90000 00000 \(Configure SUPPORT_WHATSAPP in .env\)) Tj ET
+0.15 0.18 0.24 rg
+BT /F1 9.5 Tf 56 724.89 Td (* Support Email: admin@cyclepro.in \(Configure SUPPORT_EMAIL in .env\)) Tj ET
+0.50 0.55 0.62 rg
+BT /F1 8.5 Tf 48 28 Td (Tech Vision - CyclePro ERP User Manual | Offline-First Cycle Showroom Software) Tj ET
+BT /F1 8.5 Tf 492.28 28 Td (Page 3 of 3) Tj ET
+endstream
+endobj
+xref
+0 11
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000129 00000 n 
+0000000199 00000 n 
+0000000274 00000 n 
+0000000416 00000 n 
+0000005382 00000 n 
+0000005524 00000 n 
+0000011289 00000 n 
+0000011432 00000 n 
+trailer
+<< /Size 11 /Root 1 0 R >>
+startxref
+12272
+%%EOF

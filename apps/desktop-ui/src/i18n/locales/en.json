@@ -22,7 +22,7 @@
       "/dashboard": "Dashboard", "/sales/new": "POS Billing (F2)", "/sales": "Sales & Invoices", "/masters": "Masters",
       "/suppliers": "Suppliers", "/purchases": "Purchases (F4)", "/stock": "Stock & Frame No.", "/customers": "Customers",
       "/ledger": "Ledger & Payments", "/gst": "GST & Accounting", "/reports": "Reports & Analytics", "/firms": "Firm Management",
-      "/staff": "Staff & Roles", "/sync": "Offline Sync", "/license": "License & Plan", "/security": "Backup & Security", "/settings": "Settings"
+      "/staff": "Staff & Roles", "/sync": "Offline Sync", "/license": "License & Plan", "/security": "Backup & Security", "/help": "Help & Video Guide", "/settings": "Settings"
     }
   },
   "dashboard": {

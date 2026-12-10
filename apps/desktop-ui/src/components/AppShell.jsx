@@ -8,6 +8,7 @@ import {
   Building2,
   Clock,
   FileSpreadsheet,
+  HelpCircle,
   KeyRound,
   Layers,
   LayoutDashboard,
@@ -83,6 +84,7 @@ const NAV_GROUPS = [
       { to: '/sync', label: 'Offline Sync', icon: RefreshCw },
       { to: '/license', label: 'License & Plan', icon: KeyRound },
       { to: '/security', label: 'Backup & Security', icon: ShieldCheck, ownerOnly: true },
+      { to: '/help', label: 'Help & Video Guide', icon: HelpCircle },
       { to: '/profile', label: 'My Profile', icon: User },
       { to: '/settings', label: 'Settings', icon: Settings },
     ],
@@ -559,6 +561,15 @@ export default function AppShell({ children }) {
             <Languages className="w-3.5 h-3.5 text-[#0F3D91]" />
             English | मराठी
           </button>
+
+          <Link
+            to="/help"
+            title={language === 'mr' ? 'मदत आणि व्हिडिओ गाईड' : 'Help & Video Guide'}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-[#0F3D91] hover:bg-blue-50 cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <HelpCircle className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">{language === 'mr' ? 'मदत' : 'Help'}</span>
+          </Link>
 
           <Link
             to="/profile"
