@@ -35,6 +35,7 @@ import apiClient from '../api/client';
 import { useSettings } from '../context/SettingsContext';
 import { useLanguage } from '../i18n/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
+import TechVisionBrand from './TechVisionBrand';
 
 const NAV_GROUPS = [
   {
@@ -89,7 +90,7 @@ const NAV_GROUPS = [
 export default function AppShell({ children }) {
   const navigate = useNavigate();
   const location = useLocation();
-  const { shopProfile, refreshSettings, userPrefs } = useSettings();
+  const { shopProfile, shopSettings, refreshSettings } = useSettings();
   const { language, locale, toggleLanguage } = useLanguage();
   const { mode, toggleMode } = useTheme();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -184,16 +185,26 @@ export default function AppShell({ children }) {
   }, []);
 
   useEffect(() => {
-    const shortcuts = userPrefs?.shortcuts_json || {};
+    const uxShortcuts = shopSettings?.ux_preferences?.shortcuts || {};
+    const newBillKey = uxShortcuts.new_bill || 'F2';
+    const savePrintKey = uxShortcuts.save_print || 'F4';
+    const estimateKey = uxShortcuts.save_estimation || 'F8';
     function onKeyDown(e) {
-      if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
-      if (e.key === (shortcuts.new_sale || 'F2')) {
+      const isPos = location.pathname === '/sales/new';
+      if (e.key === newBillKey) {
         e.preventDefault();
-        navigate('/sales/new');
-      } else if (e.key === (shortcuts.new_purchase || 'F4')) {
+        if (isPos) window.dispatchEvent(new Event('cyclepro:pos-new-bill'));
+        else navigate('/sales/new');
+      } else if (e.key === savePrintKey) {
         e.preventDefault();
-        navigate('/purchases?tab=new');
+        if (isPos) window.dispatchEvent(new Event('cyclepro:pos-save-print'));
+        else navigate(`/sales/new?shortcut=save-print`);
+      } else if (e.key === estimateKey) {
+        e.preventDefault();
+        if (isPos) window.dispatchEvent(new Event('cyclepro:pos-save-estimation'));
+        else navigate(`/sales/new?shortcut=save-estimation`);
       } else if ((e.ctrlKey || e.metaKey) && e.key === ',') {
+        if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
         e.preventDefault();
         navigate('/settings');
       }
@@ -204,7 +215,7 @@ export default function AppShell({ children }) {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('cyclepro:license-updated', refreshLicenseStatus);
     };
-  }, [navigate, userPrefs]);
+  }, [navigate, location.pathname, shopSettings]);
 
   async function handleHeaderSyncNow(e) {
     if (e) e.stopPropagation();
@@ -659,6 +670,11 @@ export default function AppShell({ children }) {
               </div>
             );
           })}
+          <div className="mt-auto border-t border-slate-200 px-2 pt-3">
+            {sidebarCollapsed
+              ? <TechVisionBrand compact className="justify-center [&>div:last-child]:hidden" />
+              : <TechVisionBrand />}
+          </div>
         </aside>
 
         <main className="flex-1 p-6 overflow-x-auto">

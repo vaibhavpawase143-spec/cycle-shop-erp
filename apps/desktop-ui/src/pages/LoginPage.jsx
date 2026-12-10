@@ -5,6 +5,15 @@ import AuthLayout from '../components/AuthLayout';
 import apiClient from '../api/client';
 import { useLanguage } from '../i18n/LanguageContext';
 import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
+import { playLoginWelcome } from '../utils/audioWelcome';
+
+function getCachedAudioPreferences() {
+  try {
+    return JSON.parse(localStorage.getItem('cyclepro_settings_cache_v1') || '{}')?.shopSettings?.ux_preferences?.audio || {};
+  } catch (_error) {
+    return {};
+  }
+}
 
 export default function LoginPage() {
   const { language } = useLanguage();
@@ -41,6 +50,11 @@ export default function LoginPage() {
     try {
       const { data } = await apiClient.post('/auth/start-free-trial');
       localStorage.setItem('token', data.token);
+      playLoginWelcome({
+        preferences: getCachedAudioPreferences(),
+        shopName: data.shop?.name || data.shop?.shop_name || '',
+        ownerName: data.user?.full_name || '',
+      });
       navigate('/dashboard', { replace: true });
     } catch (err) {
       setError(err.response?.data?.error || tr("Could not launch instant demo trial."));
@@ -59,6 +73,11 @@ export default function LoginPage() {
         password,
       });
       localStorage.setItem('token', data.token);
+      playLoginWelcome({
+        preferences: getCachedAudioPreferences(),
+        shopName: data.shop?.name || data.shop?.shop_name || '',
+        ownerName: data.user?.full_name || '',
+      });
       navigate('/dashboard', { replace: true });
     } catch (err) {
       setError(err.response?.data?.error || tr("Login failed. Please check your credentials."));

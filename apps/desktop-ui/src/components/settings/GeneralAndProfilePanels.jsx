@@ -199,6 +199,90 @@ export function AppearancePanel({ strings }) {
   );
 }
 
+export function ExperienceAudioPanel({ preferences, canManage, onSave, saving }) {
+  const [form, setForm] = useState(preferences || {});
+  const audio = form.audio || {};
+  const shortcuts = form.shortcuts || {};
+  const functionKeys = Array.from({ length: 12 }, (_, index) => `F${index + 1}`);
+
+  useEffect(() => setForm(preferences || {}), [preferences]);
+
+  function updateAudio(key, value) {
+    setForm((current) => ({
+      ...current,
+      audio: {
+        startup_chime: current.audio?.startup_chime !== false,
+        login_voice: current.audio?.login_voice !== false,
+        greeting_name: current.audio?.greeting_name === 'owner' ? 'owner' : 'shop',
+        ...current.audio,
+        [key]: value,
+      },
+    }));
+  }
+
+  function updateShortcut(key, value) {
+    setForm((current) => ({
+      ...current,
+      shortcuts: {
+        new_bill: current.shortcuts?.new_bill || 'F2',
+        save_print: current.shortcuts?.save_print || 'F4',
+        save_estimation: current.shortcuts?.save_estimation || 'F8',
+        ...current.shortcuts,
+        [key]: value,
+      },
+    }));
+  }
+
+  return (
+    <form onSubmit={(event) => { event.preventDefault(); onSave(form); }} className="space-y-5">
+      <section className="rounded-xl border border-slate-200 bg-white p-5">
+        <div className="mb-4 border-b border-slate-200 pb-3">
+          <h2 className="text-base font-bold text-slate-900">Experience &amp; Audio</h2>
+          <p className="mt-1 text-xs text-slate-500">Choose the welcome sound, greeting, and shop-wide POS shortcuts.</p>
+        </div>
+        <div className="grid gap-3 md:grid-cols-2">
+          <label className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 p-3 text-xs">
+            <span>Startup Branding Chime</span>
+            <input type="checkbox" disabled={!canManage} checked={audio.startup_chime !== false} onChange={(event) => updateAudio('startup_chime', event.target.checked)} />
+          </label>
+          <label className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 p-3 text-xs">
+            <span>Login Voice Welcome</span>
+            <input type="checkbox" disabled={!canManage} checked={audio.login_voice !== false} onChange={(event) => updateAudio('login_voice', event.target.checked)} />
+          </label>
+          <label className="rounded-lg border border-slate-200 p-3 text-xs md:col-span-2">
+            <span className="mb-1.5 block font-semibold text-slate-700">Welcome speaks</span>
+            <select disabled={!canManage} value={audio.greeting_name || 'shop'} onChange={(event) => updateAudio('greeting_name', event.target.value)} className="w-full rounded border border-slate-300 bg-white px-3 py-2">
+              <option value="shop">Shop Name</option>
+              <option value="owner">Owner Name</option>
+            </select>
+          </label>
+        </div>
+      </section>
+
+      <section className="rounded-xl border border-slate-200 bg-white p-5">
+        <h2 className="mb-3 text-base font-bold text-slate-900">Experience &amp; Shortcuts</h2>
+        <div className="grid gap-3 sm:grid-cols-3">
+          {[
+            ['new_bill', 'New POS Bill'],
+            ['save_print', 'Save & Print Bill'],
+            ['save_estimation', 'Save Estimation'],
+          ].map(([key, label]) => (
+            <label key={key} className="text-xs font-semibold text-slate-700">
+              {label}
+              <select disabled={!canManage} value={shortcuts[key] || ({ new_bill: 'F2', save_print: 'F4', save_estimation: 'F8' }[key])} onChange={(event) => updateShortcut(key, event.target.value)} className="mt-1.5 w-full rounded border border-slate-300 bg-white px-3 py-2 font-mono">
+                {functionKeys.map((functionKey) => <option key={functionKey}>{functionKey}</option>)}
+              </select>
+            </label>
+          ))}
+        </div>
+        <button type="submit" disabled={!canManage || saving} className="mt-4 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">
+          {saving ? 'Saving…' : 'Save Experience Settings'}
+        </button>
+      </section>
+    </form>
+  );
+}
+
 export function GeneralSettingsPanel({ data, canManage, onSave, saving }) {
   const { locale } = useLanguage();
   const strings = locale.settings.generalPanel;

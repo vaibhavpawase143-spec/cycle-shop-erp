@@ -104,6 +104,13 @@ function LedgerContent({ activeShop }) {
   }, [loadCoreData]);
 
   useEffect(() => {
+    if (searchParams.get('receive') === '1') {
+      setPayModalMode('RECEIPT');
+      setPayModalOpen(true);
+    }
+  }, [searchParams]);
+
+  useEffect(() => {
     const timer = setTimeout(() => {
       loadPayments({ append: false, cursor: null });
     }, 180);

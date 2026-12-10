@@ -85,7 +85,8 @@
       { "key": "billing", "label": "३. बिलिंग व पावती डिझाइन" }, { "key": "language", "label": "४. भाषा (मराठी / EN)" },
       { "key": "regional", "label": "५. दिनांक, वेळ व संख्या स्वरूप" }, { "key": "printer", "label": "६. प्रिंटर सेटिंग्ज" },
       { "key": "offline_sync", "label": "७. ऑफलाइन मोड व सिंक" }, { "key": "notifications", "label": "८. सूचना व इशारे" },
-      { "key": "preferences", "label": "९. वैयक्तिक पसंती" }, { "key": "advanced", "label": "१०. प्रगत संरचना" }
+      { "key": "experience", "label": "९. अनुभव आणि ऑडिओ" }, { "key": "preferences", "label": "१०. वैयक्तिक पसंती" },
+      { "key": "advanced", "label": "११. प्रगत संरचना" }, { "key": "about", "label": "१२. CyclePro बद्दल" }
     ],
     "appearance": "दिसण्याची मांडणी", "appearanceHint": "सोयीचा मोड आणि शोरूमचा मुख्य रंग निवडा.", "mode": "दिसण्याचा मोड", "light": "फिकट", "dark": "गडद",
     "brandColor": "ब्रँड रंग", "customHex": "सानुकूल हेक्स रंग", "apply": "सानुकूल रंग लागू करा", "reset": "मूळ रंग पुनर्स्थापित करा", "preview": "थेट पूर्वदृश्य",

@@ -276,7 +276,7 @@ async function searchAvailableUnits({ shopId, userId, q = '' }) {
 
     const res = await client.query(
       `SELECT cu.id, cu.variant_id, cu.frame_number, cu.battery_no, cu.charger_no, cu.motor_no,
-              cu.selling_price, cu.mrp, cu.landing_cost, cu.status,
+              cu.selling_price, cu.mrp, cu.purchase_price, cu.landing_cost, cu.status,
               COALESCE(cv.sku_code, cv.sku) AS sku,
               COALESCE(cv.size, cv.wheel_size) AS size,
               cv.color,
@@ -305,6 +305,7 @@ async function searchAvailableUnits({ shopId, userId, q = '' }) {
         ...u,
         selling_price: toNumber(u.selling_price || u.default_selling_price || u.mrp),
         mrp: toNumber(u.mrp),
+        purchase_price: canSeeCost ? toNumber(u.purchase_price) : null,
         landing_cost: canSeeCost ? toNumber(u.landing_cost) : null,
       })),
     };
@@ -606,10 +607,51 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
     }
 
     const shopRes = await client.query(
-      `SELECT id, state, approval_rules_json FROM shops WHERE id = $1 LIMIT 1`,
+      `SELECT id, state, approval_rules_json, custom_bill_fields FROM shops WHERE id = $1 LIMIT 1`,
       [shopId]
     );
     const shopRow = shopRes.rows[0] || { state: 'Maharashtra', approval_rules_json: {} };
+    const fieldDefinitions = Array.isArray(shopRow.custom_bill_fields) ? shopRow.custom_bill_fields : [];
+    const suppliedFieldValues = payload.custom_field_values || {};
+    if (!suppliedFieldValues || typeof suppliedFieldValues !== 'object' || Array.isArray(suppliedFieldValues)) {
+      const err = new Error('custom_field_values must be an object');
+      err.statusCode = 400;
+      throw err;
+    }
+    const customFieldValues = {};
+    for (const field of fieldDefinitions) {
+      if (!field.active) continue;
+      const value = suppliedFieldValues[field.id];
+      const hasValue = value !== undefined && value !== null && String(value).trim() !== '';
+      if (field.required && !hasValue) {
+        const err = new Error(`${field.label} is required`);
+        err.statusCode = 400;
+        throw err;
+      }
+      if (!hasValue) continue;
+      if (!['text', 'number', 'select', 'date'].includes(field.field_type)) continue;
+      if (field.field_type === 'select' && !field.options?.includes(String(value))) {
+        const err = new Error(`Invalid value for ${field.label}`);
+        err.statusCode = 400;
+        throw err;
+      }
+      if (field.field_type === 'number' && !Number.isFinite(Number(value))) {
+        const err = new Error(`${field.label} must be a number`);
+        err.statusCode = 400;
+        throw err;
+      }
+      if (
+        field.field_type === 'date' &&
+        (!/^\d{4}-\d{2}-\d{2}$/.test(String(value)) ||
+          Number.isNaN(Date.parse(value)) ||
+          new Date(value).toISOString().slice(0, 10) !== String(value))
+      ) {
+        const err = new Error(`${field.label} must be a valid date`);
+        err.statusCode = 400;
+        throw err;
+      }
+      customFieldValues[field.id] = String(value).trim();
+    }
 
     const customer = await resolveOrCreateCustomer(client, {
       shopId,
@@ -720,7 +762,7 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
          gst_mode, subtotal, discount_type, discount_value, discount_amount,
          additional_charges, taxable_amount, cgst_amount, sgst_amount, igst_amount,
          round_off, grand_total, total_amount, advance_adjusted, paid_amount, balance_amount,
-         payment_status, delivery_details_json, terms_snapshot, status, notes, created_by, is_active, sync_status
+         payment_status, delivery_details_json, terms_snapshot, status, notes, custom_field_values, created_by, is_active, sync_status
        )
        VALUES (
          $1, $2, $3, $4,
@@ -728,7 +770,7 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
          $9, $10, $11, $12, $13,
          $14, $15, $16, $17, $18,
          $19, $20, $20, $21, $22, $23,
-         $24, $25::jsonb, $26, 'CONFIRMED', $27, $28, TRUE, 'PENDING'
+         $24, $25::jsonb, $26, 'CONFIRMED', $27, $28::jsonb, $29, TRUE, 'PENDING'
        )
        RETURNING *`,
       [
@@ -759,6 +801,7 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
         JSON.stringify(payload.delivery_details_json || {}),
         payload.terms_snapshot || null,
         payload.notes || null,
+        JSON.stringify(customFieldValues),
         userId,
       ]
     );
@@ -1198,6 +1241,7 @@ async function getSalesInvoiceById({ shopId, invoiceId }) {
               sh.email AS shop_email,
               sh.logo_url AS shop_logo_url,
               sh.gstin AS shop_gstin,
+              sh.custom_bill_fields,
               COALESCE(u.full_name, u.username, '') AS salesman_name,
               f.legal_name AS firm_legal_name,
               f.trade_name AS firm_trade_name,

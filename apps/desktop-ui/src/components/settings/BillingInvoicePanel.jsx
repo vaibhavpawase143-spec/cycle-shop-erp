@@ -42,6 +42,8 @@ export default function BillingInvoicePanel({
   shopProfile,
   canManage,
   onSaveBilling,
+  customBillFields = [],
+  onSaveCustomBillFields,
   onSaveApprovals,
   onCreateTemplate,
   onUpdateTemplate,
@@ -53,6 +55,7 @@ export default function BillingInvoicePanel({
   const s = SETTINGS_COMPONENT_STRINGS[language] || SETTINGS_COMPONENT_STRINGS.en;
   const [billForm, setBillForm] = useState(billing || {});
   const [appForm, setAppForm] = useState(approvalRules || {});
+  const [customFields, setCustomFields] = useState(customBillFields || []);
   const [selectedTplId, setSelectedTplId] = useState('');
   const [tplForm, setTplForm] = useState({
     id: null,
@@ -80,6 +83,10 @@ export default function BillingInvoicePanel({
   useEffect(() => {
     setAppForm(approvalRules || {});
   }, [approvalRules]);
+
+  useEffect(() => {
+    setCustomFields(customBillFields || []);
+  }, [customBillFields]);
 
   useEffect(() => {
     if (templates && templates.length > 0) {
@@ -284,6 +291,124 @@ export default function BillingInvoicePanel({
           </label>
         </div>
       </form>
+
+      <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">Custom Dynamic Bill Fields</h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Add shop-specific details to billing and optionally print them on A4 and thermal receipts.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={!canManage || saving}
+            onClick={() => onSaveCustomBillFields(customFields)}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
+          >
+            <Save className="h-3.5 w-3.5" /> Save Fields
+          </button>
+        </div>
+
+        <div className="space-y-3">
+          {customFields.map((field, index) => (
+            <div key={field.id} className="grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 lg:grid-cols-[1.4fr_1fr_1.4fr_auto]">
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-slate-600">Label</label>
+                <input
+                  disabled={!canManage}
+                  value={field.label || ''}
+                  onChange={(event) => setCustomFields((fields) => fields.map((item, i) => i === index ? { ...item, label: event.target.value } : item))}
+                  maxLength={100}
+                  className="w-full rounded border border-slate-300 px-2.5 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-slate-600">Type</label>
+                <select
+                  disabled={!canManage}
+                  value={field.field_type || 'text'}
+                  onChange={(event) => setCustomFields((fields) => fields.map((item, i) => i === index ? { ...item, field_type: event.target.value } : item))}
+                  className="w-full rounded border border-slate-300 bg-white px-2.5 py-2 text-xs"
+                >
+                  {['text', 'number', 'select', 'date'].map((type) => <option key={type} value={type}>{type}</option>)}
+                </select>
+              </div>
+              {field.field_type === 'select' ? (
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-600">Options (comma separated)</label>
+                  <input
+                    disabled={!canManage}
+                    value={(field.options || []).join(', ')}
+                    onChange={(event) => setCustomFields((fields) => fields.map((item, i) => i === index ? { ...item, options: event.target.value.split(',').map((option) => option.trim()).filter(Boolean) } : item))}
+                    placeholder="Yes, No"
+                    className="w-full rounded border border-slate-300 px-2.5 py-2 text-xs"
+                  />
+                </div>
+              ) : (
+                <div className="flex items-center gap-3 text-xs">
+                  <label className="inline-flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      disabled={!canManage}
+                      checked={Boolean(field.required)}
+                      onChange={(event) => setCustomFields((fields) => fields.map((item, i) => i === index ? { ...item, required: event.target.checked } : item))}
+                    />
+                    Required
+                  </label>
+                  <label className="inline-flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      disabled={!canManage}
+                      checked={Boolean(field.show_on_print)}
+                      onChange={(event) => setCustomFields((fields) => fields.map((item, i) => i === index ? { ...item, show_on_print: event.target.checked } : item))}
+                    />
+                    Show on Print
+                  </label>
+                </div>
+              )}
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                {field.field_type === 'select' && (
+                  <>
+                    <label className="inline-flex items-center gap-1.5">
+                      <input type="checkbox" disabled={!canManage} checked={Boolean(field.required)} onChange={(event) => setCustomFields((fields) => fields.map((item, i) => i === index ? { ...item, required: event.target.checked } : item))} />
+                      Required
+                    </label>
+                    <label className="inline-flex items-center gap-1.5">
+                      <input type="checkbox" disabled={!canManage} checked={Boolean(field.show_on_print)} onChange={(event) => setCustomFields((fields) => fields.map((item, i) => i === index ? { ...item, show_on_print: event.target.checked } : item))} />
+                      Print
+                    </label>
+                  </>
+                )}
+                <label className="inline-flex items-center gap-1.5">
+                  <input type="checkbox" disabled={!canManage} checked={field.active !== false} onChange={(event) => setCustomFields((fields) => fields.map((item, i) => i === index ? { ...item, active: event.target.checked } : item))} />
+                  Active
+                </label>
+                <button type="button" disabled={!canManage || index === 0} onClick={() => setCustomFields((fields) => fields.map((item, i) => i === index - 1 ? fields[index] : i === index ? fields[index - 1] : item))} className="rounded border border-slate-300 px-2 py-1 disabled:opacity-40" aria-label="Move field up">↑</button>
+                <button type="button" disabled={!canManage || index === customFields.length - 1} onClick={() => setCustomFields((fields) => fields.map((item, i) => i === index + 1 ? fields[index] : i === index ? fields[index + 1] : item))} className="rounded border border-slate-300 px-2 py-1 disabled:opacity-40" aria-label="Move field down">↓</button>
+                <button type="button" disabled={!canManage} onClick={() => setCustomFields((fields) => fields.filter((_, i) => i !== index))} className="rounded border border-rose-200 p-1.5 text-rose-600 disabled:opacity-40" aria-label="Delete field"><Trash2 className="h-3.5 w-3.5" /></button>
+              </div>
+            </div>
+          ))}
+          {customFields.length === 0 && <p className="rounded-lg border border-dashed border-slate-300 p-4 text-center text-xs text-slate-500">No custom bill fields yet.</p>}
+        </div>
+        <button
+          type="button"
+          disabled={!canManage || customFields.length >= 30}
+          onClick={() => setCustomFields((fields) => [...fields, {
+            id: globalThis.crypto?.randomUUID?.() || `bill-field-${Date.now()}`,
+            label: '',
+            field_type: 'text',
+            options: [],
+            required: false,
+            show_on_print: true,
+            active: true,
+          }])}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 disabled:opacity-40"
+        >
+          <Plus className="h-3.5 w-3.5" /> Add Custom Field
+        </button>
+      </section>
 
       {/* Owner Approval Rules */}
       <form

@@ -56,9 +56,18 @@ function DashboardContent({ profile, activeShop, activeFirm }) {
   const [supportOpen, setSupportOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [toast, setToast] = useState('');
+  const [setupDismissed, setSetupDismissed] = useState(false);
   const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
 
   const shopId = activeShop?.id || '';
+
+  useEffect(() => {
+    try {
+      setSetupDismissed(localStorage.getItem(`cyclepro_setup_dismissed_${shopId}`) === 'true');
+    } catch (_error) {
+      setSetupDismissed(false);
+    }
+  }, [shopId]);
 
   useEffect(() => {
     const onOnline = () => setIsOnline(true);
@@ -125,6 +134,11 @@ function DashboardContent({ profile, activeShop, activeFirm }) {
 
   const kpis = overview?.kpis || {};
   const canViewProfit = Boolean(overview?.permissions?.can_view_profit);
+  const showSetupChecklist =
+    !loadingMain &&
+    !setupDismissed &&
+    Number(kpis.total_sales || 0) === 0 &&
+    Number(kpis.total_purchases || 0) === 0;
 
   const alertCount =
     (health?.alerts?.low_stock_count || 0) +
@@ -289,43 +303,64 @@ function DashboardContent({ profile, activeShop, activeFirm }) {
               className="inline-flex items-center gap-1 rounded-lg bg-[#0F3D91] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
             >
               <Receipt className="w-3.5 h-3.5" />
-              {t.quickActions.sale}
+              + New Bill (F2)
             </button>
             <button
               type="button"
-              onClick={() => navigate('/purchases')}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-            >
-              <ShoppingBag className="w-3.5 h-3.5 text-[#0F3D91]" />
-              {t.quickActions.purchase}
-            </button>
-            <button
-              type="button"
-              onClick={() => triggerComingSoon('Add Cycle Stock')}
+              onClick={() => navigate('/stock?tab=bulk')}
               className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
               <Bike className="w-3.5 h-3.5 text-[#0F3D91]" />
-              {t.quickActions.stock}
+              + Bulk Cycle Stock
             </button>
             <button
               type="button"
-              onClick={() => navigate('/ledger')}
+              onClick={() => navigate('/ledger?tab=payments&receive=1')}
               className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
               <CreditCard className="w-3.5 h-3.5 text-[#0F3D91]" />
-              {t.quickActions.payment}
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate('/ledger?tab=expenses')}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-            >
-              <PlusCircle className="w-3.5 h-3.5 text-[#0F3D91]" />
-              {t.quickActions.expense}
+              + Receive Udhar
             </button>
           </div>
         </div>
       </div>
+
+      {showSetupChecklist && (
+        <section className="rounded-xl border border-blue-200 bg-blue-50/70 p-4">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">3-Step Shop Setup Checklist</h3>
+              <p className="mt-1 text-xs text-slate-600">Get your showroom ready to bill.</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                try {
+                  localStorage.setItem(`cyclepro_setup_dismissed_${shopId}`, 'true');
+                } catch (_error) {
+                  // The checklist can still be dismissed for this session.
+                }
+                setSetupDismissed(true);
+              }}
+              aria-label="Dismiss setup checklist"
+              className="rounded p-1 text-slate-500 hover:bg-white"
+            >
+              ×
+            </button>
+          </div>
+          <div className="mt-3 grid gap-2 md:grid-cols-3">
+            <button type="button" onClick={() => navigate('/settings?section=profile')} className="rounded-lg border border-blue-200 bg-white p-3 text-left text-xs font-semibold text-slate-800 hover:border-blue-400">
+              1. Set Shop Profile &amp; UPI QR
+            </button>
+            <button type="button" onClick={() => navigate('/stock?tab=bulk')} className="rounded-lg border border-blue-200 bg-white p-3 text-left text-xs font-semibold text-slate-800 hover:border-blue-400">
+              2. Add Cycle Stock
+            </button>
+            <button type="button" onClick={() => navigate('/sales/new')} className="rounded-lg border border-blue-200 bg-white p-3 text-left text-xs font-semibold text-slate-800 hover:border-blue-400">
+              3. Print First Bill
+            </button>
+          </div>
+        </section>
+      )}
 
       {/* Overview KPI Cards Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">

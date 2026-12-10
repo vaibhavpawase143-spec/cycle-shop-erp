@@ -83,7 +83,8 @@
       { "key": "billing", "label": "3. Billing & Invoice Design" }, { "key": "language", "label": "4. Language (मराठी / EN)" },
       { "key": "regional", "label": "5. Date, Time & Number Format" }, { "key": "printer", "label": "6. Printer Settings" },
       { "key": "offline_sync", "label": "7. Offline Mode & Sync" }, { "key": "notifications", "label": "8. Notifications & Alerts" },
-      { "key": "preferences", "label": "9. User Preferences (Personal)" }, { "key": "advanced", "label": "10. Advanced Configuration" }
+      { "key": "experience", "label": "9. Experience & Audio" }, { "key": "preferences", "label": "10. User Preferences (Personal)" },
+      { "key": "advanced", "label": "11. Advanced Configuration" }, { "key": "about", "label": "12. About CyclePro" }
     ],
     "appearance": "Appearance", "appearanceHint": "Choose a comfortable theme and your showroom accent color.", "mode": "Display mode", "light": "Light", "dark": "Dark",
     "brandColor": "Brand color", "customHex": "Custom hex color", "apply": "Apply Custom Color", "reset": "Reset Default", "preview": "Live preview",

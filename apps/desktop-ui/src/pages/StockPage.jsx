@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   Barcode,
@@ -30,14 +31,20 @@ const TABS = [
 ];
 
 function StockContent({ activeShop }) {
+  const [searchParams] = useSearchParams();
   const { language } = useLanguage();
   const t = STOCK_STRINGS[language] || STOCK_STRINGS.en;
-  const [activeTab, setActiveTab] = useState('available');
+  const [activeTab, setActiveTab] = useState(searchParams.get('tab') || 'available');
   const [feedback, setFeedback] = useState({ type: '', text: '' });
   const [labelUnit, setLabelUnit] = useState(null);
   const [bulkStockOpen, setBulkStockOpen] = useState(false);
   const [bulkQrUnits, setBulkQrUnits] = useState([]);
   const [selectedUnitIds, setSelectedUnitIds] = useState([]);
+
+  useEffect(() => {
+    const tab = searchParams.get('tab');
+    if (tab && TABS.some((item) => item.id === tab)) setActiveTab(tab);
+  }, [searchParams]);
 
   // Available Stock & KPIs
   const [canViewCost, setCanViewCost] = useState(false);

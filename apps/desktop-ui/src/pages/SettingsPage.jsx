@@ -1,16 +1,19 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Bell,
   Building2,
   CalendarClock,
   CheckCircle2,
   Database,
+  Info,
   Languages,
   Lock,
   Printer,
   Receipt,
   Settings2,
   Sliders,
+  Volume2,
   WifiOff,
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
@@ -20,9 +23,11 @@ import { useLanguage } from '../i18n/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
 import {
   AppearancePanel,
+  ExperienceAudioPanel,
   GeneralSettingsPanel,
   ShopProfilePanel,
 } from '../components/settings/GeneralAndProfilePanels';
+import TechVisionBrand from '../components/TechVisionBrand';
 import BillingInvoicePanel from '../components/settings/BillingInvoicePanel';
 import {
   LanguageSettingsPanel,
@@ -46,10 +51,13 @@ const SECTION_ICONS = {
   offline_sync: WifiOff,
   notifications: Bell,
   preferences: Sliders,
+  experience: Volume2,
   advanced: Database,
+  about: Info,
 };
 
 function SettingsContent({ reloadProfile }) {
+  const [searchParams] = useSearchParams();
   const {
     shopProfile,
     shopSettings,
@@ -65,11 +73,16 @@ function SettingsContent({ reloadProfile }) {
   const { locale, setLanguage } = useLanguage();
   const { setMode } = useTheme();
   const strings = locale.settings;
-  const [activeSection, setActiveSection] = useState('general');
+  const [activeSection, setActiveSection] = useState(searchParams.get('section') || 'general');
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [systemInfo, setSystemInfo] = useState(null);
+
+  useEffect(() => {
+    const section = searchParams.get('section');
+    if (section) setActiveSection(section);
+  }, [searchParams]);
 
   const canManage = Boolean(access?.can_manage_settings || access?.is_owner);
 
@@ -213,6 +226,8 @@ function SettingsContent({ reloadProfile }) {
               canManage={canManage}
               saving={saving}
               onSaveBilling={(patch) => runAction(() => updateShopSection('billing', patch))}
+              customBillFields={shopSettings?.custom_bill_fields}
+              onSaveCustomBillFields={(fields) => runAction(() => updateShopSection('custom_bill_fields', { custom_bill_fields: fields }))}
               onSaveApprovals={(patch) => runAction(() => updateShopSection('approval_rules', patch))}
               onCreateTemplate={(tpl) =>
                 runAction(async () => {
@@ -309,6 +324,26 @@ function SettingsContent({ reloadProfile }) {
                 }
               />
             </>
+          )}
+
+          {activeSection === 'experience' && (
+            <ExperienceAudioPanel
+              preferences={shopSettings?.ux_preferences}
+              canManage={canManage}
+              saving={saving}
+              onSave={(patch) => runAction(() => updateShopSection('ux_preferences', { ux_preferences: patch }))}
+            />
+          )}
+
+          {activeSection === 'about' && (
+            <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-6">
+              <TechVisionBrand />
+              <div className="border-t border-slate-200 pt-4">
+                <h2 className="text-lg font-bold text-slate-900">About CyclePro ERP</h2>
+                <p className="mt-2 text-sm text-slate-600">CyclePro ERP is built for complete bicycle and e-cycle retailers.</p>
+                <p className="mt-3 text-sm font-semibold text-indigo-700">CyclePro ERP by Tech Vision</p>
+              </div>
+            </section>
           )}
 
           {activeSection === 'advanced' && (

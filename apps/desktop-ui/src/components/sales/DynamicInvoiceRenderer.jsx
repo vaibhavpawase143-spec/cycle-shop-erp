@@ -102,6 +102,37 @@ function LogoBadge({ logoUrl, firmName, accentColor, compact = false }) {
   );
 }
 
+function CustomBillPrintFields({ invoice, thermal = false, accent }) {
+  const values = invoice?.custom_field_values || {};
+  const fields = (invoice?.custom_bill_fields || []).filter(
+    (field) => field.show_on_print && String(values[field.id] ?? '').trim()
+  );
+  if (fields.length === 0) return null;
+
+  return (
+    <div
+      style={{
+        display: thermal ? 'block' : 'grid',
+        gridTemplateColumns: thermal ? undefined : 'repeat(2, minmax(0, 1fr))',
+        gap: thermal ? undefined : '4px 12px',
+        border: thermal ? undefined : '1px solid #cbd5e1',
+        borderBottom: thermal ? '1px dashed #334155' : undefined,
+        backgroundColor: thermal ? undefined : '#f8fafc',
+        padding: thermal ? '0 0 5px' : '7px 9px',
+        marginBottom: '7px',
+        fontSize: '0.88em',
+      }}
+    >
+      {fields.map((field) => (
+        <div key={field.id} style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', marginBottom: thermal ? '2px' : undefined }}>
+          <span style={{ color: '#475569' }}>{field.label}:</span>
+          <strong style={{ color: accent || '#0f172a', textAlign: 'right' }}>{String(values[field.id])}</strong>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export default function DynamicInvoiceRenderer({
   invoice,
   templateConfig,
@@ -415,6 +446,7 @@ export default function DynamicInvoiceRenderer({
             <div style={{ fontSize: '0.86em' }}>{labels.customerGstin}: {invoice.customer_gstin}</div>
           )}
         </div>
+        <CustomBillPrintFields invoice={invoice} thermal accent={accent} />
 
         {/* Thermal Items */}
         <div style={{ borderBottom: '1px dashed #334155', paddingBottom: '5px', marginBottom: '6px' }}>
@@ -752,6 +784,8 @@ export default function DynamicInvoiceRenderer({
             )}
           </div>
         </div>
+
+        <CustomBillPrintFields invoice={invoice} accent={accent} />
 
         {/* LINE ITEMS TABLE WITH FILLER ROWS */}
         <table
