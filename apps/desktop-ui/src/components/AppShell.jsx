@@ -397,36 +397,38 @@ export default function AppShell({ children }) {
   const trialDays = profile?.license?.trial_days_remaining ?? 0;
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col">
+    <div className="min-h-screen bg-slate-50 flex flex-col overflow-x-hidden">
       {/* Top Header */}
-      <header className="sticky top-0 z-30 bg-white border-b border-slate-200 px-4 sm:px-6 py-2.5 flex flex-wrap xl:flex-nowrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3 shrink-0 min-w-0">
-          <button
-            type="button"
-            onClick={() => setMobileNavOpen((v) => !v)}
-            aria-label={locale.common.toggleNavigation}
-            className="md:hidden inline-flex items-center justify-center rounded-lg border border-slate-300 p-2 text-slate-700 hover:bg-slate-100 cursor-pointer"
-          >
-            {mobileNavOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
-          </button>
-          <Link
-            to="/dashboard"
-            title={locale.nav?.items?.['/dashboard'] || 'Dashboard'}
-            className="w-9 h-9 rounded-lg bg-[#0F3D91] text-white flex items-center justify-center shrink-0 hover:bg-[#0c3176] transition"
-          >
-            <Bike className="w-5 h-5" />
-          </Link>
-          <div className="min-w-0">
-            <h1 className="text-base font-bold text-slate-900 truncate">
-              {activeShop?.name || 'CyclePro India'}
-            </h1>
-            <p className="text-xs text-slate-500 whitespace-nowrap truncate">
-              {activeShop?.shop_code} &bull; {language === 'mr' ? 'मालक' : 'Owner'}: <strong className="text-slate-700">{activeShop?.owner_name || profile?.user?.full_name}</strong> ({profile?.user?.full_name} &bull; {locale.common.roleLabels[profile?.user?.role] || profile?.user?.role})
-            </p>
+      <header className="sticky top-0 z-30 w-full bg-white border-b border-slate-200 px-3 lg:px-4 py-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+        <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+          <div className="flex items-center gap-2 shrink-0 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen((v) => !v)}
+              aria-label={locale.common.toggleNavigation}
+              className="md:hidden inline-flex items-center justify-center rounded-lg border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100 cursor-pointer"
+            >
+              {mobileNavOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+            </button>
+            <Link
+              to="/dashboard"
+              title={locale.nav?.items?.['/dashboard'] || 'Dashboard'}
+              className="w-8 h-8 rounded-lg bg-[#0F3D91] text-white flex items-center justify-center shrink-0 hover:bg-[#0c3176] transition"
+            >
+              <Bike className="w-4 h-4" />
+            </Link>
+            <div className="min-w-0 leading-tight">
+              <h1 className="text-sm font-bold text-slate-900 truncate max-w-[130px]">
+                {activeShop?.name || 'CyclePro India'}
+              </h1>
+              {activeShop?.shop_code && (
+                <p className="text-[11px] text-slate-500 font-mono whitespace-nowrap truncate max-w-[130px]">
+                  {activeShop.shop_code}
+                </p>
+              )}
+            </div>
           </div>
-        </div>
 
-        <div className="flex flex-wrap xl:flex-nowrap items-center justify-end gap-2">
           {/* Shop Switcher */}
           <div className="flex items-center gap-1 shrink-0">
             <Store className="w-3.5 h-3.5 text-slate-500 shrink-0" />
@@ -435,7 +437,7 @@ export default function AppShell({ children }) {
               disabled={switchingShop}
               value={selectedShopId}
               onChange={(e) => handleShopSwitch(e.target.value)}
-              className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-800 focus:border-[#0F3D91] focus:outline-none disabled:opacity-60 max-w-[165px]"
+              className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-800 focus:border-[#0F3D91] focus:outline-none disabled:opacity-60 max-w-[145px] 2xl:max-w-[165px]"
             >
               {(profile?.shops || []).map((shop) => (
                 <option key={shop.id} value={shop.id}>
@@ -453,7 +455,7 @@ export default function AppShell({ children }) {
               disabled={switchingFirm}
               value={activeFirmId}
               onChange={(e) => handleFirmSwitch(e.target.value)}
-              className="rounded-lg border border-blue-200 bg-blue-50/60 px-2 py-1 text-xs font-semibold text-[#0F3D91] focus:border-[#0F3D91] focus:outline-none disabled:opacity-60 max-w-[160px]"
+              className="rounded-lg border border-blue-200 bg-blue-50/60 px-2 py-1 text-[11px] font-semibold text-[#0F3D91] focus:border-[#0F3D91] focus:outline-none disabled:opacity-60 max-w-[145px] 2xl:max-w-[165px]"
             >
               {(profile?.firms || []).map((firm) => (
                 <option key={firm.id} value={firm.id}>
@@ -462,45 +464,57 @@ export default function AppShell({ children }) {
               ))}
             </select>
           </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-end gap-1.5 min-w-0">
 
           {/* Live Sync Status Pill */}
-          <div className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap shrink-0">
+          <div
+            title={
+              lastSyncedAt
+                ? `${locale.common.pending}: ${pendingSyncCount} • ${new Date(lastSyncedAt).toLocaleTimeString()}`
+                : `${locale.common.pending}: ${pendingSyncCount}`
+            }
+            className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold whitespace-nowrap shrink-0"
+          >
             <Link to="/sync" className="inline-flex items-center gap-1 text-slate-700 hover:text-[#0F3D91]">
               {isOnline ? (
                 <Wifi className="w-3.5 h-3.5 text-emerald-600" />
               ) : (
                 <WifiOff className="w-3.5 h-3.5 text-red-600" />
               )}
-              <span>{isOnline ? locale.dashboard.online : locale.dashboard.offline}</span>
-              <span className="rounded-full bg-[#0F3D91]/10 px-1.5 py-0.2 text-[#0F3D91]">
-                {locale.common.pending}: {pendingSyncCount}
+              <span className="hidden 2xl:inline">
+                {isOnline ? locale.dashboard.online : locale.dashboard.offline}
               </span>
-              {lastSyncedAt && (
-                <span className="hidden 2xl:inline text-slate-400">
-                  &bull; {new Date(lastSyncedAt).toLocaleTimeString()}
-                </span>
-              )}
+              <span className="rounded-full bg-[#0F3D91]/10 px-1.5 text-[#0F3D91]">
+                {pendingSyncCount}
+              </span>
             </Link>
             <button
               type="button"
               disabled={syncingNow}
               onClick={handleHeaderSyncNow}
-              className="ml-0.5 rounded-full bg-[#0F3D91] px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-[#0c3176] disabled:opacity-60 cursor-pointer"
+              className="rounded-full bg-[#0F3D91] px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-[#0c3176] disabled:opacity-60 cursor-pointer"
             >
               {syncingNow ? locale.common.syncing : locale.common.syncNow}
             </button>
           </div>
 
           <span
-            title={locale.common.safetyLock}
-            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap shrink-0 ${
+            title={pendingSyncCount > 0 ? `${locale.common.safetyLock} (${pendingSyncCount})` : locale.common.safeToExit}
+            className={`inline-flex items-center gap-1 rounded-full border px-2 py-1 text-[11px] font-semibold whitespace-nowrap shrink-0 ${
               pendingSyncCount > 0
                 ? 'bg-blue-50 border-blue-200 text-[#0F3D91]'
                 : 'bg-emerald-50 border-emerald-200 text-emerald-700'
             }`}
           >
-            <ShieldCheck className="w-3.5 h-3.5" />
-            {pendingSyncCount > 0 ? `${locale.common.safetyLock} (${pendingSyncCount})` : locale.common.safeToExit}
+            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+            <span className="2xl:hidden">
+              {pendingSyncCount > 0 ? `Lock (${pendingSyncCount})` : 'Safe'}
+            </span>
+            <span className="hidden 2xl:inline">
+              {pendingSyncCount > 0 ? `${locale.common.safetyLock} (${pendingSyncCount})` : locale.common.safeToExit}
+            </span>
           </span>
 
           {profile?.user?.role === 'OWNER' && (
@@ -508,16 +522,25 @@ export default function AppShell({ children }) {
               type="button"
               disabled={safeExiting}
               onClick={handleSafeExitAndBackup}
-              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer whitespace-nowrap shrink-0"
+              title={locale.common.safeExitBackup}
+              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer whitespace-nowrap shrink-0"
             >
-              <ShieldCheck className="w-3.5 h-3.5" />
-              {safeExiting ? locale.common.backingUp : locale.common.safeExitBackup}
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+              <span className="2xl:hidden">{safeExiting ? '...' : 'Backup'}</span>
+              <span className="hidden 2xl:inline">
+                {safeExiting ? locale.common.backingUp : locale.common.safeExitBackup}
+              </span>
             </button>
           )}
 
           <Link
             to="/license"
-            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold whitespace-nowrap shrink-0 ${
+            title={
+              licenseInfo?.is_read_only
+                ? locale.common.readOnlyModeExpired
+                : `${licenseInfo?.license?.plan_type || locale.common.activePlan}: ${licenseInfo?.days_remaining ?? trialDays} ${locale.common.daysLeft}`
+            }
+            className={`inline-flex items-center gap-1 rounded-full border px-2 py-1 text-[11px] font-semibold whitespace-nowrap shrink-0 ${
               licenseInfo?.is_read_only
                 ? 'bg-red-50 border-red-300 text-red-700'
                 : licenseInfo?.renewal_alert_level === 'WARNING_3D'
@@ -525,12 +548,23 @@ export default function AppShell({ children }) {
                 : 'bg-amber-50 border-amber-200 text-amber-800'
             }`}
           >
-            <Clock className="w-3.5 h-3.5" />
-            {licenseInfo?.is_read_only
-              ? locale.common.readOnlyModeExpired
-              : licenseInfo?.license?.plan_type === 'TRIAL_7D'
-              ? `${locale.common.trialLabel}: ${licenseInfo?.days_remaining ?? trialDays} ${locale.common.daysLeft}`
-              : `${licenseInfo?.license?.plan_type || locale.common.activePlan}: ${licenseInfo?.days_remaining ?? trialDays} ${locale.common.daysLeft}`}
+            <Clock className="w-3.5 h-3.5 shrink-0" />
+            {licenseInfo?.is_read_only ? (
+              <span>Expired</span>
+            ) : (
+              <>
+                <span className="2xl:hidden">
+                  {licenseInfo?.license?.plan_type === 'TRIAL_7D'
+                    ? `${locale.common.trialLabel}: ${licenseInfo?.days_remaining ?? trialDays}d`
+                    : `${licenseInfo?.days_remaining ?? trialDays}d`}
+                </span>
+                <span className="hidden 2xl:inline">
+                  {licenseInfo?.license?.plan_type === 'TRIAL_7D'
+                    ? `${locale.common.trialLabel}: ${licenseInfo?.days_remaining ?? trialDays} ${locale.common.daysLeft}`
+                    : `${licenseInfo?.license?.plan_type || locale.common.activePlan}: ${licenseInfo?.days_remaining ?? trialDays} ${locale.common.daysLeft}`}
+                </span>
+              </>
+            )}
           </Link>
 
           <button
@@ -538,7 +572,7 @@ export default function AppShell({ children }) {
             onClick={toggleMode}
             aria-label={locale.theme.toggle}
             title={mode === 'dark' ? locale.theme.switchLight : locale.theme.switchDark}
-            className="inline-flex w-[72px] shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer whitespace-nowrap"
+            className="inline-flex shrink-0 items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer whitespace-nowrap"
           >
             {mode === 'dark' ? (
               <>
@@ -559,25 +593,26 @@ export default function AppShell({ children }) {
             aria-label="English / मराठी"
             title="English | मराठी"
             aria-pressed={language === 'mr'}
-            className="inline-flex shrink-0 items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer whitespace-nowrap"
+            className="inline-flex shrink-0 items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer whitespace-nowrap"
           >
-            <Languages className="w-3.5 h-3.5 text-[#0F3D91]" />
-            English | मराठी
+            <Languages className="w-3.5 h-3.5 text-[#0F3D91] shrink-0" />
+            <span className="2xl:hidden">{language === 'mr' ? 'मराठी' : 'EN | म'}</span>
+            <span className="hidden 2xl:inline">English | मराठी</span>
           </button>
 
           <Link
             to="/help"
             title={language === 'mr' ? 'मदत आणि व्हिडिओ गाईड' : 'Help & Video Guide'}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-[#0F3D91] hover:bg-blue-50 cursor-pointer whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-[#0F3D91] hover:bg-blue-50 cursor-pointer whitespace-nowrap shrink-0"
           >
-            <HelpCircle className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">{language === 'mr' ? 'मदत' : 'Help'}</span>
+            <HelpCircle className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden 2xl:inline">{language === 'mr' ? 'मदत' : 'Help'}</span>
           </Link>
 
           <Link
             to="/profile"
             title={language === 'mr' ? 'माझी प्रोफाइल' : 'My Profile'}
-            className="inline-flex items-center gap-2 rounded-full border border-slate-300 bg-white pl-1 pr-2.5 py-0.5 text-xs hover:bg-slate-50 shrink-0"
+            className="inline-flex items-center gap-1.5 rounded-full border border-slate-300 bg-white pl-1 pr-2 py-0.5 text-xs hover:bg-slate-50 shrink-0"
           >
             {myUserProfile?.profile_photo_url ? (
               <img
@@ -590,14 +625,14 @@ export default function AppShell({ children }) {
                 {(myUserProfile?.name || profile?.user?.full_name || 'U').slice(0, 2).toUpperCase()}
               </span>
             )}
-            <span className="font-semibold text-slate-800 max-w-[110px] truncate">
+            <span className="font-semibold text-slate-800 max-w-[90px] truncate">
               {myUserProfile?.name || profile?.user?.full_name || 'User'}
             </span>
             <span className="rounded-full bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-[#0F3D91]">
               {profile?.user?.role === 'OWNER' ? 'Owner' : 'Staff'}
             </span>
             {activeShop?.code && (
-              <span className="hidden xl:inline font-mono text-[10px] text-slate-500">
+              <span className="hidden 2xl:inline font-mono text-[10px] text-slate-500">
                 {activeShop.code}
               </span>
             )}
@@ -606,10 +641,11 @@ export default function AppShell({ children }) {
           <button
             type="button"
             onClick={handleLogout}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer whitespace-nowrap shrink-0"
+            title={locale.common.logout}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer whitespace-nowrap shrink-0"
           >
-            <LogOut className="w-3.5 h-3.5" />
-            {locale.common.logout}
+            <LogOut className="w-3.5 h-3.5 shrink-0" />
+            <span>{locale.common.logout}</span>
           </button>
         </div>
       </header>
