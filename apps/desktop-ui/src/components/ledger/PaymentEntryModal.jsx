@@ -318,7 +318,7 @@ export default function PaymentEntryModal({
                 step="0.01"
                 required
                 value={s.amount}
-                onChange={(e) => updateSplit(idx, { amount: e.target.value })}
+                onChange={(e) => updateSplit(idx, { amount: e.target.value.replace(/^0+(?=\d)/, '') })}
                 placeholder={mr ? 'रक्कम ₹' : 'Amount ₹'}
                 className="col-span-3 rounded border border-slate-300 bg-white px-2 py-1.5 font-bold text-right"
               />

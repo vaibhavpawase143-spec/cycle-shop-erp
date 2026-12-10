@@ -286,8 +286,9 @@ export function PrinterSettingsPanel({ printer, printersList, canManage, onSave,
             min="1"
             max="5"
             disabled={!canManage}
-            value={form.print_copies ?? 1}
-            onChange={(e) => setForm({ ...form, print_copies: Number(e.target.value) })}
+            placeholder="1"
+            value={form.print_copies === 0 ? '' : (form.print_copies ?? '')}
+            onChange={(e) => setForm({ ...form, print_copies: e.target.value.replace(/^0+(?=\d)/, '') })}
             className="w-full rounded-lg border border-slate-300 px-3 py-2"
           />
         </div>
@@ -379,8 +380,9 @@ export function OfflineSyncPanel({ offlineSync, systemInfo, canManage, onSave, s
             min="15"
             max="3600"
             disabled={!canManage}
-            value={form.auto_sync_interval_sec ?? 60}
-            onChange={(e) => setForm({ ...form, auto_sync_interval_sec: Number(e.target.value) })}
+            placeholder="60"
+            value={form.auto_sync_interval_sec === 0 ? '' : (form.auto_sync_interval_sec ?? '')}
+            onChange={(e) => setForm({ ...form, auto_sync_interval_sec: e.target.value.replace(/^0+(?=\d)/, '') })}
             className="w-full rounded-lg border border-slate-300 px-3 py-2"
           />
         </div>
@@ -404,8 +406,9 @@ export function OfflineSyncPanel({ offlineSync, systemInfo, canManage, onSave, s
             min="7"
             max="3650"
             disabled={!canManage}
-            value={form.local_cache_retention_days ?? 90}
-            onChange={(e) => setForm({ ...form, local_cache_retention_days: Number(e.target.value) })}
+            placeholder="90"
+            value={form.local_cache_retention_days === 0 ? '' : (form.local_cache_retention_days ?? '')}
+            onChange={(e) => setForm({ ...form, local_cache_retention_days: e.target.value.replace(/^0+(?=\d)/, '') })}
             className="w-full rounded-lg border border-slate-300 px-3 py-2"
           />
         </div>

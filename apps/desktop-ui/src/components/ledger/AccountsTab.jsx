@@ -155,8 +155,9 @@ export default function AccountsTab({ accounts = [], onChanged, onOpenContra }) 
                 <input
                   type="number"
                   step="0.01"
+                  placeholder="0.00"
                   value={form.opening_balance}
-                  onChange={(e) => setForm({ ...form, opening_balance: e.target.value })}
+                  onChange={(e) => setForm({ ...form, opening_balance: e.target.value.replace(/^0+(?=\d)/, '') })}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2"
                 />
               </div>

@@ -287,8 +287,9 @@ export default function ExpensesTab({ accounts = [], onChanged }) {
                   min={1}
                   step="0.01"
                   required
+                  placeholder="0.00"
                   value={form.amount}
-                  onChange={(e) => setForm({ ...form, amount: e.target.value })}
+                  onChange={(e) => setForm({ ...form, amount: e.target.value.replace(/^0+(?=\d)/, '') })}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 font-bold"
                 />
               </div>

@@ -249,8 +249,9 @@ export default function HsnExpenseItcTab({
                   min="0"
                   max="28"
                   required
+                  placeholder="0"
                   value={form.igst_percent}
-                  onChange={(e) => setForm({ ...form, igst_percent: e.target.value })}
+                  onChange={(e) => setForm({ ...form, igst_percent: e.target.value.replace(/^0+(?=\d)/, '') })}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                 />
               </div>

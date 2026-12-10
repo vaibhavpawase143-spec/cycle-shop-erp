@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
+import { sanitizeNumericInput } from '../utils/numericInput';
 import { useLanguage } from '../i18n/LanguageContext';
 import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
 
@@ -82,7 +83,7 @@ function PurchasesContent({ activeFirm }) {
     irn: '',
     ack_no: '',
     eway_bill_no: '',
-    paid_amount: 0,
+    paid_amount: '',
   });
   const [lines, setLines] = useState([]);
   const [transport, setTransport] = useState({
@@ -97,7 +98,7 @@ function PurchasesContent({ activeFirm }) {
     charged_weight: '',
     dimensions_lbh: '',
     transit_risk: 'Carrier Risk',
-    freight_amount: 0,
+    freight_amount: '',
   });
 
   // Detail Drawer
@@ -430,8 +431,9 @@ function PurchasesContent({ activeFirm }) {
                 <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Credit Days")}</label>
                 <input
                   type="number"
+                  placeholder="45"
                   value={header.credit_days}
-                  onChange={(e) => setHeader({ ...header, credit_days: Number(e.target.value) })}
+                  onChange={(e) => setHeader({ ...header, credit_days: sanitizeNumericInput(e.target.value, { allowDecimal: false }) })}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                 />
               </div>
@@ -520,8 +522,9 @@ function PurchasesContent({ activeFirm }) {
                       <input
                         type="number"
                         min={1}
+                        placeholder="1"
                         value={line.invoiced_qty}
-                        onChange={(e) => updateLine(lIdx, { invoiced_qty: Number(e.target.value) })}
+                        onChange={(e) => updateLine(lIdx, { invoiced_qty: sanitizeNumericInput(e.target.value, { allowDecimal: false }) })}
                         className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs bg-white"
                       />
                     </div>
@@ -531,8 +534,9 @@ function PurchasesContent({ activeFirm }) {
                         type="number"
                         min={0}
                         max={line.invoiced_qty}
+                        placeholder="0"
                         value={line.received_qty}
-                        onChange={(e) => updateLine(lIdx, { received_qty: Number(e.target.value) })}
+                        onChange={(e) => updateLine(lIdx, { received_qty: sanitizeNumericInput(e.target.value, { allowDecimal: false }) })}
                         className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs bg-white"
                       />
                     </div>
@@ -540,8 +544,9 @@ function PurchasesContent({ activeFirm }) {
                       <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Rate (₹)")}</label>
                       <input
                         type="number"
+                        placeholder="0.00"
                         value={line.unit_price}
-                        onChange={(e) => updateLine(lIdx, { unit_price: Number(e.target.value) })}
+                        onChange={(e) => updateLine(lIdx, { unit_price: sanitizeNumericInput(e.target.value) })}
                         className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs bg-white"
                       />
                     </div>
@@ -550,14 +555,16 @@ function PurchasesContent({ activeFirm }) {
                       <div className="flex gap-1">
                         <input
                           type="number"
+                          placeholder="0"
                           value={line.discount_percent}
-                          onChange={(e) => updateLine(lIdx, { discount_percent: Number(e.target.value) })}
+                          onChange={(e) => updateLine(lIdx, { discount_percent: sanitizeNumericInput(e.target.value) })}
                           className="w-1/2 rounded-lg border border-slate-300 px-2 py-2 text-xs bg-white"
                         />
                         <input
                           type="number"
+                          placeholder="0"
                           value={line.gst_rate}
-                          onChange={(e) => updateLine(lIdx, { gst_rate: Number(e.target.value) })}
+                          onChange={(e) => updateLine(lIdx, { gst_rate: sanitizeNumericInput(e.target.value) })}
                           className="w-1/2 rounded-lg border border-slate-300 px-2 py-2 text-xs bg-white"
                         />
                       </div>
@@ -585,8 +592,9 @@ function PurchasesContent({ activeFirm }) {
                       <label className="block text-[11px] text-slate-500 mb-0.5">{tr("Transport / Unit (₹)")}</label>
                       <input
                         type="number"
+                        placeholder="0.00"
                         value={line.transport_cost_per_unit}
-                        onChange={(e) => updateLine(lIdx, { transport_cost_per_unit: Number(e.target.value) })}
+                        onChange={(e) => updateLine(lIdx, { transport_cost_per_unit: sanitizeNumericInput(e.target.value) })}
                         className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
                       />
                     </div>
@@ -594,8 +602,9 @@ function PurchasesContent({ activeFirm }) {
                       <label className="block text-[11px] text-slate-500 mb-0.5">{tr("Fitting / Unit (₹)")}</label>
                       <input
                         type="number"
+                        placeholder="0.00"
                         value={line.fitting_cost_per_unit}
-                        onChange={(e) => updateLine(lIdx, { fitting_cost_per_unit: Number(e.target.value) })}
+                        onChange={(e) => updateLine(lIdx, { fitting_cost_per_unit: sanitizeNumericInput(e.target.value) })}
                         className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
                       />
                     </div>
@@ -603,8 +612,9 @@ function PurchasesContent({ activeFirm }) {
                       <label className="block text-[11px] text-slate-500 mb-0.5">{tr("Lock/Bell / Unit (₹)")}</label>
                       <input
                         type="number"
+                        placeholder="0.00"
                         value={line.accessories_cost_per_unit}
-                        onChange={(e) => updateLine(lIdx, { accessories_cost_per_unit: Number(e.target.value) })}
+                        onChange={(e) => updateLine(lIdx, { accessories_cost_per_unit: sanitizeNumericInput(e.target.value) })}
                         className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
                       />
                     </div>
@@ -751,7 +761,7 @@ function PurchasesContent({ activeFirm }) {
               <input
                 type="number"
                 value={transport.freight_amount}
-                onChange={(e) => setTransport({ ...transport, freight_amount: Number(e.target.value) })}
+                onChange={(e) => setTransport({ ...transport, freight_amount: sanitizeNumericInput(e.target.value) })}
                 placeholder={tr("Freight Amount (₹)")}
                 className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
               />
@@ -774,8 +784,9 @@ function PurchasesContent({ activeFirm }) {
                 <label className="block text-[11px] text-slate-500 mb-0.5">{tr("Paid Now (₹)")}</label>
                 <input
                   type="number"
+                  placeholder="0.00"
                   value={header.paid_amount}
-                  onChange={(e) => setHeader({ ...header, paid_amount: Number(e.target.value) })}
+                  onChange={(e) => setHeader({ ...header, paid_amount: sanitizeNumericInput(e.target.value) })}
                   className="w-32 rounded-lg border border-slate-300 px-3 py-2 text-sm"
                 />
               </div>

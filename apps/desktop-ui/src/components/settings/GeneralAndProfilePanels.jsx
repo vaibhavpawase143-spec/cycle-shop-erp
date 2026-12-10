@@ -409,8 +409,9 @@ export function GeneralSettingsPanel({ data, canManage, onSave, saving }) {
             min="0"
             max="480"
             disabled={!canManage}
-            value={form.auto_logout_minutes ?? 0}
-            onChange={(e) => setForm({ ...form, auto_logout_minutes: Number(e.target.value) })}
+            placeholder="0"
+            value={form.auto_logout_minutes === 0 ? '' : (form.auto_logout_minutes ?? '')}
+            onChange={(e) => setForm({ ...form, auto_logout_minutes: e.target.value.replace(/^0+(?=\d)/, '') })}
             className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
           />
         </div>

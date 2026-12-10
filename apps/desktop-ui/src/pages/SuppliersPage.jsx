@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
+import { sanitizeNumericInput } from '../utils/numericInput';
 import { useLanguage } from '../i18n/LanguageContext';
 import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
 
@@ -59,8 +60,8 @@ function SuppliersContent() {
     state: 'Maharashtra',
     city: '',
     phone: '',
-    credit_days: 45,
-    opening_balance: 0,
+    credit_days: '45',
+    opening_balance: '',
   });
 
   function notify(type, text) {
@@ -381,9 +382,10 @@ function SuppliersContent() {
                       <label className="block text-xs font-medium text-slate-700 mb-1">{language === 'mr' ? 'क्रेडिट दिवस (MSME)' : 'Credit Days (MSME)'}</label>
                       <input
                         type="number"
-                        value={profileForm.credit_days ?? 45}
+                        placeholder="45"
+                        value={profileForm.credit_days ?? ''}
                         onChange={(e) =>
-                          setProfileForm({ ...profileForm, credit_days: Number(e.target.value) })
+                          setProfileForm({ ...profileForm, credit_days: sanitizeNumericInput(e.target.value, { allowDecimal: false }) })
                         }
                         className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
                       />
@@ -728,8 +730,9 @@ function SuppliersContent() {
                     <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Opening Balance (₹)")}</label>
                     <input
                       type="number"
+                      placeholder="0.00"
                       value={newSup.opening_balance}
-                      onChange={(e) => setNewSup({ ...newSup, opening_balance: e.target.value })}
+                      onChange={(e) => setNewSup({ ...newSup, opening_balance: sanitizeNumericInput(e.target.value) })}
                       className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                     />
                   </div>

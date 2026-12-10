@@ -236,8 +236,9 @@ export default function BillingInvoicePanel({
               min="0"
               max="120"
               disabled={!canManage}
-              value={billForm.default_warranty_months ?? 12}
-              onChange={(e) => setBillForm({ ...billForm, default_warranty_months: Number(e.target.value) })}
+              placeholder="12"
+              value={billForm.default_warranty_months === 0 ? '' : (billForm.default_warranty_months ?? '')}
+              onChange={(e) => setBillForm({ ...billForm, default_warranty_months: e.target.value.replace(/^0+(?=\d)/, '') })}
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
             />
           </div>
@@ -464,9 +465,10 @@ export default function BillingInvoicePanel({
               min="0"
               max="100"
               disabled={!canManage}
-              value={appForm.high_discount_threshold_percent ?? 10}
+              placeholder="10"
+              value={appForm.high_discount_threshold_percent === 0 ? '' : (appForm.high_discount_threshold_percent ?? '')}
               onChange={(e) =>
-                setAppForm({ ...appForm, high_discount_threshold_percent: Number(e.target.value) })
+                setAppForm({ ...appForm, high_discount_threshold_percent: e.target.value.replace(/^0+(?=\d)/, '') })
               }
               className="w-20 rounded border border-slate-300 px-2 py-1 text-right font-semibold"
             />

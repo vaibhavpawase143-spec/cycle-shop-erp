@@ -381,8 +381,9 @@ export function AdvancedDiagnosticsPanel({
               type="number"
               min="365"
               disabled={!canManage}
-              value={form.audit_retention_days ?? 1095}
-              onChange={(e) => setForm({ ...form, audit_retention_days: Number(e.target.value) })}
+              placeholder="1095"
+              value={form.audit_retention_days === 0 ? '' : (form.audit_retention_days ?? '')}
+              onChange={(e) => setForm({ ...form, audit_retention_days: e.target.value.replace(/^0+(?=\d)/, '') })}
               className="w-full rounded-lg border border-slate-300 px-3 py-2"
             />
           </div>

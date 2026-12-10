@@ -20,6 +20,7 @@ import {
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
 import { formatINR, formatINRCompact, formatDateTime } from '../utils/formatters';
+import { emptyIfZero, sanitizeNumericInput } from '../utils/numericInput';
 import { buildSmsInvoiceUrl, buildWhatsAppInvoiceUrl } from '../utils/barcodeAndWhatsapp';
 import { SALES_STRINGS } from '../i18n/salesStrings';
 import { useLanguage } from '../i18n/LanguageContext';
@@ -65,11 +66,11 @@ function SalesRegisterContent({ activeShop }) {
   // Update Bill & Dual-Confirmation Delete Bill
   const [editInvoice, setEditInvoice] = useState(null);
   const [editForm, setEditForm] = useState({
-    discount_amount: 0,
-    cash_amount: 0,
-    upi_amount: 0,
-    bank_amount: 0,
-    card_amount: 0,
+    discount_amount: '',
+    cash_amount: '',
+    upi_amount: '',
+    bank_amount: '',
+    card_amount: '',
     notes: '',
   });
   const [deleteTarget, setDeleteTarget] = useState(null);
@@ -535,11 +536,11 @@ function SalesRegisterContent({ activeShop }) {
                               onClick={() => {
                                 setEditInvoice(inv);
                                 setEditForm({
-                                  discount_amount: Number(inv.discount_amount || 0),
-                                  cash_amount: Number(inv.cash_paid || 0),
-                                  upi_amount: Number(inv.upi_paid || 0),
-                                  bank_amount: Number(inv.bank_paid || 0),
-                                  card_amount: Number(inv.card_paid || 0),
+                                  discount_amount: emptyIfZero(inv.discount_amount),
+                                  cash_amount: emptyIfZero(inv.cash_paid),
+                                  upi_amount: emptyIfZero(inv.upi_paid),
+                                  bank_amount: emptyIfZero(inv.bank_paid),
+                                  card_amount: emptyIfZero(inv.card_paid),
                                   notes: inv.notes || '',
                                 });
                               }}
@@ -642,8 +643,9 @@ function SalesRegisterContent({ activeShop }) {
                 <input
                   type="number"
                   min="0"
+                  placeholder="0"
                   value={editForm.discount_amount}
-                  onChange={(e) => setEditForm({ ...editForm, discount_amount: e.target.value })}
+                  onChange={(e) => setEditForm({ ...editForm, discount_amount: sanitizeNumericInput(e.target.value) })}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2"
                 />
               </div>
@@ -652,8 +654,9 @@ function SalesRegisterContent({ activeShop }) {
                 <input
                   type="number"
                   min="0"
+                  placeholder="0"
                   value={editForm.cash_amount}
-                  onChange={(e) => setEditForm({ ...editForm, cash_amount: e.target.value })}
+                  onChange={(e) => setEditForm({ ...editForm, cash_amount: sanitizeNumericInput(e.target.value) })}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2"
                 />
               </div>
@@ -662,8 +665,9 @@ function SalesRegisterContent({ activeShop }) {
                 <input
                   type="number"
                   min="0"
+                  placeholder="0"
                   value={editForm.upi_amount}
-                  onChange={(e) => setEditForm({ ...editForm, upi_amount: e.target.value })}
+                  onChange={(e) => setEditForm({ ...editForm, upi_amount: sanitizeNumericInput(e.target.value) })}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2"
                 />
               </div>
@@ -672,8 +676,9 @@ function SalesRegisterContent({ activeShop }) {
                 <input
                   type="number"
                   min="0"
+                  placeholder="0"
                   value={editForm.card_amount}
-                  onChange={(e) => setEditForm({ ...editForm, card_amount: e.target.value })}
+                  onChange={(e) => setEditForm({ ...editForm, card_amount: sanitizeNumericInput(e.target.value) })}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2"
                 />
               </div>

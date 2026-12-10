@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
+import { emptyIfZero, sanitizeNumericInput } from '../utils/numericInput';
 import { useLanguage } from '../i18n/LanguageContext';
 import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
 
@@ -1000,8 +1001,9 @@ function StaffManagementContent({ profile, activeShop }) {
                     <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Base Salary (₹)")}</label>
                     <input
                       type="number"
+                      placeholder="0.00"
                       value={newStaff.base_salary}
-                      onChange={(e) => setNewStaff({ ...newStaff, base_salary: e.target.value })}
+                      onChange={(e) => setNewStaff({ ...newStaff, base_salary: sanitizeNumericInput(e.target.value) })}
                       className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                     />
                   </div>
@@ -1083,8 +1085,9 @@ function StaffManagementContent({ profile, activeShop }) {
                 <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Base (₹)")}</label>
                 <input
                   type="number"
+                  placeholder="0.00"
                   value={payForm.base_salary}
-                  onChange={(e) => setPayForm({ ...payForm, base_salary: e.target.value })}
+                  onChange={(e) => setPayForm({ ...payForm, base_salary: sanitizeNumericInput(e.target.value) })}
                   className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
                 />
               </div>
@@ -1092,8 +1095,9 @@ function StaffManagementContent({ profile, activeShop }) {
                 <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Advance (₹)")}</label>
                 <input
                   type="number"
+                  placeholder="0.00"
                   value={payForm.advance_amount}
-                  onChange={(e) => setPayForm({ ...payForm, advance_amount: e.target.value })}
+                  onChange={(e) => setPayForm({ ...payForm, advance_amount: sanitizeNumericInput(e.target.value) })}
                   className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
                 />
               </div>
@@ -1101,8 +1105,9 @@ function StaffManagementContent({ profile, activeShop }) {
                 <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Deductions (₹)")}</label>
                 <input
                   type="number"
+                  placeholder="0.00"
                   value={payForm.deductions}
-                  onChange={(e) => setPayForm({ ...payForm, deductions: e.target.value })}
+                  onChange={(e) => setPayForm({ ...payForm, deductions: sanitizeNumericInput(e.target.value) })}
                   className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
                 />
               </div>
@@ -1330,7 +1335,7 @@ function StaffManagementContent({ profile, activeShop }) {
                   required
                   min="1"
                   value={payrollPayForm.amount}
-                  onChange={(e) => setPayrollPayForm({ ...payrollPayForm, amount: e.target.value })}
+                  onChange={(e) => setPayrollPayForm({ ...payrollPayForm, amount: sanitizeNumericInput(e.target.value) })}
                   placeholder="2000"
                   className="w-24 rounded-lg border border-slate-300 px-2.5 py-2"
                 />
@@ -1367,8 +1372,9 @@ function StaffManagementContent({ profile, activeShop }) {
                       <div className="flex items-center gap-1">
                         <input
                           type="number"
-                          value={salaryEdits[r.user_id] ?? r.base_salary}
-                          onChange={(e) => setSalaryEdits({ ...salaryEdits, [r.user_id]: e.target.value })}
+                          placeholder="0.00"
+                          value={salaryEdits[r.user_id] ?? emptyIfZero(r.base_salary)}
+                          onChange={(e) => setSalaryEdits({ ...salaryEdits, [r.user_id]: sanitizeNumericInput(e.target.value) })}
                           className="w-24 rounded border border-slate-300 px-2 py-1 text-xs"
                         />
                         <button

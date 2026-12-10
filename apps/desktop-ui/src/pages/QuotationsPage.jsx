@@ -4,6 +4,7 @@ import { ArrowLeft, ArrowRight, FileText, Plus, X } from 'lucide-react';
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
 import { formatINR, formatIndianDate } from '../utils/formatters';
+import { sanitizeNumericInput } from '../utils/numericInput';
 import { useLanguage } from '../i18n/LanguageContext';
 import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
 
@@ -25,7 +26,7 @@ function QuotationsContent({ activeShop }) {
     customer_id: '',
     valid_until: '',
     notes: '',
-    items: [{ variant_id: '', qty: 1, selling_price: 0, gst_rate: 5 }],
+    items: [{ variant_id: '', qty: 1, selling_price: '', gst_rate: '5' }],
   });
 
   const [convertModal, setConvertModal] = useState(null); // quotation object
@@ -291,7 +292,7 @@ function QuotationsContent({ activeShop }) {
                     onChange={(e) =>
                       setQForm((prev) => ({
                         ...prev,
-                        items: prev.items.map((row, i) => (i === idx ? { ...row, selling_price: e.target.value } : row)),
+                        items: prev.items.map((row, i) => (i === idx ? { ...row, selling_price: sanitizeNumericInput(e.target.value) } : row)),
                       }))
                     }
                     className="col-span-3 rounded-lg border border-slate-300 px-2 py-1.5"
@@ -304,7 +305,7 @@ function QuotationsContent({ activeShop }) {
                     onChange={(e) =>
                       setQForm((prev) => ({
                         ...prev,
-                        items: prev.items.map((row, i) => (i === idx ? { ...row, gst_rate: e.target.value } : row)),
+                        items: prev.items.map((row, i) => (i === idx ? { ...row, gst_rate: sanitizeNumericInput(e.target.value) } : row)),
                       }))
                     }
                     className="col-span-2 rounded-lg border border-slate-300 px-2 py-1.5"

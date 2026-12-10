@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
+import { sanitizeNumericInput } from '../utils/numericInput';
 import { useLanguage } from '../i18n/LanguageContext';
 import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
 
@@ -668,11 +669,11 @@ function MastersContent() {
                       </div>
                       <div>
                         <label className="block text-xs font-medium text-slate-700 mb-1">{tr("GST %")}</label>
-                        <input type="number" step="0.01" value={form.gst_rate ?? '5.00'} onChange={(e) => setForm({ ...form, gst_rate: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                        <input type="number" step="0.01" placeholder="5.00" value={form.gst_rate ?? ''} onChange={(e) => setForm({ ...form, gst_rate: sanitizeNumericInput(e.target.value) })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                       </div>
                       <div>
                         <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Warranty (Mo)")}</label>
-                        <input type="number" value={form.warranty_months ?? '12'} onChange={(e) => setForm({ ...form, warranty_months: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                        <input type="number" placeholder="12" value={form.warranty_months ?? ''} onChange={(e) => setForm({ ...form, warranty_months: sanitizeNumericInput(e.target.value, { allowDecimal: false }) })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                       </div>
                     </div>
                     <label className="flex items-center gap-2 text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
@@ -768,15 +769,15 @@ function MastersContent() {
                     <div className="grid grid-cols-3 gap-3">
                       <div>
                         <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Selling Price (₹)")}</label>
-                        <input type="number" required value={form.default_selling_price || ''} onChange={(e) => setForm({ ...form, default_selling_price: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                        <input type="number" required placeholder="0.00" value={form.default_selling_price || ''} onChange={(e) => setForm({ ...form, default_selling_price: sanitizeNumericInput(e.target.value) })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                       </div>
                       <div>
                         <label className="block text-xs font-medium text-slate-700 mb-1">{tr("MRP (₹)")}</label>
-                        <input type="number" value={form.mrp || ''} onChange={(e) => setForm({ ...form, mrp: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                        <input type="number" placeholder="0.00" value={form.mrp || ''} onChange={(e) => setForm({ ...form, mrp: sanitizeNumericInput(e.target.value) })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                       </div>
                       <div>
                         <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Min Alert")}</label>
-                        <input type="number" value={form.min_stock_alert ?? '2'} onChange={(e) => setForm({ ...form, min_stock_alert: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                        <input type="number" placeholder="2" value={form.min_stock_alert ?? ''} onChange={(e) => setForm({ ...form, min_stock_alert: sanitizeNumericInput(e.target.value, { allowDecimal: false }) })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                       </div>
                     </div>
                   </>

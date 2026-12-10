@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
+import { sanitizeNumericInput } from '../utils/numericInput';
 import { useLanguage } from '../i18n/LanguageContext';
 import { STOCK_STRINGS } from '../i18n/stockStrings';
 import BarcodeLabelModal from '../components/stock/BarcodeLabelModal';
@@ -911,8 +912,9 @@ function StockContent({ activeShop }) {
                   <label className="block text-xs font-medium text-slate-700 mb-1">{t.sellingPriceLabel}</label>
                   <input
                     type="number"
+                    placeholder="0.00"
                     value={unitEdit.selling_price}
-                    onChange={(e) => setUnitEdit({ ...unitEdit, selling_price: e.target.value })}
+                    onChange={(e) => setUnitEdit({ ...unitEdit, selling_price: sanitizeNumericInput(e.target.value) })}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                   />
                 </div>
@@ -1121,8 +1123,9 @@ function StockContent({ activeShop }) {
                 <label className="block text-[11px] font-medium text-slate-700 mb-1">{t.purchasePriceLabel}</label>
                 <input
                   type="number"
+                  placeholder="0.00"
                   value={openingForm.purchase_price}
-                  onChange={(e) => setOpeningForm({ ...openingForm, purchase_price: e.target.value })}
+                  onChange={(e) => setOpeningForm({ ...openingForm, purchase_price: sanitizeNumericInput(e.target.value) })}
                   className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
                 />
               </div>
@@ -1130,8 +1133,9 @@ function StockContent({ activeShop }) {
                 <label className="block text-[11px] font-medium text-slate-700 mb-1">{t.gstAmountLabel}</label>
                 <input
                   type="number"
+                  placeholder="0.00"
                   value={openingForm.gst_amount}
-                  onChange={(e) => setOpeningForm({ ...openingForm, gst_amount: e.target.value })}
+                  onChange={(e) => setOpeningForm({ ...openingForm, gst_amount: sanitizeNumericInput(e.target.value) })}
                   className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
                 />
               </div>
@@ -1139,8 +1143,9 @@ function StockContent({ activeShop }) {
                 <label className="block text-[11px] font-medium text-slate-700 mb-1">{t.sellingPriceLabel}</label>
                 <input
                   type="number"
+                  placeholder="0.00"
                   value={openingForm.selling_price}
-                  onChange={(e) => setOpeningForm({ ...openingForm, selling_price: e.target.value })}
+                  onChange={(e) => setOpeningForm({ ...openingForm, selling_price: sanitizeNumericInput(e.target.value) })}
                   className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
                 />
               </div>

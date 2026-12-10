@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AlertCircle, Building2, Landmark, Tags, X } from 'lucide-react';
 import apiClient from '../../api/client';
+import { emptyIfZero, sanitizeNumericInput } from '../../utils/numericInput';
 import { extractFromGstin, INDIAN_STATES_AND_UTS } from '../../utils/indianStates';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { REMAINING_STRINGS } from '../../i18n/remainingStrings';
@@ -22,8 +23,8 @@ const EMPTY_FORM = {
   gstin: '',
   pan: '',
   msme_udyam_no: '',
-  credit_days: 0,
-  opening_balance: 0,
+  credit_days: '',
+  opening_balance: '',
   balance_type: 'PAYABLE',
   bank_details_json: {
     bank_name: '',
@@ -76,8 +77,8 @@ export default function SupplierFormModal({
         gstin: initialSupplier.gstin || '',
         pan: initialSupplier.pan || '',
         msme_udyam_no: initialSupplier.msme_udyam_no || '',
-        credit_days: initialSupplier.credit_days || 0,
-        opening_balance: initialSupplier.opening_balance || 0,
+        credit_days: emptyIfZero(initialSupplier.credit_days),
+        opening_balance: emptyIfZero(initialSupplier.opening_balance),
         balance_type: initialSupplier.balance_type || 'PAYABLE',
         bank_details_json: {
           bank_name: initialSupplier.bank_details_json?.bank_name || '',
@@ -401,8 +402,9 @@ export default function SupplierFormModal({
                 <input
                   type="number"
                   min={0}
+                  placeholder="0"
                   value={form.credit_days}
-                  onChange={(e) => setForm({ ...form, credit_days: e.target.value })}
+                  onChange={(e) => setForm({ ...form, credit_days: sanitizeNumericInput(e.target.value, { allowDecimal: false }) })}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2"
                 />
               </div>
@@ -519,8 +521,9 @@ export default function SupplierFormModal({
                   type="number"
                   min={0}
                   step="0.01"
+                  placeholder="0.00"
                   value={form.opening_balance}
-                  onChange={(e) => setForm({ ...form, opening_balance: e.target.value })}
+                  onChange={(e) => setForm({ ...form, opening_balance: sanitizeNumericInput(e.target.value) })}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2"
                 />
               </div>

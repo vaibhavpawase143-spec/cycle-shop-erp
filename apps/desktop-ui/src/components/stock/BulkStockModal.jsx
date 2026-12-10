@@ -11,6 +11,7 @@ import {
   Zap,
 } from 'lucide-react';
 import apiClient from '../../api/client';
+import { sanitizeNumericInput } from '../../utils/numericInput';
 import { useLanguage } from '../../i18n/LanguageContext';
 
 export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess }) {
@@ -335,8 +336,9 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
                 type="number"
                 min="0"
                 step="0.01"
+                placeholder="0.00"
                 value={purchasePrice}
-                onChange={(e) => setPurchasePrice(e.target.value)}
+                onChange={(e) => setPurchasePrice(sanitizeNumericInput(e.target.value))}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
@@ -349,8 +351,9 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
                 type="number"
                 min="0"
                 step="0.01"
+                placeholder="0.00"
                 value={sellingPrice}
-                onChange={(e) => setSellingPrice(e.target.value)}
+                onChange={(e) => setSellingPrice(sanitizeNumericInput(e.target.value))}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
@@ -363,8 +366,9 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
                 type="number"
                 min="0"
                 step="0.01"
+                placeholder="0.00"
                 value={mrp}
-                onChange={(e) => setMrp(e.target.value)}
+                onChange={(e) => setMrp(sanitizeNumericInput(e.target.value))}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
@@ -430,8 +434,9 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
                   <input
                     type="number"
                     min="0"
+                    placeholder="1"
                     value={startNumber}
-                    onChange={(e) => setStartNumber(e.target.value)}
+                    onChange={(e) => setStartNumber(sanitizeNumericInput(e.target.value, { allowDecimal: false }))}
                     className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
                   />
                 </div>
@@ -443,8 +448,9 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
                     type="number"
                     min="1"
                     max="10"
+                    placeholder="3"
                     value={digits}
-                    onChange={(e) => setDigits(e.target.value)}
+                    onChange={(e) => setDigits(sanitizeNumericInput(e.target.value, { allowDecimal: false }))}
                     className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
                   />
                 </div>
@@ -456,8 +462,9 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
                     type="number"
                     min="1"
                     max="200"
+                    placeholder="1"
                     value={quantity}
-                    onChange={(e) => setQuantity(e.target.value)}
+                    onChange={(e) => setQuantity(sanitizeNumericInput(e.target.value, { allowDecimal: false }))}
                     className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
                   />
                 </div>

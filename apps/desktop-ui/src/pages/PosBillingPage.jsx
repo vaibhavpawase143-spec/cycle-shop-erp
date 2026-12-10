@@ -22,6 +22,7 @@ import { useLanguage } from '../i18n/LanguageContext';
 import { useSettings } from '../context/SettingsContext';
 import { POS_STRINGS } from '../i18n/posStrings';
 import { formatINR } from '../utils/formatters';
+import { sanitizeNumericInput } from '../utils/numericInput';
 import { buildSmsInvoiceUrl, buildWhatsAppInvoiceUrl, parseScannedUnitCode } from '../utils/barcodeAndWhatsapp';
 import InvoicePrintModal from '../components/sales/InvoicePrintModal';
 
@@ -1504,7 +1505,7 @@ function PosBillingContent({ activeShop }) {
                             data-row-price={idx}
                             onKeyDown={handleGenericEnterJump}
                             value={row.selling_price}
-                            onChange={(e) => updateCartRow(idx, { selling_price: e.target.value })}
+                            onChange={(e) => updateCartRow(idx, { selling_price: sanitizeNumericInput(e.target.value) })}
                             className="w-24 rounded border border-slate-300 px-2 py-1.5 font-semibold text-right tabular-nums"
                           />
                         </td>
@@ -1517,7 +1518,7 @@ function PosBillingContent({ activeShop }) {
                             data-pos-nav="true"
                             onKeyDown={handleGenericEnterJump}
                             value={row.item_discount}
-                            onChange={(e) => updateCartRow(idx, { item_discount: e.target.value })}
+                            onChange={(e) => updateCartRow(idx, { item_discount: sanitizeNumericInput(e.target.value) })}
                             className="w-20 rounded border border-slate-300 px-2 py-1.5 text-right tabular-nums"
                           />
                         </td>
@@ -1530,8 +1531,8 @@ function PosBillingContent({ activeShop }) {
                             data-pos-nav="true"
                             onKeyDown={handleGenericEnterJump}
                             disabled={billingMode !== 'GST'}
-                            value={billingMode === 'GST' ? row.gst_rate : '0'}
-                            onChange={(e) => updateCartRow(idx, { gst_rate: e.target.value })}
+                            value={billingMode === 'GST' ? row.gst_rate : ''}
+                            onChange={(e) => updateCartRow(idx, { gst_rate: sanitizeNumericInput(e.target.value) })}
                             className="w-16 rounded border border-slate-300 px-2 py-1.5 text-right tabular-nums disabled:bg-slate-100"
                           />
                         </td>
@@ -1595,7 +1596,7 @@ function PosBillingContent({ activeShop }) {
                     data-pos-nav="true"
                     onKeyDown={handleGenericEnterJump}
                     value={discountValue}
-                    onChange={(e) => setDiscountValue(e.target.value)}
+                    onChange={(e) => setDiscountValue(sanitizeNumericInput(e.target.value))}
                     className="w-20 rounded border border-slate-300 px-2 py-1 text-right tabular-nums"
                   />
                 </div>
@@ -1610,7 +1611,7 @@ function PosBillingContent({ activeShop }) {
                   data-pos-nav="true"
                   onKeyDown={handleGenericEnterJump}
                   value={additionalCharges}
-                  onChange={(e) => setAdditionalCharges(e.target.value)}
+                  onChange={(e) => setAdditionalCharges(sanitizeNumericInput(e.target.value))}
                   className="w-24 rounded border border-slate-300 px-2 py-1 text-right tabular-nums"
                 />
               </div>
@@ -1643,7 +1644,7 @@ function PosBillingContent({ activeShop }) {
                   data-pos-nav="true"
                   onKeyDown={handleGenericEnterJump}
                   value={roundOff}
-                  onChange={(e) => setRoundOff(e.target.value)}
+                  onChange={(e) => setRoundOff(sanitizeNumericInput(e.target.value, { allowNegative: true }))}
                   className="w-24 rounded border border-slate-300 px-2 py-1 text-right tabular-nums"
                 />
               </div>
@@ -1684,7 +1685,7 @@ function PosBillingContent({ activeShop }) {
                   data-pos-nav="true"
                   onKeyDown={handleGenericEnterJump}
                   value={splitPayments.cash_amount}
-                  onChange={(e) => setSplitPayments({ ...splitPayments, cash_amount: e.target.value })}
+                  onChange={(e) => setSplitPayments({ ...splitPayments, cash_amount: sanitizeNumericInput(e.target.value) })}
                   className="w-28 rounded border border-slate-300 px-2 py-1 text-right font-semibold tabular-nums"
                 />
               </div>
@@ -1700,7 +1701,7 @@ function PosBillingContent({ activeShop }) {
                     data-pos-nav="true"
                     onKeyDown={handleGenericEnterJump}
                     value={splitPayments.upi_amount}
-                    onChange={(e) => setSplitPayments({ ...splitPayments, upi_amount: e.target.value })}
+                    onChange={(e) => setSplitPayments({ ...splitPayments, upi_amount: sanitizeNumericInput(e.target.value) })}
                     className="w-28 rounded border border-slate-300 px-2 py-1 text-right font-semibold tabular-nums"
                   />
                 </div>
@@ -1728,7 +1729,7 @@ function PosBillingContent({ activeShop }) {
                     data-pos-nav="true"
                     onKeyDown={handleGenericEnterJump}
                     value={splitPayments.bank_amount}
-                    onChange={(e) => setSplitPayments({ ...splitPayments, bank_amount: e.target.value })}
+                    onChange={(e) => setSplitPayments({ ...splitPayments, bank_amount: sanitizeNumericInput(e.target.value) })}
                     className="w-28 rounded border border-slate-300 px-2 py-1 text-right font-semibold tabular-nums"
                   />
                 </div>
@@ -1757,7 +1758,7 @@ function PosBillingContent({ activeShop }) {
                     data-pos-nav="true"
                     onKeyDown={handleGenericEnterJump}
                     value={advanceAdjusted}
-                    onChange={(e) => setAdvanceAdjusted(e.target.value)}
+                    onChange={(e) => setAdvanceAdjusted(sanitizeNumericInput(e.target.value))}
                     className="w-28 rounded border border-emerald-300 px-2 py-1 text-right font-semibold tabular-nums"
                   />
                 </div>
