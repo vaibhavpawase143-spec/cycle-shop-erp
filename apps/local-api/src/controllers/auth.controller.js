@@ -532,8 +532,10 @@ async function getMe(req, res) {
 
       const shopsRes = await client.query(
         `SELECT s.id, s.name, s.code AS shop_code, s.shop_type, s.gst_status, s.gstin, s.state, s.state_code,
+                o.full_name AS owner_name,
                 COALESCE(usa.is_default, FALSE) AS is_default
          FROM shops s
+         LEFT JOIN owners o ON o.id = s.owner_id
          LEFT JOIN user_shop_access usa ON usa.shop_id = s.id AND usa.user_id = $1
          WHERE s.id = $2 OR s.owner_id = $3
          ORDER BY is_default DESC, s.created_at ASC`,

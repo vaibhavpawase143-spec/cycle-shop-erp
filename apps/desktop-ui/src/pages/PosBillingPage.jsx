@@ -74,6 +74,7 @@ function PosBillingContent({ activeShop }) {
   const [customerOptions, setCustomerOptions] = useState([]);
   const [customerSearchLoading, setCustomerSearchLoading] = useState(false);
   const [customerHighlightIdx, setCustomerHighlightIdx] = useState(0);
+  const [customerDropdownOpen, setCustomerDropdownOpen] = useState(false);
   const [selectedCustomer, setSelectedCustomer] = useState(null);
   const [newCustomer, setNewCustomer] = useState({
     full_name: '',
@@ -183,7 +184,7 @@ function PosBillingContent({ activeShop }) {
   useEffect(() => {
     if (!shopId) return;
     const q = customerQuery.trim();
-    if (!q) {
+    if (!customerDropdownOpen && !q) {
       setCustomerOptions([]);
       setCustomerSearchLoading(false);
       setCustomerHighlightIdx(0);
@@ -202,9 +203,9 @@ function PosBillingContent({ activeShop }) {
       } finally {
         setCustomerSearchLoading(false);
       }
-    }, 150);
+    }, 120);
     return () => clearTimeout(timer);
-  }, [shopId, customerQuery]);
+  }, [shopId, customerQuery, customerDropdownOpen]);
 
   // Helper: Jump focus smoothly to the next enabled field inside the POS form
   function focusNextNavField(currentTarget, offset = 1) {
@@ -569,7 +570,15 @@ function PosBillingContent({ activeShop }) {
   function selectCustomer(c) {
     setSelectedCustomer(c);
     setCustomerMode('existing');
+    setNewCustomer({
+      full_name: c.full_name || '',
+      mobile: c.mobile || '',
+      city: c.city || '',
+      state: c.state || shopState,
+      gstin: c.gstin || '',
+    });
     setCustomerOptions([]);
+    setCustomerDropdownOpen(false);
     setCustomerQuery('');
     focusElementBySelector('[data-row-brand="0"]');
   }
@@ -966,48 +975,112 @@ function PosBillingContent({ activeShop }) {
           {/* Customer Details */}
           <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
             <div className="space-y-2 relative">
-              <input
-                value={customerQuery}
-                onChange={(event) => {
-                  const query = event.target.value;
-                  setCustomerQuery(query);
-                  setSelectedCustomer(null);
-                  setCustomerMode('walkin');
-                  setNewCustomer({ full_name: '', mobile: '', city: '', state: shopState, gstin: '' });
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === 'ArrowDown' && customerOptions.length > 0) {
-                    event.preventDefault();
-                    setCustomerHighlightIdx((index) => Math.min(customerOptions.length - 1, index + 1));
-                  } else if (event.key === 'ArrowUp' && customerOptions.length > 0) {
-                    event.preventDefault();
-                    setCustomerHighlightIdx((index) => Math.max(0, index - 1));
-                  } else if (event.key === 'Enter') {
-                    event.preventDefault();
-                    const picked = customerOptions[customerHighlightIdx] || customerOptions[0];
-                    if (picked) selectCustomer(picked);
-                    else if (customerQuery.trim() && !customerSearchLoading) {
-                      const query = customerQuery.trim();
-                      const isMobile = /^[+0-9][0-9\s-]*$/.test(query);
-                      setNewCustomer({ full_name: isMobile ? '' : query, mobile: isMobile ? query : '', city: '', state: shopState, gstin: '' });
-                      setCustomerMode('new');
-                    }
-                  }
-                }}
-                placeholder="Customer Mobile / Name"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                aria-label="Customer Mobile or Name"
-              />
-              {customerOptions.length > 0 && (
-                <div className="max-h-40 overflow-y-auto rounded-lg border border-slate-200 divide-y divide-slate-100">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    {language === 'mr' ? 'ग्राहकाचे नाव (पर्यायी)' : 'Customer Name (Optional)'}
+                  </label>
+                  <input
+                    data-pos-nav="true"
+                    value={selectedCustomer ? selectedCustomer.full_name : newCustomer.full_name}
+                    onFocus={() => {
+                      setCustomerDropdownOpen(true);
+                      if (!selectedCustomer) setCustomerQuery(newCustomer.full_name || '');
+                    }}
+                    onBlur={() => setTimeout(() => setCustomerDropdownOpen(false), 180)}
+                    onChange={(event) => {
+                      const val = event.target.value;
+                      const nextCust = { ...newCustomer, full_name: val };
+                      setSelectedCustomer(null);
+                      setNewCustomer(nextCust);
+                      setCustomerMode(val.trim() || nextCust.mobile.trim() ? 'new' : 'walkin');
+                      setCustomerQuery(val);
+                      setCustomerDropdownOpen(true);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === 'ArrowDown' && customerOptions.length > 0) {
+                        event.preventDefault();
+                        setCustomerHighlightIdx((index) => Math.min(customerOptions.length - 1, index + 1));
+                      } else if (event.key === 'ArrowUp' && customerOptions.length > 0) {
+                        event.preventDefault();
+                        setCustomerHighlightIdx((index) => Math.max(0, index - 1));
+                      } else if (event.key === 'Enter') {
+                        event.preventDefault();
+                        if (customerDropdownOpen && customerOptions[customerHighlightIdx]) {
+                          selectCustomer(customerOptions[customerHighlightIdx]);
+                        } else {
+                          focusNextNavField(event.currentTarget);
+                        }
+                      }
+                    }}
+                    placeholder={language === 'mr' ? 'नाव शोधा किंवा नवीन टाइप करा...' : 'Search old customer or enter new name...'}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                    aria-label="Customer Name"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    {language === 'mr' ? 'मोबाईल क्रमांक (पर्यायी)' : 'Mobile No. (Optional)'}
+                  </label>
+                  <input
+                    data-pos-nav="true"
+                    value={selectedCustomer ? selectedCustomer.mobile : newCustomer.mobile}
+                    onFocus={() => {
+                      setCustomerDropdownOpen(true);
+                      if (!selectedCustomer) setCustomerQuery(newCustomer.mobile || '');
+                    }}
+                    onBlur={() => setTimeout(() => setCustomerDropdownOpen(false), 180)}
+                    onChange={(event) => {
+                      const val = event.target.value;
+                      const nextCust = { ...newCustomer, mobile: val };
+                      setSelectedCustomer(null);
+                      setNewCustomer(nextCust);
+                      setCustomerMode(nextCust.full_name.trim() || val.trim() ? 'new' : 'walkin');
+                      setCustomerQuery(val);
+                      setCustomerDropdownOpen(true);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === 'ArrowDown' && customerOptions.length > 0) {
+                        event.preventDefault();
+                        setCustomerHighlightIdx((index) => Math.min(customerOptions.length - 1, index + 1));
+                      } else if (event.key === 'ArrowUp' && customerOptions.length > 0) {
+                        event.preventDefault();
+                        setCustomerHighlightIdx((index) => Math.max(0, index - 1));
+                      } else if (event.key === 'Enter') {
+                        event.preventDefault();
+                        if (customerDropdownOpen && customerOptions[customerHighlightIdx]) {
+                          selectCustomer(customerOptions[customerHighlightIdx]);
+                        } else {
+                          focusNextNavField(event.currentTarget);
+                        }
+                      }
+                    }}
+                    placeholder={language === 'mr' ? '१०-अंकी मोबाईल क्र.' : '10-digit mobile number...'}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                    aria-label="Customer Mobile Number"
+                  />
+                </div>
+              </div>
+
+              {customerDropdownOpen && (customerOptions.length > 0 || customerSearchLoading) && (
+                <div className="absolute left-0 right-0 z-20 mt-1 max-h-48 overflow-y-auto rounded-lg border border-slate-300 bg-white shadow-lg divide-y divide-slate-100">
+                  {customerSearchLoading && (
+                    <div className="px-3 py-2 text-[11px] text-slate-500">Searching old customers...</div>
+                  )}
                   {customerOptions.map((customer, index) => (
                     <button
                       key={customer.id}
                       type="button"
-                      onClick={() => selectCustomer(customer)}
-                      className={`flex w-full items-center justify-between px-3 py-2 text-left ${index === customerHighlightIdx ? 'bg-blue-50' : 'hover:bg-blue-50'}`}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        selectCustomer(customer);
+                      }}
+                      className={`flex w-full items-center justify-between px-3 py-2 text-left cursor-pointer ${index === customerHighlightIdx ? 'bg-blue-50' : 'hover:bg-blue-50'}`}
                     >
-                      <span><strong className="text-slate-900">{customer.full_name}</strong> <span className="text-slate-500">({customer.mobile})</span></span>
+                      <span>
+                        <strong className="text-slate-900">{customer.full_name}</strong>{' '}
+                        <span className="text-slate-500 font-mono">({customer.mobile})</span>
+                      </span>
                       <span className="text-[11px]">
                         {Number(customer.current_balance) > 0 && <span className="mr-2 font-semibold text-red-600">Udhar: {formatINR(customer.current_balance)}</span>}
                         {Number(customer.advance_balance) > 0 && <span className="font-semibold text-emerald-700">Advance: {formatINR(customer.advance_balance)}</span>}
@@ -1016,70 +1089,59 @@ function PosBillingContent({ activeShop }) {
                   ))}
                 </div>
               )}
+
               {selectedCustomer && (
                 <div className="flex items-center justify-between gap-3 rounded-lg border border-blue-200 bg-blue-50/50 p-2.5">
                   <div>
-                    <p className="font-bold text-[#0F3D91]">{selectedCustomer.full_name} ({selectedCustomer.mobile})</p>
+                    <p className="font-bold text-[#0F3D91]">
+                      {language === 'mr' ? 'जुना ग्राहक:' : 'Existing Customer:'} {selectedCustomer.full_name} ({selectedCustomer.mobile})
+                    </p>
                     <p className="text-[11px] text-slate-600">{selectedCustomer.state || shopState} &bull; Udhar: <strong>{formatINR(selectedCustomer.current_balance)}</strong> &bull; Advance: <strong>{formatINR(selectedCustomer.advance_balance)}</strong></p>
                   </div>
-                  <button type="button" onClick={() => { setSelectedCustomer(null); setCustomerMode('walkin'); }} className="text-[11px] font-semibold text-[#0F3D91]">Change</button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedCustomer(null);
+                      setCustomerMode('walkin');
+                      setNewCustomer({ full_name: '', mobile: '', city: '', state: shopState, gstin: '' });
+                      setCustomerQuery('');
+                    }}
+                    className="text-[11px] font-semibold text-[#0F3D91] hover:underline cursor-pointer"
+                  >
+                    {language === 'mr' ? 'बदला / वॉक-इन' : 'Clear / Walk-in'}
+                  </button>
                 </div>
               )}
-              {customerQuery.trim() && !customerSearchLoading && customerOptions.length === 0 && !selectedCustomer && customerMode !== 'new' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const query = customerQuery.trim();
-                    const isMobile = /^[+0-9][0-9\s-]*$/.test(query);
-                    setNewCustomer({ full_name: isMobile ? '' : query, mobile: isMobile ? query : '', city: '', state: shopState, gstin: '' });
-                    setCustomerMode('new');
-                  }}
-                  className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 font-semibold text-[#0F3D91]"
-                >
-                  + New Customer
-                </button>
-              )}
-              {!customerQuery.trim() && !selectedCustomer && <p className="text-[11px] text-slate-500">Leave blank for a walk-in customer.</p>}
-            </div>
 
-            {customerMode === 'new' && (
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
-                <input
-                  required
-                  data-pos-nav="true"
-                  onKeyDown={handleGenericEnterJump}
-                  value={newCustomer.full_name}
-                  onChange={(e) => setNewCustomer({ ...newCustomer, full_name: e.target.value })}
-                  placeholder="Customer Name"
-                  className="rounded-lg border border-slate-300 px-2.5 py-2"
-                />
-                <input
-                  required
-                  data-pos-nav="true"
-                  onKeyDown={handleGenericEnterJump}
-                  value={newCustomer.mobile}
-                  onChange={(e) => setNewCustomer({ ...newCustomer, mobile: e.target.value })}
-                  placeholder="Mobile Number"
-                  className="rounded-lg border border-slate-300 px-2.5 py-2"
-                />
-                <input
-                  data-pos-nav="true"
-                  onKeyDown={handleGenericEnterJump}
-                  value={newCustomer.city}
-                  onChange={(e) => setNewCustomer({ ...newCustomer, city: e.target.value })}
-                  placeholder="Village / City (optional)"
-                  className="rounded-lg border border-slate-300 px-2.5 py-2"
-                />
-                <input
-                  data-pos-nav="true"
-                  onKeyDown={handleGenericEnterJump}
-                  value={newCustomer.gstin}
-                  onChange={(e) => setNewCustomer({ ...newCustomer, gstin: e.target.value.toUpperCase() })}
-                  placeholder="GSTIN (optional)"
-                  className="rounded-lg border border-slate-300 px-2.5 py-2 font-mono uppercase"
-                />
-              </div>
-            )}
+              {!selectedCustomer && customerMode === 'new' && (
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 pt-1">
+                  <input
+                    data-pos-nav="true"
+                    onKeyDown={handleGenericEnterJump}
+                    value={newCustomer.city}
+                    onChange={(e) => setNewCustomer({ ...newCustomer, city: e.target.value })}
+                    placeholder="Village / City (optional)"
+                    className="rounded-lg border border-slate-300 px-2.5 py-1.5"
+                  />
+                  <input
+                    data-pos-nav="true"
+                    onKeyDown={handleGenericEnterJump}
+                    value={newCustomer.gstin}
+                    onChange={(e) => setNewCustomer({ ...newCustomer, gstin: e.target.value.toUpperCase() })}
+                    placeholder="Customer GSTIN (optional)"
+                    className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono uppercase"
+                  />
+                </div>
+              )}
+
+              {!selectedCustomer && customerMode === 'walkin' && (
+                <p className="text-[11px] text-slate-500">
+                  {language === 'mr'
+                    ? 'वॉक-इन ग्राहकासाठी रिकामे सोडा किंवा जुन्या ग्राहकासाठी क्लिक/टाइप करा.'
+                    : 'Leave blank for a Walk-in Customer, or click/type above to pick an existing customer or add a new one.'}
+                </p>
+              )}
+            </div>
           </div>
 
           {customBillFields.length > 0 && (

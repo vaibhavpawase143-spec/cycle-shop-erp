@@ -6,11 +6,13 @@ import {
   Cloud,
   CloudOff,
   DatabaseBackup,
+  Download,
   HardDrive,
   Lock,
   RefreshCw,
   ShieldCheck,
   Unlink,
+  Upload,
   X,
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
@@ -56,6 +58,7 @@ function SecurityBackupContent() {
     confirm_token: '',
   });
   const [restorePreview, setRestorePreview] = useState(null);
+  const [uploadedFile, setUploadedFile] = useState({ name: '', base64: '' });
 
   // Audit Log filters
   const [auditFilter, setAuditFilter] = useState({ module_name: '', action_type: '' });
@@ -207,12 +210,49 @@ function SecurityBackupContent() {
     }
   }
 
+  async function handleDownloadBackup(backup) {
+    try {
+      const response = await apiClient.get(`/security/backup/download/${backup.id}`, {
+        responseType: 'blob',
+      });
+      const blob = new Blob([response.data], { type: 'application/octet-stream' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = backup.file_name || 'cyclepro_backup.enc';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+    } catch (err) {
+      notify('error', err.response?.data?.error || tr('Failed to download backup file'));
+    }
+  }
+
+  function handleUploadBackupFile(e) {
+    const file = e.target.files?.[0];
+    if (!file) {
+      setUploadedFile({ name: '', base64: '' });
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || '');
+      const base64 = result.includes(',') ? result.split(',')[1] : '';
+      setUploadedFile({ name: file.name, base64 });
+      setRestorePreview(null);
+    };
+    reader.readAsDataURL(file);
+  }
+
   async function handleRestorePreview() {
-    if (!restoreForm.backup_id) return;
+    if (!restoreForm.backup_id && !uploadedFile.base64) return;
     setFeedback({ type: '', text: '' });
     try {
       const { data } = await apiClient.post('/security/backup/restore', {
-        backup_id: restoreForm.backup_id,
+        backup_id: uploadedFile.base64 ? undefined : restoreForm.backup_id,
+        uploaded_file_name: uploadedFile.base64 ? uploadedFile.name : undefined,
+        uploaded_file_base64: uploadedFile.base64 || undefined,
         restore_mode: restoreForm.restore_mode,
         modules: restoreForm.modules,
         preview: true,
@@ -228,8 +268,14 @@ function SecurityBackupContent() {
     try {
       const { data } = await apiClient.post('/security/backup/restore', {
         ...restoreForm,
+        backup_id: uploadedFile.base64 ? undefined : restoreForm.backup_id,
+        uploaded_file_name: uploadedFile.base64 ? uploadedFile.name : undefined,
+        uploaded_file_base64: uploadedFile.base64 || undefined,
         preview: false,
       });
+      setRestorePreview(null);
+      setUploadedFile({ name: '', base64: '' });
+      setRestoreForm((prev) => ({ ...prev, confirm_token: '' }));
       await loadAll();
       notify(
         'success',
@@ -443,12 +489,13 @@ function SecurityBackupContent() {
                   <th className="px-4 py-3">{tr("Local Status")}</th>
                   <th className="px-4 py-3">{tr("Google Drive Status")}</th>
                   <th className="px-4 py-3">{tr("DR Status")}</th>
+                  <th className="px-4 py-3 text-right">{tr("Download")}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {backups.length === 0 ? (
                   <tr>
-                    <td colSpan={4} className="px-4 py-6 text-center text-slate-500">{tr("Click \"Backup Now (AES-256)\" to create your first encrypted snapshot.")}</td>
+                    <td colSpan={5} className="px-4 py-6 text-center text-slate-500">{tr("Click \"Backup Now (AES-256)\" to create your first encrypted snapshot.")}</td>
                   </tr>
                 ) : (
                   backups.map((b) => (
@@ -483,6 +530,16 @@ function SecurityBackupContent() {
                           {b.dr_test_status}
                         </span>
                       </td>
+                      <td className="px-4 py-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadBackup(b)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0F3D91] hover:bg-blue-50 cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          {tr("Download")}
+                        </button>
+                      </td>
                     </tr>
                   ))
                 )}
@@ -516,6 +573,23 @@ function SecurityBackupContent() {
                   </option>
                 ))}
               </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                {tr("Or Upload Backup File (.enc / .json)")}
+              </label>
+              <label className="flex items-center justify-between gap-2 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-2 text-xs text-slate-700 cursor-pointer hover:bg-slate-100">
+                <span className="inline-flex items-center gap-1.5 truncate">
+                  <Upload className="w-3.5 h-3.5 text-[#0F3D91] shrink-0" />
+                  {uploadedFile.name || tr("Choose .enc or .json backup file...")}
+                </span>
+                <input
+                  type="file"
+                  accept=".enc,.json"
+                  onChange={handleUploadBackupFile}
+                  className="hidden"
+                />
+              </label>
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Restore Mode")}</label>

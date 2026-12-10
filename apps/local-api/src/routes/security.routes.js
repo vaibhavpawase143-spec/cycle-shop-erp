@@ -5,6 +5,7 @@ const {
   createBackupNow,
   autoCloseBackup,
   listBackupLogs,
+  downloadBackup,
   verifyBackupDr,
   restoreBackup,
   listAuditLogs,
@@ -28,6 +29,7 @@ router.get('/status', getSecurityStatus);
 router.post('/backup/now', createBackupNow);
 router.post('/backup/auto-close', autoCloseBackup);
 router.get('/backup/logs', listBackupLogs);
+router.get('/backup/download/:id', downloadBackup);
 router.post('/backup/verify/:id', verifyBackupDr);
 router.post('/backup/restore', restoreBackup);
 router.get('/audit-logs', listAuditLogs);

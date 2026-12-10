@@ -180,12 +180,12 @@ export default function AppShell({ children }) {
           .catch(() => {});
       }
     } catch (err) {
-      if (err.response?.status === 401 || err.response?.status === 403) {
+      if (err.response?.status === 401) {
         localStorage.removeItem('token');
         navigate('/login', { replace: true });
         return;
       }
-      setError(err.response?.data?.error || locale.common.failedLoadWorkspace);
+      setError(err.friendlyMessage || err.response?.data?.error || locale.common.failedLoadWorkspace);
     } finally {
       setLoading(false);
     }
@@ -399,8 +399,8 @@ export default function AppShell({ children }) {
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
       {/* Top Header */}
-      <header className="bg-white border-b border-slate-200 px-6 py-3 flex flex-wrap xl:flex-nowrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3 shrink-0">
+      <header className="sticky top-0 z-30 bg-white border-b border-slate-200 px-4 sm:px-6 py-2.5 flex flex-wrap xl:flex-nowrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3 shrink-0 min-w-0">
           <button
             type="button"
             onClick={() => setMobileNavOpen((v) => !v)}
@@ -409,16 +409,19 @@ export default function AppShell({ children }) {
           >
             {mobileNavOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
           </button>
-          <div className="w-9 h-9 rounded-lg bg-[#0F3D91] text-white flex items-center justify-center shrink-0">
+          <Link
+            to="/dashboard"
+            title={locale.nav?.items?.['/dashboard'] || 'Dashboard'}
+            className="w-9 h-9 rounded-lg bg-[#0F3D91] text-white flex items-center justify-center shrink-0 hover:bg-[#0c3176] transition"
+          >
             <Bike className="w-5 h-5" />
-          </div>
+          </Link>
           <div className="min-w-0">
             <h1 className="text-base font-bold text-slate-900 truncate">
               {activeShop?.name || 'CyclePro India'}
             </h1>
-            <p className="text-xs text-slate-500 whitespace-nowrap">
-              {activeShop?.shop_code} &bull; {profile?.user?.full_name} (
-              {locale.common.roleLabels[profile?.user?.role] || profile?.user?.role})
+            <p className="text-xs text-slate-500 whitespace-nowrap truncate">
+              {activeShop?.shop_code} &bull; {language === 'mr' ? 'मालक' : 'Owner'}: <strong className="text-slate-700">{activeShop?.owner_name || profile?.user?.full_name}</strong> ({profile?.user?.full_name} &bull; {locale.common.roleLabels[profile?.user?.role] || profile?.user?.role})
             </p>
           </div>
         </div>
@@ -642,11 +645,11 @@ export default function AppShell({ children }) {
       )}
 
       {/* Body with Left Sidebar */}
-      <div className="flex-1 flex relative">
+      <div className="flex-1 flex relative min-w-0">
         <aside
           className={`${
             mobileNavOpen ? 'flex fixed inset-y-0 left-0 z-40 shadow-xl w-60' : 'hidden'
-          } md:flex md:static ${
+          } md:flex md:sticky md:top-[61px] md:h-[calc(100vh-61px)] ${
             sidebarCollapsed ? 'md:w-16' : 'md:w-60'
           } shrink-0 bg-white border-r border-slate-200 p-3 flex-col gap-3 overflow-y-auto transition-all duration-200`}
         >
@@ -738,7 +741,7 @@ export default function AppShell({ children }) {
           </div>
         </aside>
 
-        <main className="flex-1 p-6 overflow-x-auto">
+        <main className="flex-1 min-w-0 p-6 overflow-x-auto">
           <div className="max-w-7xl mx-auto">
             {typeof children === 'function'
               ? children({ profile, activeShop, activeFirm, reloadProfile: loadProfile, refreshSyncStatus })

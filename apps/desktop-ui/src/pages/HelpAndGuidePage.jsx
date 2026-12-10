@@ -375,7 +375,7 @@ export default function HelpAndGuidePage() {
                       </div>
                       <button
                         type="button"
-                        onClick={() => setActiveVideo({ title, url: videoUrl })}
+                        onClick={() => setActiveVideo({ title, url: videoUrl, steps, id: mod.id })}
                         className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#0c3176] cursor-pointer shrink-0"
                       >
                         <PlayCircle className="w-3.5 h-3.5" />
@@ -383,13 +383,23 @@ export default function HelpAndGuidePage() {
                       </button>
                     </div>
                   ) : (
-                    <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3 py-2.5 flex items-center gap-2 text-xs text-slate-600">
-                      <Video className="w-4 h-4 text-slate-400 shrink-0" />
-                      <span>
-                        {mr
-                          ? `डेमो व्हिडिओ जोडण्यासाठी तयार आहे (DEMO_VIDEO_${mod.id}_URL) — खालील पायरी-पायरीने मार्गदर्शक वापरा.`
-                          : `Demo video ready to attach (DEMO_VIDEO_${mod.id}_URL) — follow the step-by-step guide below.`}
-                      </span>
+                    <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3 py-2.5 flex items-center justify-between gap-2 text-xs text-slate-600">
+                      <div className="flex items-center gap-2">
+                        <Video className="w-4 h-4 text-slate-400 shrink-0" />
+                        <span>
+                          {mr
+                            ? `डेमो व्हिडिओ जोडण्यासाठी तयार आहे (DEMO_VIDEO_${mod.id}_URL)`
+                            : `Demo video ready to attach (DEMO_VIDEO_${mod.id}_URL)`}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveVideo({ title, url: null, steps, id: mod.id })}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-[#0F3D91] hover:bg-blue-50 cursor-pointer shrink-0"
+                      >
+                        <PlayCircle className="w-3.5 h-3.5" />
+                        {mr ? 'गाईड उघडा' : 'Watch / Preview'}
+                      </button>
                     </div>
                   )}
 
@@ -422,7 +432,12 @@ export default function HelpAndGuidePage() {
 
       {/* Video Player Modal */}
       {activeVideo && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setActiveVideo(null);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4"
+        >
           <div className="bg-white rounded-2xl max-w-3xl w-full overflow-hidden shadow-2xl">
             <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3">
               <h3 className="text-sm font-bold text-slate-900 truncate">{activeVideo.title}</h3>
@@ -434,8 +449,37 @@ export default function HelpAndGuidePage() {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-4 bg-black">
+            <div className="p-4 bg-slate-950">
               {(() => {
+                if (!activeVideo.url) {
+                  return (
+                    <div className="p-6 bg-slate-900 rounded-xl text-white space-y-4">
+                      <div className="flex items-center gap-2 text-amber-300 text-xs font-semibold">
+                        <Video className="w-4 h-4" />
+                        <span>
+                          {mr
+                            ? `बाह्य डेमो व्हिडिओ लिंक अद्याप जोडलेली नाही (DEMO_VIDEO_${activeVideo.id}_URL).`
+                            : `External demo video URL is not attached yet (DEMO_VIDEO_${activeVideo.id}_URL in .env).`}
+                        </span>
+                      </div>
+                      <ol className="space-y-2 text-xs text-slate-200 list-decimal list-inside">
+                        {(activeVideo.steps || []).map((st, idx) => (
+                          <li key={idx}>{st}</li>
+                        ))}
+                      </ol>
+                      <div className="pt-2 flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={handleOpenUserManual}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-bold text-white hover:bg-[#0c3176] cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          {mr ? 'युजर मॅन्युअल PDF उघडा' : 'Open User Manual (PDF)'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }
                 const embed = getEmbedInfo(activeVideo.url);
                 if (embed.kind === 'iframe') {
                   return (
