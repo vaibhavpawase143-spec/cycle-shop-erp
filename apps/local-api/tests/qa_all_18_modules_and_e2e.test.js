@@ -4,7 +4,9 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 
-require(path.resolve(__dirname, '../src/config/paths')).loadAppEnv();
+const { loadAppEnv, getBackupsDir } = require(path.resolve(__dirname, '../src/config/paths'));
+loadAppEnv();
+const bcrypt = require('bcryptjs');
 const pool = require(path.resolve(__dirname, '../src/db/pool'));
 const { runAutoMigrations } = require(path.resolve(__dirname, '../src/db/autoMigrate'));
 
@@ -87,6 +89,7 @@ async function main() {
   const cleanupSaAuditIds = [];
   const qaEmail = `qa-suite-${Date.now()}@example.com`;
   const qaSuffix = String(Date.now()).slice(-6);
+  let resetShopACode = null;
 
   try {
     // Shared actors created in isolated test shops
@@ -1160,9 +1163,117 @@ async function main() {
         return `DoubleSell=${dbl.status}, CrossTenantInv=${crossInv.status}, SuperAdminBlock=${saBlock.status}`;
       }
     );
+
+    // =========================================================================
+    // MODULE 16 (Reset): Owner-Only Safe Transactional Data Clean / Reset
+    // =========================================================================
+    const resetOwnerPass = 'QaReset@123';
+
+    await recordCase(
+      'TC-M16-N2',
+      'M16: Safe Transactional Reset',
+      'Negative',
+      'Reject unauthenticated (401), Staff token (403), wrong confirmation_text (400), and wrong Owner password (401) without deleting data',
+      '401 unauth, 403 staff, 400 bad text, 401 bad password; records untouched',
+      async () => {
+        const me = await apiReq('GET', '/auth/me', { token: ownerAToken });
+        assert.strictEqual(me.status, 200);
+        resetShopACode = me.data.active_shop.shop_code;
+        const ownerHash = await bcrypt.hash(resetOwnerPass, 10);
+        await pool.query('UPDATE users SET password_hash = $1 WHERE id = $2', [ownerHash, me.data.user.id]);
+
+        const unauth = await apiReq('POST', '/settings/reset-transactional-data', {
+          body: { confirmation_text: 'RESET', current_password: resetOwnerPass },
+        });
+        assert.strictEqual(unauth.status, 401);
+
+        const staffTry = await apiReq('POST', '/settings/reset-transactional-data', {
+          token: staffToken,
+          body: { confirmation_text: 'RESET', current_password: 'StaffPassword@1' },
+        });
+        assert.strictEqual(staffTry.status, 403);
+
+        const badText1 = await apiReq('POST', '/settings/reset-transactional-data', {
+          token: ownerAToken,
+          body: { confirmation_text: 'reset', current_password: resetOwnerPass },
+        });
+        assert.strictEqual(badText1.status, 400);
+
+        const badText2 = await apiReq('POST', '/settings/reset-transactional-data', {
+          token: ownerAToken,
+          body: { confirmation_text: '', current_password: resetOwnerPass },
+        });
+        assert.strictEqual(badText2.status, 400);
+
+        const badPass = await apiReq('POST', '/settings/reset-transactional-data', {
+          token: ownerAToken,
+          body: { confirmation_text: 'RESET', current_password: 'WrongPassword!99' },
+        });
+        assert.strictEqual(badPass.status, 401);
+
+        const invCount = await pool.query('SELECT COUNT(*)::int AS c FROM sales_invoices WHERE shop_id = $1', [shopA.id]);
+        assert.ok(invCount.rows[0].c > 0, 'Invoices should remain untouched after failed resets');
+        return `Unauth=${unauth.status}, Staff=${staffTry.status}, BadText=${badText1.status}/${badText2.status}, BadPass=${badPass.status}`;
+      }
+    );
+
+    await recordCase(
+      'TC-M16-P2',
+      'M16: Safe Transactional Reset',
+      'Positive',
+      'Create pre_reset_<shop_code>_*.enc backup, wipe Shop A transactional tables, preserve Shop/Users/Firms/Licenses/Settings, log audit, keep Shop B intact',
+      'HTTP 200, .enc backup created, operational tables=0, master/settings preserved, audit logged, Shop B untouched',
+      async () => {
+        const shopBUnitsBefore = await pool.query('SELECT COUNT(*)::int AS c FROM cycle_units WHERE shop_id = $1', [shopB.id]);
+        assert.ok(shopBUnitsBefore.rows[0].c > 0, 'Expected Shop B to have seeded units');
+
+        const res = await apiReq('POST', '/settings/reset-transactional-data', {
+          token: ownerAToken,
+          body: { confirmation_text: 'RESET', current_password: resetOwnerPass },
+        });
+        assert.strictEqual(res.status, 200, `Reset failed: ${JSON.stringify(res.data)}`);
+        assert.strictEqual(res.data.ok, true);
+        assert.ok(res.data.backup_file && res.data.backup_file.startsWith(`pre_reset_${resetShopACode}_`));
+
+        const encPath = path.join(getBackupsDir(), resetShopACode, res.data.backup_file);
+        assert.ok(fs.existsSync(encPath) && fs.statSync(encPath).size > 32, 'Pre-reset .enc backup file missing');
+
+        for (const tbl of ['sales_invoices', 'cycle_units', 'purchases', 'customers', 'expenses', 'quotations', 'estimations']) {
+          const r = await pool.query(`SELECT COUNT(*)::int AS c FROM ${tbl} WHERE shop_id = $1`, [shopA.id]);
+          assert.strictEqual(r.rows[0].c, 0, `Expected ${tbl} to be 0 after reset`);
+        }
+
+        const shopRow = await pool.query('SELECT id FROM shops WHERE id = $1', [shopA.id]);
+        assert.strictEqual(shopRow.rows.length, 1);
+        const usersRows = await pool.query('SELECT id FROM users WHERE shop_id = $1', [shopA.id]);
+        assert.ok(usersRows.rows.length >= 2, 'Expected Owner + Staff accounts preserved');
+        const firmsRows = await pool.query('SELECT id FROM firms WHERE owner_id = (SELECT owner_id FROM shops WHERE id = $1)', [shopA.id]);
+        assert.ok(firmsRows.rows.length >= 1, 'Expected Firms preserved');
+        const licRows = await pool.query('SELECT id FROM licenses WHERE shop_id = $1', [shopA.id]);
+        assert.ok(licRows.rows.length >= 1, 'Expected License preserved');
+        const setRes = await apiReq('GET', '/settings/shop', { token: ownerAToken });
+        assert.strictEqual(setRes.status, 200);
+        const cfArr = setRes.data.shop_profile?.custom_bill_fields || setRes.data.settings?.custom_bill_fields || setRes.data.shop_settings?.custom_bill_fields;
+        assert.ok(Array.isArray(cfArr) && cfArr.length >= 1, 'Expected custom_bill_fields preserved');
+
+        const auditRes = await pool.query(
+          `SELECT id FROM audit_logs WHERE shop_id = $1 AND action_type = 'TRANSACTIONAL_DATA_RESET'`,
+          [shopA.id]
+        );
+        assert.ok(auditRes.rows.length >= 1, 'Expected TRANSACTIONAL_DATA_RESET in audit_logs');
+
+        const shopBUnitsAfter = await pool.query('SELECT COUNT(*)::int AS c FROM cycle_units WHERE shop_id = $1', [shopB.id]);
+        assert.strictEqual(shopBUnitsAfter.rows[0].c, shopBUnitsBefore.rows[0].c, 'Shop B must remain untouched');
+
+        return `Backup=${res.data.backup_file}, TxTables=0, Users=${usersRows.rows.length}, AuditLogged=true, ShopBIntact=true`;
+      }
+    );
   } finally {
     serverProc.kill();
     fs.rmSync(tmpVaultDir, { recursive: true, force: true });
+    if (resetShopACode) {
+      fs.rmSync(path.join(getBackupsDir(), resetShopACode), { recursive: true, force: true });
+    }
 
     // Clean up all synthetic DB records
     await pool.query('DELETE FROM email_otp_verifications WHERE LOWER(email) = LOWER($1)', [qaEmail]).catch(() => {});
