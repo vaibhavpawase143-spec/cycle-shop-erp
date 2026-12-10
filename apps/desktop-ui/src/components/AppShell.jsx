@@ -25,6 +25,7 @@ import {
   Store,
   Sun,
   Truck,
+  User,
   UserCheck,
   Users,
   Wifi,
@@ -82,6 +83,7 @@ const NAV_GROUPS = [
       { to: '/sync', label: 'Offline Sync', icon: RefreshCw },
       { to: '/license', label: 'License & Plan', icon: KeyRound },
       { to: '/security', label: 'Backup & Security', icon: ShieldCheck, ownerOnly: true },
+      { to: '/profile', label: 'My Profile', icon: User },
       { to: '/settings', label: 'Settings', icon: Settings },
     ],
   },
@@ -114,6 +116,7 @@ export default function AppShell({ children }) {
     });
   }
   const [profile, setProfile] = useState(null);
+  const [myUserProfile, setMyUserProfile] = useState(null);
   const [selectedShopId, setSelectedShopId] = useState('');
   const [activeFirmId, setActiveFirmId] = useState('');
   const [switchingShop, setSwitchingShop] = useState(false);
@@ -127,6 +130,15 @@ export default function AppShell({ children }) {
   const [licenseInfo, setLicenseInfo] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+
+  async function refreshUserProfile() {
+    try {
+      const res = await apiClient.get('/profile');
+      setMyUserProfile(res.data?.profile || null);
+    } catch {
+      // ignore
+    }
+  }
 
   async function refreshLicenseStatus() {
     try {
@@ -217,9 +229,12 @@ export default function AppShell({ children }) {
     }
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('cyclepro:license-updated', refreshLicenseStatus);
+    window.addEventListener('cyclepro:profile-updated', refreshUserProfile);
+    refreshUserProfile();
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('cyclepro:license-updated', refreshLicenseStatus);
+      window.removeEventListener('cyclepro:profile-updated', refreshUserProfile);
     };
   }, [navigate, location.pathname, shopSettings]);
 
@@ -544,6 +559,35 @@ export default function AppShell({ children }) {
             <Languages className="w-3.5 h-3.5 text-[#0F3D91]" />
             English | मराठी
           </button>
+
+          <Link
+            to="/profile"
+            title={language === 'mr' ? 'माझी प्रोफाइल' : 'My Profile'}
+            className="inline-flex items-center gap-2 rounded-full border border-slate-300 bg-white pl-1 pr-2.5 py-0.5 text-xs hover:bg-slate-50 shrink-0"
+          >
+            {myUserProfile?.profile_photo_url ? (
+              <img
+                src={`${(apiClient.defaults.baseURL || 'http://localhost:5000/api').replace(/\/api\/?$/, '')}${myUserProfile.profile_photo_url}`}
+                alt={myUserProfile.name || 'Profile'}
+                className="w-6 h-6 rounded-full object-cover"
+              />
+            ) : (
+              <span className="w-6 h-6 rounded-full bg-[#0F3D91] text-white text-[10px] font-bold flex items-center justify-center">
+                {(myUserProfile?.name || profile?.user?.full_name || 'U').slice(0, 2).toUpperCase()}
+              </span>
+            )}
+            <span className="font-semibold text-slate-800 max-w-[110px] truncate">
+              {myUserProfile?.name || profile?.user?.full_name || 'User'}
+            </span>
+            <span className="rounded-full bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-[#0F3D91]">
+              {profile?.user?.role === 'OWNER' ? 'Owner' : 'Staff'}
+            </span>
+            {activeShop?.code && (
+              <span className="hidden xl:inline font-mono text-[10px] text-slate-500">
+                {activeShop.code}
+              </span>
+            )}
+          </Link>
 
           <button
             type="button"

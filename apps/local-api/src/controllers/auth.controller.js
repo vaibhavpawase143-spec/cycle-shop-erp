@@ -410,7 +410,7 @@ async function login(req, res) {
 
     await client.query(
       `UPDATE users
-       SET failed_attempts = 0, locked_until = NULL, updated_at = NOW()
+       SET failed_attempts = 0, locked_until = NULL, last_login_at = NOW(), updated_at = NOW()
        WHERE id = $1`,
       [userRow.id]
     );

@@ -1,22 +1,27 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import {
   AlertCircle,
   Ban,
   Building2,
+  Camera,
   CheckCircle2,
   ClipboardCheck,
   Copy,
   FileText,
   KeyRound,
+  Lock,
   LogOut,
   MessageCircle,
   Plus,
   RefreshCw,
+  Save,
   Search,
   ShieldCheck,
   ShieldOff,
+  Trash2,
+  X,
 } from 'lucide-react';
 import { useLanguage } from '../i18n/LanguageContext';
 import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
@@ -61,6 +66,13 @@ export default function SuperAdminPage() {
   const [auditLogs, setAuditLogs] = useState([]);
   const [auditActionFilter, setAuditActionFilter] = useState('');
   const [auditSearch, setAuditSearch] = useState('');
+  const [saProfile, setSaProfile] = useState(null);
+  const [saProfileOpen, setSaProfileOpen] = useState(false);
+  const [saProfileForm, setSaProfileForm] = useState({ name: '', email: '' });
+  const [saPassForm, setSaPassForm] = useState({ current_password: '', new_password: '' });
+  const [saProfileMsg, setSaProfileMsg] = useState({ type: '', text: '' });
+  const [saPhotoBusy, setSaPhotoBusy] = useState(false);
+  const saFileRef = useRef(null);
   const [newPlanType, setNewPlanType] = useState('YEARLY');
   const [targetShopId, setTargetShopId] = useState('');
   const [keyNotes, setKeyNotes] = useState('');
@@ -88,7 +100,7 @@ export default function SuperAdminPage() {
   async function loadAll(searchVal = shopSearch, statusVal = shopStatusFilter) {
     setLoading(true);
     try {
-      const [ovRes, shRes, apRes, lkRes, vRes, alRes] = await Promise.all([
+      const [ovRes, shRes, apRes, lkRes, vRes, alRes, profRes] = await Promise.all([
         saClient.get('/super-admin/overview'),
         saClient.get('/super-admin/shops', {
           params: {
@@ -100,6 +112,7 @@ export default function SuperAdminPage() {
         saClient.get('/super-admin/license-keys'),
         saClient.get('/super-admin/vault-summary').catch(() => ({ data: { folders: [] } })),
         saClient.get('/super-admin/audit-logs').catch(() => ({ data: { audit_logs: [] } })),
+        saClient.get('/super-admin/profile').catch(() => ({ data: { profile: null } })),
       ]);
       setOverview(ovRes.data);
       setShops(shRes.data.shops || []);
@@ -107,6 +120,13 @@ export default function SuperAdminPage() {
       setLicenseKeys(lkRes.data.keys || []);
       setVaultFolders(vRes?.data?.folders || []);
       setAuditLogs(alRes?.data?.audit_logs || ovRes.data?.audit_logs || []);
+      if (profRes?.data?.profile) {
+        setSaProfile(profRes.data.profile);
+        setSaProfileForm({
+          name: profRes.data.profile.name || '',
+          email: profRes.data.profile.email || '',
+        });
+      }
     } catch (err) {
       if (err.response?.status === 401 || err.response?.status === 403) {
         handleLogout();
@@ -216,9 +236,32 @@ export default function SuperAdminPage() {
           </div>
 
           <div className="flex items-center gap-3">
-            <span className="text-xs text-slate-300">
-              {adminUser?.full_name || 'Platform Super Admin'} ({adminUser?.email || 'admin@cyclepro.in'})
-            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setSaProfileMsg({ type: '', text: '' });
+                setSaProfileOpen(true);
+              }}
+              className="inline-flex items-center gap-2 rounded-full border border-slate-700 bg-slate-800 pl-1 pr-3 py-1 text-xs text-slate-200 hover:bg-slate-700 cursor-pointer"
+            >
+              {saProfile?.profile_photo_url ? (
+                <img
+                  src={`${API_BASE.replace(/\/api\/?$/, '')}${saProfile.profile_photo_url}`}
+                  alt={saProfile.name || 'Super Admin'}
+                  className="w-6 h-6 rounded-full object-cover"
+                />
+              ) : (
+                <span className="w-6 h-6 rounded-full bg-indigo-600 text-white text-[10px] font-bold flex items-center justify-center">
+                  {(saProfile?.name || adminUser?.full_name || 'SA').slice(0, 2).toUpperCase()}
+                </span>
+              )}
+              <span className="font-semibold">
+                {saProfile?.name || adminUser?.full_name || 'Platform Super Admin'}
+              </span>
+              <span className="rounded-full bg-indigo-500/30 px-1.5 py-0.5 text-[10px] font-bold text-indigo-200">
+                SUPER_ADMIN
+              </span>
+            </button>
             <button
               type="button"
               onClick={() => loadAll()}
@@ -844,6 +887,230 @@ export default function SuperAdminPage() {
           </div>
         )}
       </main>
+
+      {saProfileOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+          <div className="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl space-y-5 text-xs">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">Super Admin Profile</h3>
+                <p className="text-[11px] text-slate-500">Platform governance account &amp; photo settings</p>
+              </div>
+              <button type="button" onClick={() => setSaProfileOpen(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {saProfileMsg.text && (
+              <div
+                className={`flex items-center gap-2 rounded-lg border p-2.5 ${
+                  saProfileMsg.type === 'error'
+                    ? 'border-red-200 bg-red-50 text-red-700'
+                    : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                }`}
+              >
+                {saProfileMsg.type === 'error' ? <AlertCircle className="w-4 h-4 shrink-0" /> : <CheckCircle2 className="w-4 h-4 shrink-0" />}
+                <span>{saProfileMsg.text}</span>
+              </div>
+            )}
+
+            {/* Photo Upload */}
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+              <div className="flex items-center gap-3">
+                {saProfile?.profile_photo_url ? (
+                  <img
+                    src={`${API_BASE.replace(/\/api\/?$/, '')}${saProfile.profile_photo_url}`}
+                    alt={saProfile.name || 'Super Admin'}
+                    className="w-14 h-14 rounded-full object-cover border-2 border-indigo-500"
+                  />
+                ) : (
+                  <div className="w-14 h-14 rounded-full bg-indigo-600 text-white font-bold text-base flex items-center justify-center">
+                    {(saProfile?.name || 'SA').slice(0, 2).toUpperCase()}
+                  </div>
+                )}
+                <div>
+                  <span className="inline-block rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-bold text-indigo-800">
+                    SUPER_ADMIN
+                  </span>
+                  <p className="text-[11px] text-slate-500 mt-1">JPG, PNG, WEBP up to 2 MB</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  ref={saFileRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    e.target.value = '';
+                    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+                      setSaProfileMsg({ type: 'error', text: 'Only JPG, PNG, and WEBP image files are allowed.' });
+                      return;
+                    }
+                    if (file.size > 2 * 1024 * 1024) {
+                      setSaProfileMsg({ type: 'error', text: 'Profile photo must be 2 MB or smaller.' });
+                      return;
+                    }
+                    const fd = new FormData();
+                    fd.append('photo', file);
+                    setSaPhotoBusy(true);
+                    try {
+                      const res = await saClient.post('/super-admin/profile/photo', fd, {
+                        headers: { 'Content-Type': 'multipart/form-data' },
+                      });
+                      setSaProfile((p) => (p ? { ...p, profile_photo_url: res.data.profile_photo_url } : p));
+                      setSaProfileMsg({ type: 'success', text: 'Super Admin photo updated.' });
+                    } catch (err) {
+                      setSaProfileMsg({ type: 'error', text: err.response?.data?.error || 'Photo upload failed' });
+                    } finally {
+                      setSaPhotoBusy(false);
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={saPhotoBusy}
+                  onClick={() => saFileRef.current?.click()}
+                  className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 font-semibold text-white hover:bg-indigo-700 cursor-pointer"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  Upload
+                </button>
+                {saProfile?.profile_photo_url && (
+                  <button
+                    type="button"
+                    disabled={saPhotoBusy}
+                    onClick={async () => {
+                      setSaPhotoBusy(true);
+                      try {
+                        await saClient.delete('/super-admin/profile/photo');
+                        setSaProfile((p) => (p ? { ...p, profile_photo_url: null } : p));
+                        setSaProfileMsg({ type: 'success', text: 'Photo removed.' });
+                      } catch {
+                        setSaProfileMsg({ type: 'error', text: 'Failed to remove photo' });
+                      } finally {
+                        setSaPhotoBusy(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 font-semibold text-red-700 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Governance Counters */}
+            {saProfile?.governance_summary && (
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                  <p className="text-[11px] text-slate-500">Registered Shops</p>
+                  <p className="text-base font-bold text-slate-900">{saProfile.governance_summary.total_registered_shops}</p>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                  <p className="text-[11px] text-slate-500">Active Licenses</p>
+                  <p className="text-base font-bold text-emerald-700">{saProfile.governance_summary.active_licenses}</p>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                  <p className="text-[11px] text-slate-500">Audit Actions</p>
+                  <p className="text-base font-bold text-indigo-700">{saProfile.governance_summary.total_audit_actions}</p>
+                </div>
+              </div>
+            )}
+
+            {/* Edit Name & Email */}
+            <form
+              className="space-y-3 border-t border-slate-200 pt-3"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                try {
+                  const res = await saClient.patch('/super-admin/profile', saProfileForm);
+                  setSaProfile((p) => (p ? { ...p, ...res.data.profile } : res.data.profile));
+                  setSaProfileMsg({ type: 'success', text: 'Super Admin profile updated.' });
+                } catch (err) {
+                  setSaProfileMsg({ type: 'error', text: err.response?.data?.error || 'Update failed' });
+                }
+              }}
+            >
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Admin Name *</label>
+                  <input
+                    type="text"
+                    required
+                    value={saProfileForm.name}
+                    onChange={(e) => setSaProfileForm({ ...saProfileForm, name: e.target.value })}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Email</label>
+                  <input
+                    type="email"
+                    value={saProfileForm.email}
+                    onChange={(e) => setSaProfileForm({ ...saProfileForm, email: e.target.value })}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end">
+                <button type="submit" className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3.5 py-1.5 font-semibold text-white cursor-pointer">
+                  <Save className="w-3.5 h-3.5" /> Save Profile
+                </button>
+              </div>
+            </form>
+
+            {/* Change Password */}
+            <form
+              className="space-y-3 border-t border-slate-200 pt-3"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                try {
+                  await saClient.post('/super-admin/change-password', saPassForm);
+                  setSaPassForm({ current_password: '', new_password: '' });
+                  setSaProfileMsg({ type: 'success', text: 'Super Admin password changed.' });
+                } catch (err) {
+                  setSaProfileMsg({ type: 'error', text: err.response?.data?.error || 'Password change failed' });
+                }
+              }}
+            >
+              <p className="font-bold text-slate-800 flex items-center gap-1.5">
+                <Lock className="w-3.5 h-3.5" /> Change Password
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Current Password *</label>
+                  <input
+                    type="password"
+                    required
+                    value={saPassForm.current_password}
+                    onChange={(e) => setSaPassForm({ ...saPassForm, current_password: e.target.value })}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">New Password (min 6) *</label>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={saPassForm.new_password}
+                    onChange={(e) => setSaPassForm({ ...saPassForm, new_password: e.target.value })}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end">
+                <button type="submit" className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3.5 py-1.5 font-semibold text-white cursor-pointer">
+                  <KeyRound className="w-3.5 h-3.5" /> Update Password
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

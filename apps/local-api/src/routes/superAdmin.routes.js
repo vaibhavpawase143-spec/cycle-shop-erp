@@ -11,8 +11,14 @@ const {
   generateLicenseKey,
   revokeLicenseKey,
   listAuditLogs,
+  getSuperAdminProfile,
+  updateSuperAdminProfile,
+  uploadSuperAdminPhoto,
+  removeSuperAdminPhoto,
+  changeSuperAdminPassword,
 } = require('../controllers/superAdmin.controller');
 const { getSuperAdminVaultSummary } = require('../controllers/vpsVault.controller');
+const { avatarUploadMiddleware } = require('../utils/avatarUpload');
 
 const router = express.Router();
 
@@ -30,5 +36,10 @@ router.post('/license-keys', generateLicenseKey);
 router.patch('/license-keys/:id/revoke', revokeLicenseKey);
 router.get('/vault-summary', getSuperAdminVaultSummary);
 router.get('/audit-logs', listAuditLogs);
+router.get('/profile', getSuperAdminProfile);
+router.patch('/profile', updateSuperAdminProfile);
+router.post('/profile/photo', avatarUploadMiddleware, uploadSuperAdminPhoto);
+router.delete('/profile/photo', removeSuperAdminPhoto);
+router.post('/change-password', changeSuperAdminPassword);
 
 module.exports = router;

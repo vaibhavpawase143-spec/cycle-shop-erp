@@ -16,6 +16,7 @@ export const APP_NAV_LABELS = {
     '/sync': 'Offline Sync',
     '/license': 'License & Plan',
     '/security': 'Backup & Security',
+    '/profile': 'My Profile',
     '/settings': 'Settings',
   },
   mr: {
@@ -35,6 +36,7 @@ export const APP_NAV_LABELS = {
     '/sync': 'ऑफलाइन सिंक',
     '/license': 'परवाना व प्लॅन',
     '/security': 'बॅकअप व सुरक्षा',
+    '/profile': 'माझी प्रोफाइल',
     '/settings': 'सेटिंग्ज',
   },
 };

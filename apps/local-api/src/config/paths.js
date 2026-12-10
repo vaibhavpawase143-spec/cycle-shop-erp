@@ -31,6 +31,10 @@ function getVpsVaultDir() {
   return path.join(getDataDir(), 'vps_vault');
 }
 
+function getAvatarsDir() {
+  return path.join(getDataDir(), 'uploads', 'avatars');
+}
+
 function loadAppEnv() {
   const dataEnv = path.join(getDataDir(), '.env');
   const localEnv = path.join(LOCAL_API_ROOT, '.env');
@@ -48,5 +52,6 @@ module.exports = {
   getBackupsDir,
   getUpdatesDir,
   getVpsVaultDir,
+  getAvatarsDir,
   loadAppEnv,
 };
