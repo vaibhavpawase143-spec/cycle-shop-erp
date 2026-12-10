@@ -385,10 +385,13 @@ body {
 /* Clean browser / Electron window.print() output showing only the active invoice sheet */
 @media print {
   html,
-  body {
+  body,
+  .app-shell-root {
     background: #ffffff !important;
     margin: 0 !important;
     padding: 0 !important;
+    height: auto !important;
+    overflow: visible !important;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }

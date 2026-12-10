@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   BarChart3,
@@ -91,9 +91,27 @@ const NAV_GROUPS = [
   },
 ];
 
+const INITIAL_SHELL_CACHE = {
+  token: null,
+  profile: null,
+  myUserProfile: null,
+  selectedShopId: '',
+  activeFirmId: '',
+  pendingSyncCount: 0,
+  lastSyncedAt: null,
+  autoBackupOnClose: true,
+  licenseInfo: null,
+  sidebarScrollTop: 0,
+};
+let shellCache = { ...INITIAL_SHELL_CACHE };
+
 export default function AppShell({ children }) {
   const navigate = useNavigate();
   const location = useLocation();
+  const mainScrollRef = useRef(null);
+  const sidebarScrollRef = useRef(null);
+  const currentToken = typeof window !== 'undefined' ? localStorage.getItem('token') || null : null;
+  const hasWarmCache = Boolean(currentToken && shellCache.token === currentToken && shellCache.profile);
   const { shopProfile, shopSettings, refreshSettings } = useSettings();
   const { language, locale, toggleLanguage } = useLanguage();
   const { mode, toggleMode } = useTheme();
@@ -117,26 +135,28 @@ export default function AppShell({ children }) {
       return next;
     });
   }
-  const [profile, setProfile] = useState(null);
-  const [myUserProfile, setMyUserProfile] = useState(null);
-  const [selectedShopId, setSelectedShopId] = useState('');
-  const [activeFirmId, setActiveFirmId] = useState('');
+  const [profile, setProfile] = useState(() => (hasWarmCache ? shellCache.profile : null));
+  const [myUserProfile, setMyUserProfile] = useState(() => (hasWarmCache ? shellCache.myUserProfile : null));
+  const [selectedShopId, setSelectedShopId] = useState(() => (hasWarmCache ? shellCache.selectedShopId : ''));
+  const [activeFirmId, setActiveFirmId] = useState(() => (hasWarmCache ? shellCache.activeFirmId : ''));
   const [switchingShop, setSwitchingShop] = useState(false);
   const [switchingFirm, setSwitchingFirm] = useState(false);
-  const [pendingSyncCount, setPendingSyncCount] = useState(0);
-  const [lastSyncedAt, setLastSyncedAt] = useState(null);
+  const [pendingSyncCount, setPendingSyncCount] = useState(() => (hasWarmCache ? shellCache.pendingSyncCount : 0));
+  const [lastSyncedAt, setLastSyncedAt] = useState(() => (hasWarmCache ? shellCache.lastSyncedAt : null));
   const [isOnline, setIsOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
   const [syncingNow, setSyncingNow] = useState(false);
-  const [autoBackupOnClose, setAutoBackupOnClose] = useState(true);
+  const [autoBackupOnClose, setAutoBackupOnClose] = useState(() => (hasWarmCache ? shellCache.autoBackupOnClose : true));
   const [safeExiting, setSafeExiting] = useState(false);
-  const [licenseInfo, setLicenseInfo] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [licenseInfo, setLicenseInfo] = useState(() => (hasWarmCache ? shellCache.licenseInfo : null));
+  const [loading, setLoading] = useState(() => !hasWarmCache);
   const [error, setError] = useState('');
 
   async function refreshUserProfile() {
     try {
       const res = await apiClient.get('/profile');
-      setMyUserProfile(res.data?.profile || null);
+      const next = res.data?.profile || null;
+      setMyUserProfile(next);
+      shellCache.myUserProfile = next;
     } catch {
       // ignore
     }
@@ -146,6 +166,7 @@ export default function AppShell({ children }) {
     try {
       const res = await apiClient.get('/licenses/current');
       setLicenseInfo(res.data);
+      shellCache.licenseInfo = res.data;
     } catch {
       // ignore
     }
@@ -154,9 +175,13 @@ export default function AppShell({ children }) {
   async function refreshSyncStatus() {
     try {
       const res = await apiClient.get('/sync/status');
-      setPendingSyncCount(res.data.pending_count || 0);
-      setLastSyncedAt(res.data.last_synced_at || null);
-      return res.data.pending_count || 0;
+      const cnt = res.data.pending_count || 0;
+      const ts = res.data.last_synced_at || null;
+      setPendingSyncCount(cnt);
+      setLastSyncedAt(ts);
+      shellCache.pendingSyncCount = cnt;
+      shellCache.lastSyncedAt = ts;
+      return cnt;
     } catch {
       return 0;
     }
@@ -165,9 +190,15 @@ export default function AppShell({ children }) {
   async function loadProfile() {
     try {
       const { data } = await apiClient.get('/auth/me');
+      const nextShopId = data.active_shop?.id || '';
+      const nextFirmId = data.active_firm_id || data.firms?.[0]?.id || '';
       setProfile(data);
-      setSelectedShopId(data.active_shop?.id || '');
-      setActiveFirmId(data.active_firm_id || data.firms?.[0]?.id || '');
+      setSelectedShopId(nextShopId);
+      setActiveFirmId(nextFirmId);
+      shellCache.token = localStorage.getItem('token') || null;
+      shellCache.profile = data;
+      shellCache.selectedShopId = nextShopId;
+      shellCache.activeFirmId = nextFirmId;
       setError('');
       await refreshSyncStatus();
       await refreshLicenseStatus();
@@ -175,12 +206,15 @@ export default function AppShell({ children }) {
         apiClient
           .get('/security/status')
           .then((res) => {
-            setAutoBackupOnClose(res.data.auto_backup_on_close ?? true);
+            const val = res.data.auto_backup_on_close ?? true;
+            setAutoBackupOnClose(val);
+            shellCache.autoBackupOnClose = val;
           })
           .catch(() => {});
       }
     } catch (err) {
       if (err.response?.status === 401) {
+        shellCache = { ...INITIAL_SHELL_CACHE };
         localStorage.removeItem('token');
         navigate('/login', { replace: true });
         return;
@@ -190,6 +224,18 @@ export default function AppShell({ children }) {
       setLoading(false);
     }
   }
+
+  useLayoutEffect(() => {
+    if (sidebarScrollRef.current && shellCache.sidebarScrollTop > 0) {
+      sidebarScrollRef.current.scrollTop = shellCache.sidebarScrollTop;
+    }
+  }, [loading]);
+
+  useEffect(() => {
+    if (mainScrollRef.current) {
+      mainScrollRef.current.scrollTo({ top: 0 });
+    }
+  }, [location.pathname, location.search]);
 
   useEffect(() => {
     loadProfile();
@@ -361,6 +407,7 @@ export default function AppShell({ children }) {
   }
 
   function handleLogout() {
+    shellCache = { ...INITIAL_SHELL_CACHE };
     localStorage.removeItem('token');
     navigate('/login', { replace: true });
   }
@@ -397,9 +444,9 @@ export default function AppShell({ children }) {
   const trialDays = profile?.license?.trial_days_remaining ?? 0;
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col overflow-x-hidden">
+    <div className="app-shell-root h-screen overflow-hidden bg-slate-50 flex flex-col">
       {/* Top Header */}
-      <header className="sticky top-0 z-30 w-full bg-white border-b border-slate-200 px-3 lg:px-4 py-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+      <header className="shrink-0 z-30 w-full bg-white border-b border-slate-200 px-3 lg:px-4 py-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
         <div className="flex flex-wrap items-center gap-2.5 min-w-0">
           <div className="flex items-center gap-2 shrink-0 min-w-0">
             <button
@@ -652,7 +699,7 @@ export default function AppShell({ children }) {
 
       {/* Free Trial Demo Company Mode Banner */}
       {!licenseInfo?.is_read_only && licenseInfo?.account_type === 'TRIAL_DEMO' && (
-        <div className="bg-indigo-600 text-white px-6 py-2 text-xs font-semibold flex flex-wrap items-center justify-between gap-2">
+        <div className="shrink-0 bg-indigo-600 text-white px-6 py-2 text-xs font-semibold flex flex-wrap items-center justify-between gap-2">
           <span>
             {locale.common.trialDemo} ({licenseInfo?.days_remaining ?? trialDays} {locale.common.daysLeft}). {locale.common.trialExplore}
           </span>
@@ -667,7 +714,7 @@ export default function AppShell({ children }) {
 
       {/* Red Read-Only Mode Banner when License Expired */}
       {licenseInfo?.is_read_only && (
-        <div className="bg-red-600 text-white px-6 py-2 text-xs font-semibold flex flex-wrap items-center justify-between gap-2">
+        <div className="shrink-0 bg-red-600 text-white px-6 py-2 text-xs font-semibold flex flex-wrap items-center justify-between gap-2">
           <span>
             {locale.common.readOnlyBanner}
           </span>
@@ -681,11 +728,15 @@ export default function AppShell({ children }) {
       )}
 
       {/* Body with Left Sidebar */}
-      <div className="flex-1 flex relative min-w-0">
+      <div className="flex-1 min-h-0 flex relative overflow-hidden">
         <aside
+          ref={sidebarScrollRef}
+          onScroll={(e) => {
+            shellCache.sidebarScrollTop = e.currentTarget.scrollTop;
+          }}
           className={`${
             mobileNavOpen ? 'flex fixed inset-y-0 left-0 z-40 shadow-xl w-60' : 'hidden'
-          } md:flex md:sticky md:top-[61px] md:h-[calc(100vh-61px)] ${
+          } md:flex md:static h-full ${
             sidebarCollapsed ? 'md:w-16' : 'md:w-60'
           } shrink-0 bg-white border-r border-slate-200 p-3 flex-col gap-3 overflow-y-auto transition-all duration-200`}
         >
@@ -777,7 +828,7 @@ export default function AppShell({ children }) {
           </div>
         </aside>
 
-        <main className="flex-1 min-w-0 p-6 overflow-x-auto">
+        <main ref={mainScrollRef} className="flex-1 min-w-0 h-full overflow-y-auto overflow-x-auto p-6">
           <div className="max-w-7xl mx-auto">
             {typeof children === 'function'
               ? children({ profile, activeShop, activeFirm, reloadProfile: loadProfile, refreshSyncStatus })
