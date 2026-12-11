@@ -152,9 +152,33 @@ async function main() {
         });
         assert.strictEqual(conv.status, 200);
         assert.strictEqual(conv.data.shop.account_type, 'REGISTERED');
-        const me = await apiReq('GET', '/auth/me', { token: ownerAToken });
+        const me = await apiReq('GET', '/auth/me', { token: conv.data.token || ownerAToken });
         assert.strictEqual(me.status, 200);
         return `Registered ${conv.data.shop.shop_code}, email_verified=true`;
+      }
+    );
+
+    await recordCase(
+      'TC-M01-SESSION-P',
+      'M1: Auth Session & Route Stability',
+      'Positive',
+      'Verify Free Trial and Registered tokens work across /auth/me, /dashboard/overview, /dashboard/notifications, /sales/invoices, and /settings/shop with zero 401s',
+      'All 5 protected routes return HTTP 200 for both Free Trial and Registered tokens',
+      async () => {
+        const endpoints = [
+          '/auth/me',
+          '/dashboard/overview',
+          '/dashboard/notifications',
+          '/sales/invoices',
+          '/settings/shop',
+        ];
+        for (const ep of endpoints) {
+          const rA = await apiReq('GET', ep, { token: ownerAToken });
+          assert.strictEqual(rA.status, 200, `Registered token failed on ${ep}: ${rA.status}`);
+          const rB = await apiReq('GET', ep, { token: ownerBToken });
+          assert.strictEqual(rB.status, 200, `Trial token failed on ${ep}: ${rB.status}`);
+        }
+        return `Verified=${endpoints.length} endpoints x 2 token types (200 OK, 0x401)`;
       }
     );
 

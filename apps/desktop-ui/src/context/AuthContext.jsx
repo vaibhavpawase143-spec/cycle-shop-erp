@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import apiClient from '../api/client';
 import { clearStoredToken, getStoredToken, setStoredToken } from '../utils/authStorage';
 
@@ -18,10 +18,12 @@ export function AuthProvider({ children }) {
   const [authUser, setAuthUser] = useState(null);
   const [authLoading, setAuthLoading] = useState(() => Boolean(getStoredToken()));
   const [authError, setAuthError] = useState('');
+  const hasUserRef = useRef(false);
 
-  const refreshSession = useCallback(async (explicitToken) => {
+  const refreshSession = useCallback(async (explicitToken, { background = false } = {}) => {
     const activeToken = explicitToken || getStoredToken();
     if (!activeToken) {
+      hasUserRef.current = false;
       setToken(null);
       setAuthUser(null);
       setAuthError('');
@@ -29,22 +31,26 @@ export function AuthProvider({ children }) {
       return null;
     }
 
-    setAuthLoading(true);
+    if (!background && !hasUserRef.current) {
+      setAuthLoading(true);
+    }
     try {
       const { data } = await apiClient.get('/auth/me');
+      hasUserRef.current = true;
       setToken(activeToken);
       setAuthUser(data);
       setAuthError('');
       return data;
     } catch (err) {
       if (err.response?.status === 401) {
+        hasUserRef.current = false;
         clearStoredToken();
         setToken(null);
         setAuthUser(null);
         setAuthError('');
         return null;
       }
-      // Transient network / 500 / 403 error: keep token so user is NOT logged out on refresh
+      // Transient network / 500 / 403 error: keep token & user so user is NOT logged out
       setToken(activeToken);
       setAuthError(err.friendlyMessage || err.response?.data?.error || 'Could not verify session');
       return null;
@@ -67,6 +73,7 @@ export function AuthProvider({ children }) {
     const saved = getStoredToken();
     setToken(saved);
     if (userSnapshot) {
+      hasUserRef.current = true;
       setAuthUser(userSnapshot);
     }
     setAuthError('');
@@ -74,6 +81,7 @@ export function AuthProvider({ children }) {
   }, []);
 
   const logoutSession = useCallback(() => {
+    hasUserRef.current = false;
     clearStoredToken();
     setToken(null);
     setAuthUser(null);

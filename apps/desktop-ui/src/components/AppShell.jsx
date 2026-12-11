@@ -218,9 +218,10 @@ export default function AppShell({ children }) {
       shellCache.selectedShopId = nextShopId;
       shellCache.activeFirmId = nextFirmId;
       setError('');
-      await refreshSyncStatus();
-      await refreshLicenseStatus();
-      await refreshBellAlerts();
+      // Secondary background refreshes must never block or log out the session
+      refreshSyncStatus();
+      refreshLicenseStatus();
+      refreshBellAlerts();
       if (data.user?.role === 'OWNER') {
         apiClient
           .get('/security/status')

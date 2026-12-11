@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const { withShopRls } = require('../middleware/authRls');
+const { JWT_SECRET } = require('../utils/jwtConfig');
 
 const GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
 
@@ -44,10 +45,6 @@ function normalizeGstType(input) {
 }
 
 function signAuthToken({ userId, ownerId, shopId, firmId, role }) {
-  const secret = process.env.JWT_SECRET;
-  if (!secret) {
-    throw new Error('JWT_SECRET is not configured');
-  }
   return jwt.sign(
     {
       user_id: userId,
@@ -57,7 +54,7 @@ function signAuthToken({ userId, ownerId, shopId, firmId, role }) {
       firm_id: firmId,
       role,
     },
-    secret,
+    JWT_SECRET,
     { expiresIn: process.env.JWT_EXPIRES_IN || '12h' }
   );
 }

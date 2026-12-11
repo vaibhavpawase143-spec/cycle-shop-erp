@@ -3,6 +3,7 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const pool = require('../db/pool');
 const { withShopRls } = require('../middleware/authRls');
+const { JWT_SECRET } = require('../utils/jwtConfig');
 const { getUserAccessContext, resolveAuthorizedShopId } = require('../utils/schemaHelpers');
 const {
   EMAIL_REGEX,
@@ -54,10 +55,6 @@ function mapGstRegistrationType(gstStatus) {
 }
 
 function signAuthToken({ userId, ownerId, shopId, firmId, role }) {
-  const secret = process.env.JWT_SECRET;
-  if (!secret) {
-    throw new Error('JWT_SECRET is not configured');
-  }
   return jwt.sign(
     {
       user_id: userId,
@@ -67,7 +64,7 @@ function signAuthToken({ userId, ownerId, shopId, firmId, role }) {
       firm_id: firmId,
       role,
     },
-    secret,
+    JWT_SECRET,
     { expiresIn: process.env.JWT_EXPIRES_IN || '12h' }
   );
 }

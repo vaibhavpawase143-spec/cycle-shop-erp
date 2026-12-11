@@ -1,5 +1,6 @@
 const jwt = require('jsonwebtoken');
 const pool = require('../db/pool');
+const { JWT_SECRET } = require('../utils/jwtConfig');
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -13,18 +14,27 @@ function authenticateJwt(req, res, next) {
   }
 
   const token = authHeader.slice(7).trim();
-  const secret = process.env.JWT_SECRET;
-  if (!secret) {
-    return res.status(500).json({ error: 'JWT_SECRET is not configured' });
-  }
 
   try {
-    const decoded = jwt.verify(token, secret);
+    const decoded = jwt.verify(token, JWT_SECRET);
     const shopId = decoded.shop_id || decoded.shopId;
     if (!shopId || !UUID_REGEX.test(shopId)) {
       return res.status(403).json({ error: 'Token missing valid shop_id claim' });
     }
-    req.user = { ...decoded, shop_id: shopId, shopId };
+    const userId = decoded.user_id || decoded.id || decoded.sub || null;
+    const ownerId = decoded.owner_id || decoded.ownerId || null;
+    const firmId = decoded.firm_id || decoded.firmId || null;
+    req.user = {
+      ...decoded,
+      id: userId,
+      user_id: userId,
+      owner_id: ownerId,
+      shop_id: shopId,
+      shopId,
+      firm_id: firmId,
+      role: decoded.role || 'OWNER',
+      email: decoded.email || null,
+    };
     return next();
   } catch (err) {
     return res.status(401).json({ error: 'Invalid or expired token' });

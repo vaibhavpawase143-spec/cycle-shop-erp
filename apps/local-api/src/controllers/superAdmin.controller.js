@@ -3,6 +3,7 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const pool = require('../db/pool');
 const { saveAvatarFile, deleteAvatarFile } = require('../utils/avatarUpload');
+const { JWT_SECRET } = require('../utils/jwtConfig');
 
 const PLAN_DEFAULTS = {
   MONTHLY: { prefix: 'MONT', duration_days: 30, max_users: 10, max_devices: 5 },
@@ -17,12 +18,8 @@ function authenticateSuperAdmin(req, res, next) {
     return res.status(401).json({ error: 'Missing Authorization header' });
   }
   const token = authHeader.slice(7).trim();
-  const secret = process.env.JWT_SECRET;
-  if (!secret) {
-    return res.status(500).json({ error: 'JWT_SECRET is not configured' });
-  }
   try {
-    const decoded = jwt.verify(token, secret);
+    const decoded = jwt.verify(token, JWT_SECRET);
     if (decoded.role !== 'SUPER_ADMIN' || !decoded.super_admin_id || decoded.shop_id) {
       return res.status(403).json({ error: 'Forbidden: Super Admin token required (no tenant scope)' });
     }
@@ -74,7 +71,7 @@ async function loginSuperAdmin(req, res) {
         email: admin.email,
         role: 'SUPER_ADMIN',
       },
-      process.env.JWT_SECRET,
+      JWT_SECRET,
       { expiresIn: '8h' }
     );
 
