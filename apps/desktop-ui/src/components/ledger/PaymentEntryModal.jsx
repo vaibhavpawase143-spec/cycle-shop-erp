@@ -1,22 +1,25 @@
 import { useEffect, useState } from 'react';
-import { AlertCircle, ArrowLeftRight, Plus, Trash2, X } from 'lucide-react';
+import { AlertCircle, ArrowLeftRight, CheckCircle2, Plus, Trash2, X } from 'lucide-react';
 import apiClient from '../../api/client';
 import { formatINR, formatIndianDate } from '../../utils/formatters';
 import { useLanguage } from '../../i18n/LanguageContext';
+import { useNotifications } from '../../context/NotificationContext';
 
 export default function PaymentEntryModal({
   open,
   onClose,
   onSaved,
   initialMode = 'RECEIPT', // 'RECEIPT' | 'PAYMENT' | 'CONTRA'
+  initialPartyId = '',
   accounts = [],
   customers = [],
   suppliers = [],
 }) {
   const { language } = useLanguage();
+  const { pushToast } = useNotifications();
   const mr = language === 'mr';
   const [mode, setMode] = useState(initialMode);
-  const [partyId, setPartyId] = useState('');
+  const [partyId, setPartyId] = useState(initialPartyId);
   const [paymentDate, setPaymentDate] = useState(new Date().toISOString().slice(0, 10));
   const [remarks, setRemarks] = useState('');
   const [isAdvance, setIsAdvance] = useState(false);
@@ -29,6 +32,8 @@ export default function PaymentEntryModal({
 
   const [pendingBills, setPendingBills] = useState([]);
   const [selectedBillId, setSelectedBillId] = useState('');
+  const [udharSummary, setUdharSummary] = useState(null);
+  const [loadingUdhar, setLoadingUdhar] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
@@ -36,9 +41,10 @@ export default function PaymentEntryModal({
     if (!open) return;
     setError('');
     setMode(initialMode);
-    setPartyId('');
+    setPartyId(initialPartyId || '');
     setSelectedBillId('');
     setPendingBills([]);
+    setUdharSummary(null);
     setRemarks('');
     setIsAdvance(false);
     setSplitMode(false);
@@ -53,12 +59,13 @@ export default function PaymentEntryModal({
       },
     ]);
     setToAccountId(secondAcc?.id || '');
-  }, [open, initialMode, accounts]);
+  }, [open, initialMode, initialPartyId, accounts]);
 
   useEffect(() => {
     if (!open || mode === 'CONTRA' || !partyId) {
       setPendingBills([]);
       setSelectedBillId('');
+      setUdharSummary(null);
       return;
     }
     const partyType = mode === 'RECEIPT' ? 'CUSTOMER' : 'SUPPLIER';
@@ -66,6 +73,17 @@ export default function PaymentEntryModal({
       .get('/ledger/pending-bills', { params: { partyType, partyId } })
       .then(({ data }) => setPendingBills(data.bills || []))
       .catch(() => setPendingBills([]));
+
+    if (mode === 'RECEIPT') {
+      setLoadingUdhar(true);
+      apiClient
+        .get(`/ledger/customers/${partyId}/udhar-summary`)
+        .then(({ data }) => setUdharSummary(data))
+        .catch(() => setUdharSummary(null))
+        .finally(() => setLoadingUdhar(false));
+    } else {
+      setUdharSummary(null);
+    }
   }, [open, mode, partyId]);
 
   if (!open) return null;
@@ -77,8 +95,46 @@ export default function PaymentEntryModal({
   async function handleSubmit(e) {
     e.preventDefault();
     setError('');
+    const paidNow = splits.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+    if (
+      mode === 'RECEIPT' &&
+      !isAdvance &&
+      udharSummary &&
+      paidNow > Number(udharSummary.total_pending_udhar || 0) + 0.01
+    ) {
+      setError(
+        mr
+          ? `जमा रक्कम (${formatINR(paidNow)}) एकूण थकित उधारापेक्षा (${formatINR(udharSummary.total_pending_udhar)}) जास्त असू शकत नाही.`
+          : `Recovery amount (${formatINR(paidNow)}) cannot exceed total pending Udhar (${formatINR(udharSummary.total_pending_udhar)}).`
+      );
+      return;
+    }
+
     setSubmitting(true);
     try {
+      if (mode === 'RECEIPT' && !isAdvance && splits.length === 1 && !selectedBillId) {
+        const { data } = await apiClient.post('/ledger/udhar-recovery', {
+          customer_id: partyId,
+          amount: Number(splits[0].amount) || 0,
+          payment_mode: splits[0].payment_mode,
+          account_id: splits[0].account_id || undefined,
+          payment_date: paymentDate,
+          reference_number: splits[0].transaction_ref_no || undefined,
+          notes: remarks,
+        });
+        pushToast({
+          type: 'success',
+          title: mr ? 'उधार रक्कम जमा झाली!' : 'Udhar Recovered!',
+          message: mr
+            ? `${formatINR(data.recovered_amount)} जमा • उर्वरित उधार: ${formatINR(data.remaining_udhar)}`
+            : `Recovered ${formatINR(data.recovered_amount)} • Remaining Udhar: ${formatINR(data.remaining_udhar)}`,
+        });
+        window.dispatchEvent(new Event('cyclepro:data-updated'));
+        onSaved?.();
+        onClose();
+        return;
+      }
+
       const paymentType =
         mode === 'CONTRA' ? 'CONTRA' : mode === 'PAYMENT' ? 'PAYMENT' : isAdvance ? 'ADVANCE' : 'RECEIPT';
 
@@ -99,6 +155,12 @@ export default function PaymentEntryModal({
       };
 
       await apiClient.post('/ledger/payments', payload);
+      pushToast({
+        type: 'success',
+        title: mr ? 'व्यवहार जतन झाला!' : 'Transaction Recorded!',
+        message: mr ? `एकूण रक्कम: ${formatINR(paidNow)}` : `Recorded ${formatINR(paidNow)} successfully.`,
+      });
+      window.dispatchEvent(new Event('cyclepro:data-updated'));
       onSaved?.();
       onClose();
     } catch (err) {
@@ -109,13 +171,16 @@ export default function PaymentEntryModal({
   }
 
   const totalSplitAmount = splits.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+  const previousUdhar = Number(udharSummary?.total_pending_udhar || 0);
+  const remainingUdharLive = Math.max(0, previousUdhar - totalSplitAmount);
+  const isOverpayingUdhar = mode === 'RECEIPT' && !isAdvance && udharSummary && totalSplitAmount > previousUdhar + 0.01;
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-4" onClick={onClose}>
       <form
         onSubmit={handleSubmit}
         onClick={(e) => e.stopPropagation()}
-        className="bg-white rounded-2xl border border-slate-200 max-w-xl w-full p-5 space-y-4 shadow-2xl text-xs"
+        className="bg-white rounded-2xl border border-slate-200 max-w-2xl w-full max-h-[92vh] overflow-y-auto p-5 space-y-4 shadow-2xl text-xs"
       >
         <div className="flex items-center justify-between border-b border-slate-200 pb-3">
           <h3 className="text-sm font-bold text-slate-900">{mr ? 'देयक / पावती / आंतर-खाते नोंदवा' : 'Record Payment / Receipt / Contra'}</h3>
@@ -174,6 +239,76 @@ export default function PaymentEntryModal({
                   </option>
                 ))}
               </select>
+            </div>
+          )}
+
+          {mode === 'RECEIPT' && partyId && (
+            <div className="sm:col-span-2 rounded-xl border border-amber-200 bg-amber-50/50 p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-[10px] font-bold uppercase text-amber-800">
+                    {mr ? 'पायरी १: एकूण मागील थकित उधार' : 'Step 1: Total Previous Pending Udhar'}
+                  </p>
+                  <p className="text-lg font-extrabold text-rose-700">
+                    {loadingUdhar ? (mr ? 'लोड होत आहे...' : 'Loading...') : formatINR(previousUdhar)}
+                  </p>
+                </div>
+                {previousUdhar > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => updateSplit(0, { amount: String(previousUdhar) })}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#0F3D91] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    {mr ? 'पूर्ण रक्कम भरा' : 'Full Udhar'} ({formatINR(previousUdhar)})
+                  </button>
+                )}
+              </div>
+
+              {udharSummary?.pending_invoices?.length > 0 && (
+                <div className="bg-white rounded-lg border border-amber-200 overflow-hidden">
+                  <div className="px-2.5 py-1.5 bg-amber-100/60 text-[10px] font-bold uppercase text-amber-900">
+                    {mr ? 'थकित बिले यादी (जुने बिल प्रथम)' : 'All Pending Bills (Oldest First)'}
+                  </div>
+                  <div className="max-h-32 overflow-y-auto">
+                    <table className="w-full text-left text-[11px]">
+                      <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
+                        <tr>
+                          <th className="px-2 py-1">{mr ? 'बिल क्र.' : 'Invoice #'}</th>
+                          <th className="px-2 py-1">{mr ? 'तारीख' : 'Date'}</th>
+                          <th className="px-2 py-1 text-right">{mr ? 'एकूण' : 'Total'}</th>
+                          <th className="px-2 py-1 text-right">{mr ? 'जमा' : 'Paid'}</th>
+                          <th className="px-2 py-1 text-right">{mr ? 'बाकी ₹' : 'Pending ₹'}</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {udharSummary.pending_invoices.map((inv) => (
+                          <tr key={inv.id}>
+                            <td className="px-2 py-1 font-mono font-semibold text-[#0F3D91]">{inv.invoice_number}</td>
+                            <td className="px-2 py-1 text-slate-600">{formatIndianDate(inv.invoice_date)}</td>
+                            <td className="px-2 py-1 text-right">{formatINR(inv.grand_total)}</td>
+                            <td className="px-2 py-1 text-right text-emerald-700">{formatINR(inv.paid_amount)}</td>
+                            <td className="px-2 py-1 text-right font-bold text-rose-700">{formatINR(inv.pending_amount)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {udharSummary?.recent_recoveries?.length > 0 && (
+                <div className="text-[11px] text-slate-600 flex flex-wrap gap-2 items-center">
+                  <span className="font-semibold text-slate-700">
+                    {mr ? 'मागील जमा नोंदी:' : 'Recent Recoveries:'}
+                  </span>
+                  {udharSummary.recent_recoveries.slice(0, 3).map((rec) => (
+                    <span key={rec.id} className="rounded bg-white border border-slate-200 px-2 py-0.5 font-mono">
+                      {formatIndianDate(rec.payment_date)} • {formatINR(rec.amount)} ({rec.payment_mode})
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -370,6 +505,26 @@ export default function PaymentEntryModal({
             className="w-full rounded-lg border border-slate-300 px-3 py-2"
           />
         </div>
+
+        {mode === 'RECEIPT' && partyId && udharSummary && (
+          <div
+            className={`rounded-xl border px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 ${
+              isOverpayingUdhar
+                ? 'border-rose-300 bg-rose-50 text-rose-900'
+                : 'border-emerald-200 bg-emerald-50/70 text-emerald-950'
+            }`}
+          >
+            <span className="font-semibold">
+              {mr ? 'पायरी २: थेट उधार हिशोब' : 'Step 2: Live Udhar Calculation'}
+            </span>
+            <span className="font-mono font-bold">
+              {mr ? 'मागील उधार' : 'Previous'} ({formatINR(previousUdhar)}) − {mr ? 'आता जमा' : 'Paid Now'} ({formatINR(totalSplitAmount)}) ={' '}
+              <span className={remainingUdharLive > 0 ? 'text-rose-700' : 'text-emerald-700'}>
+                {mr ? 'उर्वरित' : 'Remaining'} ({formatINR(remainingUdharLive)})
+              </span>
+            </span>
+          </div>
+        )}
 
         <div className="flex items-center justify-between pt-2 border-t border-slate-200">
           <span className="font-bold text-slate-900">

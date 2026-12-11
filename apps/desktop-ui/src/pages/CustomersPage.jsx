@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   AlertCircle,
   CheckCircle2,
@@ -420,6 +421,12 @@ function CustomersContent({ activeShop }) {
                     {waMessage}
                   </p>
                   <div className="flex justify-end gap-2">
+                    <Link
+                      to={`/ledger?tab=payments&receive=1&customerId=${selectedCustomer.id}`}
+                      className="rounded-lg bg-[#0F3D91] px-3.5 py-1.5 font-semibold text-white hover:bg-[#0c3176]"
+                    >
+                      {tr("+ Receive Udhar")}
+                    </Link>
                     <a
                       href={waLink}
                       target="_blank"

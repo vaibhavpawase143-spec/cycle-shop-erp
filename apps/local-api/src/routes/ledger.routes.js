@@ -14,6 +14,8 @@ router.post('/accounts', controller.createAccount);
 router.put('/accounts/:id', controller.updateAccount);
 
 // Common Payment Entry, Split Payments & Contra Transfers
+router.get('/customers/:id/udhar-summary', controller.getCustomerUdharSummary);
+router.post('/udhar-recovery', controller.recordUdharRecovery);
 router.get('/pending-bills', controller.listPendingBills);
 router.get('/payments', controller.listPayments);
 router.post('/payments', controller.recordPayment);

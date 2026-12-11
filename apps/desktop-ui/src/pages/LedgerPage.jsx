@@ -120,6 +120,7 @@ function LedgerContent({ activeShop }) {
   function refreshAll() {
     loadCoreData();
     loadPayments({ append: false, cursor: null });
+    window.dispatchEvent(new Event('cyclepro:data-updated'));
   }
 
   return (
@@ -372,6 +373,7 @@ function LedgerContent({ activeShop }) {
         onClose={() => setPayModalOpen(false)}
         onSaved={refreshAll}
         initialMode={payModalMode}
+        initialPartyId={searchParams.get('customerId') || ''}
         accounts={accounts}
         customers={customers}
         suppliers={suppliers}

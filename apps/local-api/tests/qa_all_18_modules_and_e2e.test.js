@@ -1334,6 +1334,87 @@ async function main() {
     );
 
     // =========================================================================
+    // MODULE 10 (Udhar): Customer Udhar Summary & FIFO Atomic Recovery Sync
+    // =========================================================================
+    await recordCase(
+      'TC-M10-UDHAR-P',
+      'M10: Udhar Breakdown & FIFO Recovery',
+      'Positive',
+      'Fetch udhar-summary, recover ₹500 via UPI, verify invoice paid_amount FIFO update, reduced Udhar, and Cashbook + Customer Udhar reports',
+      'udhar-summary=200, recovery=201, invoice.paid_amount+=500, Cashbook & Udhar reports synced',
+      async () => {
+        const sumBefore = await apiReq('GET', `/ledger/customers/${e2eCustomerId}/udhar-summary`, {
+          token: ownerAToken,
+        });
+        assert.strictEqual(sumBefore.status, 200);
+        const prevUdhar = Number(sumBefore.data.total_pending_udhar || 0);
+        assert.ok(prevUdhar >= 500, `Expected prevUdhar >= 500, got ${prevUdhar}`);
+        const targetInvBefore = (sumBefore.data.pending_invoices || []).find((i) => i.id === e2eInvoiceId);
+        assert.ok(targetInvBefore, 'Expected e2eInvoiceId in pending_invoices');
+
+        const cbBefore = await apiReq('GET', '/reports/run/ACCOUNTS_FINANCE/daily-cashbook', { token: ownerAToken });
+        const prevCashbookRecoveries = Number(cbBefore.data.summary_kpis?.udhar_recoveries || 0);
+
+        const rec = await apiReq('POST', '/ledger/udhar-recovery', {
+          token: ownerAToken,
+          body: {
+            customer_id: e2eCustomerId,
+            amount: 500,
+            payment_mode: 'UPI',
+            notes: 'QA Udhar Recovery FIFO',
+          },
+        });
+        assert.strictEqual(rec.status, 201);
+        assert.strictEqual(Number(rec.data.remaining_udhar), Number((prevUdhar - 500).toFixed(2)));
+
+        const invAfter = await apiReq('GET', `/sales/invoices/${e2eInvoiceId}`, { token: ownerAToken });
+        assert.strictEqual(
+          Number(invAfter.data.invoice.paid_amount),
+          Number(targetInvBefore.paid_amount) + 500
+        );
+
+        const cbAfter = await apiReq('GET', '/reports/run/ACCOUNTS_FINANCE/daily-cashbook', { token: ownerAToken });
+        assert.strictEqual(
+          Number(cbAfter.data.summary_kpis?.udhar_recoveries || 0),
+          prevCashbookRecoveries + 500
+        );
+
+        const udharRep = await apiReq('GET', '/reports/run/ACCOUNTS_FINANCE/customer-receivables', { token: ownerAToken });
+        assert.strictEqual(udharRep.status, 200);
+        const custRow = (udharRep.data.rows || []).find((r) => r.customer_id === e2eCustomerId || r.id === e2eCustomerId);
+        if (custRow) {
+          assert.strictEqual(Number(custRow.pending_balance ?? custRow.current_balance), Number((prevUdhar - 500).toFixed(2)));
+        }
+        return `Prev=${prevUdhar}, Recovered=500, Rem=${rec.data.remaining_udhar}, CashbookUpdated=true`;
+      }
+    );
+
+    await recordCase(
+      'TC-M10-UDHAR-N',
+      'M10: Udhar Breakdown & FIFO Recovery',
+      'Negative',
+      'Reject overpayment (amount > total_pending_udhar -> 400) and cross-shop udhar-summary access (404)',
+      'Overpay=400, CrossShopSummary=404',
+      async () => {
+        const overRec = await apiReq('POST', '/ledger/udhar-recovery', {
+          token: ownerAToken,
+          body: {
+            customer_id: e2eCustomerId,
+            amount: 999999,
+            payment_mode: 'CASH',
+          },
+        });
+        assert.strictEqual(overRec.status, 400);
+
+        const crossSum = await apiReq('GET', `/ledger/customers/${e2eCustomerId}/udhar-summary`, {
+          token: ownerBToken,
+        });
+        assert.strictEqual(crossSum.status, 404);
+        return `Overpay=${overRec.status}, CrossShop=${crossSum.status}`;
+      }
+    );
+
+    // =========================================================================
     // MODULE 16 (Reset): Owner-Only Safe Transactional Data Clean / Reset
     // =========================================================================
     const resetOwnerPass = 'QaReset@123';

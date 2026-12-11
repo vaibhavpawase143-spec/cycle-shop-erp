@@ -254,6 +254,38 @@ async function deleteExpense(req, res) {
   }
 }
 
+async function getCustomerUdharSummary(req, res) {
+  try {
+    const { id } = req.params;
+    if (!UUID_REGEX.test(id)) return res.status(400).json({ error: 'Invalid customer id' });
+    const data = await ledgerService.getCustomerUdharSummary({
+      shopId: req.user.shop_id,
+      customerId: id,
+    });
+    if (!data) return res.status(404).json({ error: 'Customer not found' });
+    return res.json(data);
+  } catch (err) {
+    return handleError(res, err, 'Failed to load customer Udhar summary');
+  }
+}
+
+async function recordUdharRecovery(req, res) {
+  try {
+    const meta = getRequestMeta(req);
+    const data = await ledgerService.recordUdharRecovery({
+      shopId: req.user.shop_id,
+      userId: req.user.user_id,
+      firmId: req.user.firm_id || null,
+      payload: req.body || {},
+      ...meta,
+    });
+    if (!data) return res.status(404).json({ error: 'Customer not found' });
+    return res.status(201).json(data);
+  } catch (err) {
+    return handleError(res, err, 'Failed to record Udhar recovery');
+  }
+}
+
 module.exports = {
   getSummary,
   listAccounts,
@@ -271,4 +303,6 @@ module.exports = {
   getRecurringDueExpenses,
   createExpense,
   deleteExpense,
+  getCustomerUdharSummary,
+  recordUdharRecovery,
 };

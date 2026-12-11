@@ -784,6 +784,39 @@ async function recordPayment({ shopId, userId, firmId, payload, ipAddress, devic
         }
       }
 
+      // FIFO auto-reconciliation when no specific bill was selected for a customer RECEIPT
+      if (paymentType === 'RECEIPT' && allocs.length === 0 && remaining > 0) {
+        const fifoRes = await client.query(
+          `SELECT id, COALESCE(grand_total, total_amount) AS grand_total, paid_amount,
+                  COALESCE(balance_amount, COALESCE(grand_total, total_amount) - paid_amount) AS bal
+           FROM sales_invoices
+           WHERE shop_id = $1
+             AND customer_id = $2
+             AND status NOT IN ('CANCELLED', 'RETURNED')
+             AND COALESCE(balance_amount, COALESCE(grand_total, total_amount) - paid_amount) > 0.01
+           ORDER BY invoice_date ASC, created_at ASC
+           FOR UPDATE`,
+          [shopId, partyId]
+        );
+        for (const inv of fifoRes.rows) {
+          if (remaining <= 0) break;
+          const invBal = toNumber(inv.bal);
+          const applyAmt = Math.min(remaining, invBal);
+          if (applyAmt > 0) {
+            const nextPaid = toNumber(toNumber(inv.paid_amount) + applyAmt);
+            const nextBal = toNumber(Math.max(0, invBal - applyAmt));
+            const nextStatus = nextBal <= 0.01 ? 'PAID' : 'PARTIAL';
+            await client.query(
+              `UPDATE sales_invoices
+               SET paid_amount = $1, balance_amount = $2, payment_status = $3, updated_at = NOW()
+               WHERE id = $4`,
+              [nextPaid, nextBal, nextStatus, inv.id]
+            );
+            remaining = toNumber(remaining - applyAmt);
+          }
+        }
+      }
+
       const hasCustBal = await columnExists(client, 'customers', 'current_balance');
       if (hasCustBal) {
         const custRes = await client.query(
@@ -1760,6 +1793,162 @@ async function deleteExpense({ shopId, userId, expenseId, ipAddress, deviceId })
   });
 }
 
+async function getCustomerUdharSummary({ shopId, customerId }) {
+  return withShopRls(shopId, async (client) => {
+    const custRes = await client.query(
+      `SELECT id,
+              COALESCE(full_name, name) AS name,
+              COALESCE(mobile, phone) AS mobile,
+              COALESCE(current_balance, 0) AS current_balance
+       FROM customers
+       WHERE id = $1 AND shop_id = $2
+       LIMIT 1`,
+      [customerId, shopId]
+    );
+    if (custRes.rows.length === 0) return null;
+    const cust = custRes.rows[0];
+
+    const invRes = await client.query(
+      `SELECT id,
+              COALESCE(invoice_no, invoice_number) AS invoice_number,
+              invoice_date,
+              COALESCE(grand_total, total_amount, 0) AS grand_total,
+              COALESCE(paid_amount, 0) AS paid_amount,
+              COALESCE(balance_amount, COALESCE(grand_total, total_amount, 0) - COALESCE(paid_amount, 0)) AS pending_amount
+       FROM sales_invoices
+       WHERE shop_id = $1
+         AND customer_id = $2
+         AND status NOT IN ('CANCELLED', 'RETURNED')
+         AND COALESCE(balance_amount, COALESCE(grand_total, total_amount, 0) - COALESCE(paid_amount, 0)) > 0.01
+       ORDER BY invoice_date ASC, created_at ASC`,
+      [shopId, customerId]
+    );
+
+    const recRes = await client.query(
+      `SELECT id, payment_no, payment_date, amount, payment_mode, COALESCE(notes, remarks, '') AS notes
+       FROM payments
+       WHERE shop_id = $1
+         AND customer_id = $2
+         AND party_type = 'CUSTOMER'
+         AND payment_type IN ('RECEIPT', 'UDHAR_RECOVERY')
+       ORDER BY payment_date DESC, created_at DESC
+       LIMIT 15`,
+      [shopId, customerId]
+    );
+
+    return {
+      customer: {
+        id: cust.id,
+        name: cust.name,
+        mobile: cust.mobile,
+      },
+      total_pending_udhar: toNumber(cust.current_balance),
+      pending_invoices: invRes.rows.map((r) => ({
+        ...r,
+        grand_total: toNumber(r.grand_total),
+        paid_amount: toNumber(r.paid_amount),
+        pending_amount: toNumber(r.pending_amount),
+      })),
+      recent_recoveries: recRes.rows.map((r) => ({
+        ...r,
+        amount: toNumber(r.amount),
+      })),
+    };
+  });
+}
+
+async function recordUdharRecovery({ shopId, userId, firmId, payload = {}, ipAddress, deviceId }) {
+  const customerId = payload.customer_id || payload.party_id;
+  if (!customerId) {
+    const err = new Error('customer_id is required');
+    err.statusCode = 400;
+    throw err;
+  }
+  const amount = toNumber(payload.amount);
+  if (amount <= 0) {
+    const err = new Error('Recovery amount must be greater than zero');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  let paymentMode = String(payload.payment_mode || 'CASH').trim().toUpperCase();
+  if (paymentMode === 'BANK') paymentMode = 'BANK_TRANSFER';
+  if (!['CASH', 'UPI', 'BANK_TRANSFER', 'CARD'].includes(paymentMode)) {
+    const err = new Error('Invalid payment_mode');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  // Validate customer existence, pending Udhar ceiling, and pick default account if needed
+  const preCheck = await withShopRls(shopId, async (client) => {
+    const custRes = await client.query(
+      `SELECT id, COALESCE(full_name, name) AS name, COALESCE(current_balance, 0) AS current_balance
+       FROM customers
+       WHERE id = $1 AND shop_id = $2
+       LIMIT 1`,
+      [customerId, shopId]
+    );
+    if (custRes.rows.length === 0) return { notFound: true };
+    const cust = custRes.rows[0];
+    const totalPending = toNumber(cust.current_balance);
+    if (amount > totalPending + 0.01) {
+      const err = new Error(
+        `Recovery amount (₹${amount.toFixed(2)}) cannot exceed total pending Udhar (₹${totalPending.toFixed(2)})`
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+
+    let accountId = payload.account_id || null;
+    if (!accountId) {
+      const targetType = paymentMode === 'CASH' ? 'CASH' : paymentMode === 'UPI' ? 'UPI' : 'BANK';
+      const accRes = await client.query(
+        `SELECT id FROM accounts
+         WHERE shop_id = $1 AND is_active = TRUE
+         ORDER BY (account_type = $2) DESC, is_default DESC, created_at ASC
+         LIMIT 1`,
+        [shopId, targetType]
+      );
+      accountId = accRes.rows[0]?.id || null;
+    }
+    return { notFound: false, totalPending, accountId };
+  });
+
+  if (preCheck.notFound) return null;
+
+  const paymentDate = String(payload.payment_date || new Date().toISOString().slice(0, 10)).trim();
+  const payResult = await recordPayment({
+    shopId,
+    userId,
+    firmId,
+    payload: {
+      payment_type: 'RECEIPT',
+      party_type: 'CUSTOMER',
+      party_id: customerId,
+      payment_date: paymentDate,
+      remarks: payload.notes || payload.remarks || `Udhar recovery (${paymentMode})`,
+      splits: [
+        {
+          account_id: preCheck.accountId,
+          payment_mode: paymentMode,
+          amount,
+          transaction_ref_no: payload.reference_number || null,
+        },
+      ],
+    },
+    ipAddress,
+    deviceId,
+  });
+
+  const updatedSummary = await getCustomerUdharSummary({ shopId, customerId });
+  return {
+    recovery: payResult.payments?.[0] || null,
+    recovered_amount: amount,
+    remaining_udhar: updatedSummary?.total_pending_udhar ?? Math.max(0, toNumber(preCheck.totalPending - amount)),
+    summary: updatedSummary,
+  };
+}
+
 module.exports = {
   computeFinancialYear,
   getFinancialYearBounds,
@@ -1779,4 +1968,6 @@ module.exports = {
   getRecurringDueExpenses,
   createExpense,
   deleteExpense,
+  getCustomerUdharSummary,
+  recordUdharRecovery,
 };
