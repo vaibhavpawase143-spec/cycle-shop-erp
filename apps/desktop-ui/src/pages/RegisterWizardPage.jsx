@@ -11,6 +11,7 @@ import {
 import AuthLayout from '../components/AuthLayout';
 import apiClient from '../api/client';
 import { useLanguage } from '../i18n/LanguageContext';
+import { useAuth } from '../context/AuthContext';
 import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
 
 const INDIAN_STATES = [
@@ -42,6 +43,7 @@ const STEPS = ['Owner & OTP', 'Shop & GST', 'Free Trial', 'Ready'];
 
 export default function RegisterWizardPage() {
   const { language } = useLanguage();
+  const { setSessionToken } = useAuth();
   const s = REMAINING_STRINGS[language].register;
   const tr = (value, replacements) => remainingText(s, value, replacements);
   const navigate = useNavigate();
@@ -150,7 +152,7 @@ export default function RegisterWizardPage() {
         state,
         password,
       });
-      localStorage.setItem('token', data.token);
+      setSessionToken(data.token, data);
       setRegisteredShop(data.shop);
       setStep(4);
     } catch (err) {

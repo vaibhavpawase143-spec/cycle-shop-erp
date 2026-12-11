@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { getStoredToken } from '../utils/authStorage';
 
 const apiClient = axios.create({
   baseURL: 'http://localhost:5000/api',
@@ -10,8 +11,9 @@ const apiClient = axios.create({
 
 apiClient.interceptors.request.use(
   (config) => {
-    const token = localStorage.getItem('token');
+    const token = getStoredToken();
     if (token) {
+      config.headers = config.headers || {};
       config.headers.Authorization = `Bearer ${token}`;
     }
     return config;

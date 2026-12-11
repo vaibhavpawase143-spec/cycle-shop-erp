@@ -19,6 +19,7 @@ import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
 import { useLanguage } from '../i18n/LanguageContext';
 import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
+import { setStoredToken } from '../utils/authStorage';
 
 const TABS = [
   { id: 'current', label: 'Current Plan & Limits' },
@@ -526,7 +527,7 @@ function LicenseContent({ reloadProfile }) {
                   email_verification_token: emailVerificationToken,
                 });
                 if (data?.token) {
-                  localStorage.setItem('token', data.token);
+                  setStoredToken(data.token);
                 }
                 setConvertModalOpen(false);
                 await loadLicense();

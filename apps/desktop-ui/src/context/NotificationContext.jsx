@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useState } from 'react';
 import { AlertTriangle, Bell, CheckCircle2, Info, X, XCircle } from 'lucide-react';
 import apiClient from '../api/client';
+import { getStoredToken } from '../utils/authStorage';
 
 const NotificationContext = createContext({
   toasts: [],
@@ -19,7 +20,7 @@ const NotificationContext = createContext({
 
 function getShopStorageSuffix() {
   try {
-    const token = localStorage.getItem('token');
+    const token = getStoredToken();
     if (token) {
       const parts = token.split('.');
       if (parts.length === 3) {
@@ -104,7 +105,7 @@ export function NotificationProvider({ children }) {
   }, []);
 
   const refreshBellAlerts = useCallback(async () => {
-    const token = localStorage.getItem('token');
+    const token = getStoredToken();
     if (!token) {
       setBellAlerts([]);
       return;

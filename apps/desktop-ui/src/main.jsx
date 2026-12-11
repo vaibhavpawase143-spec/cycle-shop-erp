@@ -7,6 +7,7 @@ import { SettingsProvider } from './context/SettingsContext.jsx';
 import { LanguageProvider } from './i18n/LanguageContext.jsx';
 import { ThemeProvider } from './context/ThemeContext.jsx';
 import { NotificationProvider } from './context/NotificationContext.jsx';
+import { AuthProvider } from './context/AuthContext.jsx';
 
 // Prevent accidental value changes when scrolling over focused <input type="number">
 document.addEventListener(
@@ -23,15 +24,17 @@ document.addEventListener(
 createRoot(document.getElementById('root')).render(
   <StrictMode>
     <BrowserRouter>
-      <SettingsProvider>
-        <LanguageProvider>
-          <ThemeProvider>
-            <NotificationProvider>
-              <App />
-            </NotificationProvider>
-          </ThemeProvider>
-        </LanguageProvider>
-      </SettingsProvider>
+      <AuthProvider>
+        <SettingsProvider>
+          <LanguageProvider>
+            <ThemeProvider>
+              <NotificationProvider>
+                <App />
+              </NotificationProvider>
+            </ThemeProvider>
+          </LanguageProvider>
+        </SettingsProvider>
+      </AuthProvider>
     </BrowserRouter>
   </StrictMode>
 );

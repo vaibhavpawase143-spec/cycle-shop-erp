@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import apiClient from '../api/client';
+import { getStoredToken } from '../utils/authStorage';
 
 const CACHE_KEY = 'cyclepro_settings_cache_v1';
 const THEME_STORAGE_KEY = 'cyclepro_theme_override';
@@ -76,7 +77,7 @@ export function SettingsProvider({ children }) {
   }, []);
 
   const refreshSettings = useCallback(async () => {
-    const token = localStorage.getItem('token');
+    const token = getStoredToken();
     if (!token) return;
     setLoading(true);
     try {
@@ -189,7 +190,7 @@ export function SettingsProvider({ children }) {
       userPrefs: optimistic,
     });
 
-    const token = localStorage.getItem('token');
+    const token = getStoredToken();
     if (!token) return optimistic;
 
     try {

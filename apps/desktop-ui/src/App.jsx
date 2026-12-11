@@ -1,4 +1,6 @@
 import { Navigate, Route, Routes } from 'react-router-dom';
+import { useAuth } from './context/AuthContext';
+import { getStoredToken } from './utils/authStorage';
 import LoginPage from './pages/LoginPage';
 import RegisterWizardPage from './pages/RegisterWizardPage';
 import DashboardPage from './pages/DashboardPage';
@@ -26,8 +28,19 @@ import SuperAdminLoginPage from './pages/SuperAdminLoginPage';
 import SuperAdminPage from './pages/SuperAdminPage';
 
 function ProtectedRoute({ children }) {
-  const token = localStorage.getItem('token');
-  if (!token) {
+  const { token, authLoading } = useAuth();
+  const activeToken = token || getStoredToken();
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center bg-slate-50 gap-3 text-slate-600">
+        <div className="w-8 h-8 border-2 border-[#0F3D91] border-t-transparent rounded-full animate-spin" />
+        <p className="text-sm font-medium">Restoring CyclePro ERP session...</p>
+      </div>
+    );
+  }
+
+  if (!activeToken) {
     return <Navigate to="/login" replace />;
   }
   return children;

@@ -4,6 +4,7 @@ import { Lock, Phone, AlertCircle, ArrowRight, CheckCircle2, Sparkles, X } from 
 import AuthLayout from '../components/AuthLayout';
 import apiClient from '../api/client';
 import { useLanguage } from '../i18n/LanguageContext';
+import { useAuth } from '../context/AuthContext';
 import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
 import { playLoginWelcome } from '../utils/audioWelcome';
 
@@ -17,6 +18,7 @@ function getCachedAudioPreferences() {
 
 export default function LoginPage() {
   const { language } = useLanguage();
+  const { setSessionToken } = useAuth();
   const s = REMAINING_STRINGS[language].login;
   const tr = (value, replacements) => remainingText(s, value, replacements);
   const navigate = useNavigate();
@@ -49,7 +51,7 @@ export default function LoginPage() {
     setTrialLoading(true);
     try {
       const { data } = await apiClient.post('/auth/start-free-trial');
-      localStorage.setItem('token', data.token);
+      setSessionToken(data.token, data);
       playLoginWelcome({
         preferences: getCachedAudioPreferences(),
         shopName: data.shop?.name || data.shop?.shop_name || '',
@@ -72,7 +74,7 @@ export default function LoginPage() {
         mobile: mobile.trim(),
         password,
       });
-      localStorage.setItem('token', data.token);
+      setSessionToken(data.token, data);
       playLoginWelcome({
         preferences: getCachedAudioPreferences(),
         shopName: data.shop?.name || data.shop?.shop_name || '',

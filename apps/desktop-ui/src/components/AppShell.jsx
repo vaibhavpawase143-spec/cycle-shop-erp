@@ -41,6 +41,8 @@ import { useSettings } from '../context/SettingsContext';
 import { useLanguage } from '../i18n/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
 import { useNotifications } from '../context/NotificationContext';
+import { useAuth } from '../context/AuthContext';
+import { getStoredToken } from '../utils/authStorage';
 import TechVisionBrand from './TechVisionBrand';
 
 const NAV_GROUPS = [
@@ -114,8 +116,9 @@ export default function AppShell({ children }) {
   const location = useLocation();
   const mainScrollRef = useRef(null);
   const sidebarScrollRef = useRef(null);
-  const currentToken = typeof window !== 'undefined' ? localStorage.getItem('token') || null : null;
+  const currentToken = getStoredToken();
   const hasWarmCache = Boolean(currentToken && shellCache.token === currentToken && shellCache.profile);
+  const { setSessionToken, logoutSession } = useAuth();
   const { shopProfile, shopSettings, refreshSettings } = useSettings();
   const { language, locale, toggleLanguage } = useLanguage();
   const { mode, toggleMode } = useTheme();
@@ -210,7 +213,7 @@ export default function AppShell({ children }) {
       setProfile(data);
       setSelectedShopId(nextShopId);
       setActiveFirmId(nextFirmId);
-      shellCache.token = localStorage.getItem('token') || null;
+      shellCache.token = getStoredToken();
       shellCache.profile = data;
       shellCache.selectedShopId = nextShopId;
       shellCache.activeFirmId = nextFirmId;
@@ -231,7 +234,7 @@ export default function AppShell({ children }) {
     } catch (err) {
       if (err.response?.status === 401) {
         shellCache = { ...INITIAL_SHELL_CACHE };
-        localStorage.removeItem('token');
+        logoutSession();
         navigate('/login', { replace: true });
         return;
       }
@@ -354,7 +357,7 @@ export default function AppShell({ children }) {
       }
     }
     function onPageHide() {
-      const token = localStorage.getItem('token');
+      const token = getStoredToken();
       if (token && autoBackupOnClose && profile?.user?.role === 'OWNER') {
         fetch('http://localhost:5000/api/security/backup/auto-close', {
           method: 'POST',
@@ -395,7 +398,7 @@ export default function AppShell({ children }) {
     setSwitchingShop(true);
     try {
       const { data } = await apiClient.post('/auth/switch-shop', { shop_id: newShopId });
-      localStorage.setItem('token', data.token);
+      setSessionToken(data.token);
       setSelectedShopId(newShopId);
       setActiveFirmId(data.active_firm_id || '');
       await loadProfile();
@@ -412,7 +415,7 @@ export default function AppShell({ children }) {
     setSwitchingFirm(true);
     try {
       const { data } = await apiClient.post('/firms/switch', { firm_id: newFirmId });
-      localStorage.setItem('token', data.token);
+      setSessionToken(data.token);
       setActiveFirmId(data.active_firm_id || newFirmId);
       await loadProfile();
     } catch (err) {
@@ -424,7 +427,7 @@ export default function AppShell({ children }) {
 
   function handleLogout() {
     shellCache = { ...INITIAL_SHELL_CACHE };
-    localStorage.removeItem('token');
+    logoutSession();
     navigate('/login', { replace: true });
   }
 
