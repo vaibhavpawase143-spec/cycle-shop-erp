@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Ban,
   Edit3,
+  Eye,
   FileText,
   IndianRupee,
   LayoutTemplate,
@@ -25,15 +26,20 @@ import { buildSmsInvoiceUrl, buildWhatsAppInvoiceUrl } from '../utils/barcodeAnd
 import { SALES_STRINGS } from '../i18n/salesStrings';
 import { useLanguage } from '../i18n/LanguageContext';
 import InvoicePrintModal from '../components/sales/InvoicePrintModal';
+import QuotationPrintModal from '../components/sales/QuotationPrintModal';
 import SalesReturnModal from '../components/sales/SalesReturnModal';
 import WarrantyCheckDrawer from '../components/sales/WarrantyCheckDrawer';
 
 function SalesRegisterContent({ activeShop }) {
+  const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams] = useSearchParams();
   const [registerTab, setRegisterTab] = useState(
     searchParams.get('tab') === 'estimations' ? 'estimations' : 'invoices'
   );
   const [estimations, setEstimations] = useState([]);
+  const [estPrintData, setEstPrintData] = useState(null);
+  const [estAutoPrint, setEstAutoPrint] = useState(false);
   const { language } = useLanguage();
   const t = SALES_STRINGS[language] || SALES_STRINGS.en;
   const shopId = activeShop?.id || '';
@@ -124,6 +130,14 @@ function SalesRegisterContent({ activeShop }) {
     }, 180);
     return () => clearTimeout(timer);
   }, [loadInvoices]);
+
+  useEffect(() => {
+    const previewId = location.state?.previewInvoiceId;
+    if (previewId && shopId) {
+      handleViewPrint(previewId);
+      navigate(location.pathname + location.search, { replace: true, state: {} });
+    }
+  }, [location.state?.previewInvoiceId, shopId]);
 
   async function handleViewPrint(id) {
     try {
@@ -330,6 +344,38 @@ function SalesRegisterContent({ activeShop }) {
                       </span>
                     </td>
                     <td className="py-3 px-4 text-right space-x-1.5 whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const { data } = await apiClient.get(`/sales/estimations/${est.id}`);
+                            setEstAutoPrint(false);
+                            setEstPrintData(data.estimation || est);
+                          } catch {
+                            setEstAutoPrint(false);
+                            setEstPrintData(est);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      >
+                        <Eye className="w-3 h-3" /> {language === 'mr' ? 'प्रिव्ह्यू' : 'Preview'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const { data } = await apiClient.get(`/sales/estimations/${est.id}`);
+                            setEstAutoPrint(true);
+                            setEstPrintData(data.estimation || est);
+                          } catch {
+                            setEstAutoPrint(true);
+                            setEstPrintData(est);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 font-semibold text-[#0F3D91] hover:bg-blue-100 cursor-pointer"
+                      >
+                        <Printer className="w-3 h-3" /> {language === 'mr' ? 'प्रिंट' : 'Print'}
+                      </button>
                       <a
                         href={buildWhatsAppInvoiceUrl(est, activeShop?.name)}
                         target="_blank"
@@ -532,21 +578,11 @@ function SalesRegisterContent({ activeShop }) {
                           <>
                             <button
                               type="button"
-                              title={t.updateBill}
-                              onClick={() => {
-                                setEditInvoice(inv);
-                                setEditForm({
-                                  discount_amount: emptyIfZero(inv.discount_amount),
-                                  cash_amount: emptyIfZero(inv.cash_paid),
-                                  upi_amount: emptyIfZero(inv.upi_paid),
-                                  bank_amount: emptyIfZero(inv.bank_paid),
-                                  card_amount: emptyIfZero(inv.card_paid),
-                                  notes: inv.notes || '',
-                                });
-                              }}
-                              className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-blue-50 hover:text-[#0F3D91] cursor-pointer"
+                              title={language === 'mr' ? 'बिल संपादित करा' : 'Edit Bill'}
+                              onClick={() => navigate(`/sales/edit/${inv.id}`)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 text-slate-700 hover:bg-blue-50 hover:text-[#0F3D91] font-semibold text-[11px] cursor-pointer"
                             >
-                              <Edit3 className="w-3.5 h-3.5" />
+                              <Edit3 className="w-3 h-3" /> {language === 'mr' ? 'संपादित करा' : 'Edit'}
                             </button>
                             <button
                               type="button"
@@ -599,7 +635,20 @@ function SalesRegisterContent({ activeShop }) {
         </>
       )}
 
-      <InvoicePrintModal open={printOpen} onClose={() => setPrintOpen(false)} invoice={printInvoice} />
+      <InvoicePrintModal
+        open={printOpen}
+        onClose={() => setPrintOpen(false)}
+        invoice={printInvoice}
+        onEdit={
+          printInvoice?.id
+            ? () => {
+                const targetId = printInvoice.id;
+                setPrintOpen(false);
+                navigate(`/sales/edit/${targetId}`);
+              }
+            : null
+        }
+      />
       <SalesReturnModal
         open={returnOpen}
         onClose={() => setReturnOpen(false)}
@@ -809,6 +858,17 @@ function SalesRegisterContent({ activeShop }) {
           </div>
         </div>
       )}
+
+      <QuotationPrintModal
+        open={Boolean(estPrintData)}
+        onClose={() => {
+          setEstPrintData(null);
+          setEstAutoPrint(false);
+        }}
+        data={estPrintData}
+        activeShop={activeShop}
+        autoPrint={estAutoPrint}
+      />
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowLeft,
@@ -24,9 +24,10 @@ import { useSettings } from '../context/SettingsContext';
 import { useNotifications } from '../context/NotificationContext';
 import { POS_STRINGS } from '../i18n/posStrings';
 import { formatINR } from '../utils/formatters';
-import { sanitizeNumericInput } from '../utils/numericInput';
+import { emptyIfZero, sanitizeNumericInput } from '../utils/numericInput';
 import { buildSmsInvoiceUrl, buildWhatsAppInvoiceUrl, parseScannedUnitCode } from '../utils/barcodeAndWhatsapp';
 import InvoicePrintModal from '../components/sales/InvoicePrintModal';
+import QuotationPrintModal from '../components/sales/QuotationPrintModal';
 
 function createEmptyManualRow(billingMode = 'GST') {
   return {
@@ -50,6 +51,8 @@ function createEmptyManualRow(billingMode = 'GST') {
 
 function PosBillingContent({ activeShop }) {
   const navigate = useNavigate();
+  const { id: editInvoiceId } = useParams();
+  const isEditMode = Boolean(editInvoiceId);
   const { language } = useLanguage();
   const { shopSettings } = useSettings();
   const { pushToast } = useNotifications();
@@ -57,6 +60,8 @@ function PosBillingContent({ activeShop }) {
   const [searchParams, setSearchParams] = useSearchParams();
   const shopId = activeShop?.id || '';
   const formRef = useRef(null);
+  const [loadingEditInvoice, setLoadingEditInvoice] = useState(false);
+  const [editingInvoiceUnits, setEditingInvoiceUnits] = useState([]);
   const customBillFields = (shopSettings?.custom_bill_fields || []).filter((field) => field.active !== false);
   const posShortcuts = shopSettings?.ux_preferences?.shortcuts || {};
 
@@ -121,6 +126,8 @@ function PosBillingContent({ activeShop }) {
   const [error, setError] = useState('');
   const [createdInvoice, setCreatedInvoice] = useState(null);
   const [createdEstimate, setCreatedEstimate] = useState(null);
+  const [estimatePreviewData, setEstimatePreviewData] = useState(null);
+  const [estimateAutoPrint, setEstimateAutoPrint] = useState(false);
   const [printOpen, setPrintOpen] = useState(false);
   const [draftPreviewOpen, setDraftPreviewOpen] = useState(false);
 
@@ -135,10 +142,12 @@ function PosBillingContent({ activeShop }) {
           apiClient.get('/settings/invoice-templates').catch(() => ({ data: { templates: [] } })),
         ]);
         const data = nextRes.data;
-        setInvoiceNo(data.next_number || '');
+        if (!isEditMode) {
+          setInvoiceNo(data.next_number || '');
+          const nextMode = data.default_billing_mode || 'GST';
+          setBillingMode(nextMode);
+        }
         setShopState(data.shop_state || 'Maharashtra');
-        const nextMode = data.default_billing_mode || 'GST';
-        setBillingMode(nextMode);
         setAccounts(data.accounts || []);
         setCatalogVariants((varRes.data?.variants || []).filter((v) => v.is_active !== false));
         setMasterBrands((brandRes.data?.brands || []).filter((b) => b.is_active !== false));
@@ -162,12 +171,113 @@ function PosBillingContent({ activeShop }) {
         // ignore
       }
     },
-    [shopId, invoiceType]
+    [shopId, invoiceType, isEditMode]
   );
 
   useEffect(() => {
     loadBillingContext(invoiceType);
-  }, [shopId, invoiceType]);
+  }, [shopId, invoiceType, isEditMode]);
+
+  useEffect(() => {
+    if (!isEditMode || !shopId || !editInvoiceId) return;
+    let active = true;
+    setLoadingEditInvoice(true);
+    apiClient
+      .get(`/sales/invoices/${editInvoiceId}`)
+      .then(({ data }) => {
+        if (!active || !data?.invoice) return;
+        const inv = data.invoice;
+        setInvoiceNo(inv.invoice_no || inv.invoice_number || '');
+        setInvoiceType(inv.invoice_type || 'RETAIL');
+        setBillingMode(inv.billing_mode || 'GST');
+        setDiscountType(inv.discount_type || 'FLAT');
+        setDiscountValue(emptyIfZero(inv.discount_value || inv.discount_amount));
+        setAdditionalCharges(emptyIfZero(inv.additional_charges));
+        setRoundOff(emptyIfZero(inv.round_off));
+        setAdvanceAdjusted(emptyIfZero(inv.advance_adjusted));
+        setCustomFieldValues(inv.custom_field_values || {});
+
+        if (inv.customer_id && inv.customer_name && inv.customer_name !== 'Walk-in Customer') {
+          setCustomerMode('existing');
+          setSelectedCustomer({
+            id: inv.customer_id,
+            full_name: inv.customer_name,
+            mobile: inv.customer_mobile || '',
+            state: inv.customer_state || shopState,
+            current_balance: inv.customer_current_balance || 0,
+          });
+          setCustomerQuery(inv.customer_name);
+        } else {
+          setCustomerMode('walkin');
+          setSelectedCustomer(null);
+          setCustomerQuery('');
+        }
+
+        const invItems = Array.isArray(inv.items) ? inv.items : [];
+        if (invItems.length > 0) {
+          setCart(
+            invItems.map((it, idx) => ({
+              row_key: it.id || `edit-row-${idx}`,
+              cycle_unit_id: it.cycle_unit_id || null,
+              is_manual: !it.cycle_unit_id,
+              brand_name: it.brand_name || 'Showroom Cycle',
+              model_name: it.model_name || 'Complete Bicycle',
+              frame_number: it.frame_number_snapshot || it.frame_number || '',
+              size: it.size || '26T',
+              color: it.color || '',
+              is_electric: Boolean(it.e_cycle_serials_json),
+              battery_no: it.e_cycle_serials_json?.battery_no || '',
+              motor_no: it.e_cycle_serials_json?.motor_no || '',
+              hsn_code: it.hsn_code || '87120010',
+              selling_price: emptyIfZero(it.selling_price),
+              item_discount: emptyIfZero(it.item_discount),
+              gst_rate: String(it.gst_rate ?? 5),
+            }))
+          );
+          setEditingInvoiceUnits(
+            invItems
+              .filter((it) => it.cycle_unit_id)
+              .map((it) => ({
+                id: it.cycle_unit_id,
+                brand_name: it.brand_name || 'Showroom Cycle',
+                model_name: it.model_name || 'Complete Bicycle',
+                frame_number: it.frame_number_snapshot || it.frame_number || '',
+                size: it.size || '26T',
+                color: it.color || '',
+                is_electric: Boolean(it.e_cycle_serials_json),
+                battery_no: it.e_cycle_serials_json?.battery_no || '',
+                motor_no: it.e_cycle_serials_json?.motor_no || '',
+                hsn_code: it.hsn_code || '87120010',
+                selling_price: Number(it.selling_price || 0),
+                default_gst_rate: Number(it.gst_rate ?? 5),
+              }))
+          );
+        }
+
+        const pays = Array.isArray(inv.payments) ? inv.payments : [];
+        const sumMode = (modes) =>
+          pays
+            .filter((p) => modes.includes(String(p.payment_mode || '').toUpperCase()))
+            .reduce((acc, p) => acc + Number(p.amount || 0), 0);
+        setSplitPayments((sp) => ({
+          ...sp,
+          cash_amount: emptyIfZero(sumMode(['CASH'])),
+          upi_amount: emptyIfZero(sumMode(['UPI'])),
+          bank_amount: emptyIfZero(sumMode(['BANK', 'BANK_TRANSFER'])),
+          card_amount: emptyIfZero(sumMode(['CARD'])),
+        }));
+      })
+      .catch((err) => {
+        if (!active) return;
+        setError(err.response?.data?.error || 'Failed to load invoice for editing');
+      })
+      .finally(() => {
+        if (active) setLoadingEditInvoice(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isEditMode, editInvoiceId, shopId]);
 
   useEffect(() => {
     if (!shopId) return;
@@ -176,13 +286,17 @@ function PosBillingContent({ activeShop }) {
         const { data } = await apiClient.get('/sales/available-units', {
           params: { q: frameQuery.trim() || undefined },
         });
-        setAvailableUnits(data.units || []);
+        const fetched = data.units || [];
+        const mergedMap = new Map();
+        editingInvoiceUnits.forEach((u) => mergedMap.set(u.id, u));
+        fetched.forEach((u) => mergedMap.set(u.id, u));
+        setAvailableUnits(Array.from(mergedMap.values()));
       } catch (_err) {
-        setAvailableUnits([]);
+        setAvailableUnits(editingInvoiceUnits);
       }
     }, 150);
     return () => clearTimeout(timer);
-  }, [shopId, frameQuery]);
+  }, [shopId, frameQuery, editingInvoiceUnits]);
 
   useEffect(() => {
     if (!shopId) return;
@@ -727,6 +841,21 @@ function PosBillingContent({ activeShop }) {
         },
       };
 
+      if (isEditMode) {
+        await apiClient.put(`/sales/invoices/${editInvoiceId}`, payload);
+        pushToast({
+          type: 'success',
+          title: language === 'mr' ? 'बिल अपडेट झाले!' : 'Invoice Updated!',
+          message:
+            language === 'mr'
+              ? `${invoiceNo} यशस्वीरित्या अपडेट केले गेले.`
+              : `Invoice ${invoiceNo} updated successfully.`,
+        });
+        window.dispatchEvent(new Event('cyclepro:data-updated'));
+        navigate('/sales', { state: { previewInvoiceId: editInvoiceId } });
+        return;
+      }
+
       const { data } = await apiClient.post('/sales/invoices', payload);
       const detailRes = await apiClient.get(`/sales/invoices/${data.invoice.id}`);
       setCreatedInvoice(detailRes.data.invoice);
@@ -847,6 +976,23 @@ function PosBillingContent({ activeShop }) {
 
   return (
     <div className="space-y-4">
+      {isEditMode && (
+        <div className="bg-amber-50 border border-amber-300 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
+          <span className="font-bold">
+            {language === 'mr'
+              ? `बिल बदलत आहात: ${invoiceNo || '...'}`
+              : `Editing Invoice: ${invoiceNo || '...'}`}
+            {loadingEditInvoice ? ' (Loading...)' : ''}
+          </span>
+          <Link
+            to="/sales"
+            className="rounded-lg border border-amber-400 bg-white px-3 py-1 font-semibold text-amber-900 hover:bg-amber-100"
+          >
+            {language === 'mr' ? 'संपादन रद्द करा' : 'Cancel Edit'}
+          </Link>
+        </div>
+      )}
+
       {/* Top POS Bar */}
       <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
@@ -991,6 +1137,38 @@ function PosBillingContent({ activeShop }) {
             >
               <MessageSquare className="w-3.5 h-3.5" /> SMS
             </a>
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const { data } = await apiClient.get(`/sales/estimations/${createdEstimate.id}`);
+                  setEstimatePreviewData(data.estimation || createdEstimate);
+                  setEstimateAutoPrint(false);
+                } catch {
+                  setEstimatePreviewData(createdEstimate);
+                  setEstimateAutoPrint(false);
+                }
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1 font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              <Eye className="w-3.5 h-3.5" /> {language === 'mr' ? 'प्रिव्ह्यू' : 'Preview'}
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const { data } = await apiClient.get(`/sales/estimations/${createdEstimate.id}`);
+                  setEstimatePreviewData(data.estimation || createdEstimate);
+                  setEstimateAutoPrint(true);
+                } catch {
+                  setEstimatePreviewData(createdEstimate);
+                  setEstimateAutoPrint(true);
+                }
+              }}
+              className="inline-flex items-center gap-1 rounded-lg bg-[#0F3D91] px-3 py-1 font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" /> {language === 'mr' ? 'प्रिंट' : 'Print'}
+            </button>
             <button
               type="button"
               onClick={() => navigate('/sales?tab=estimations')}
@@ -1924,7 +2102,15 @@ function PosBillingContent({ activeShop }) {
                 disabled={submitting || activeRows.length === 0}
                 className="sm:col-span-1 w-full rounded-xl bg-[#0F3D91] py-2.5 text-xs font-bold text-white hover:bg-[#0c3176] disabled:opacity-50 cursor-pointer"
               >
-                {submitting ? 'Saving...' : `Save & Print Bill (${posShortcuts.save_print || 'F4'})`}
+                {submitting
+                  ? language === 'mr'
+                    ? 'जतन होत आहे...'
+                    : 'Saving...'
+                  : isEditMode
+                  ? language === 'mr'
+                    ? 'बिल अपडेट करा (Update Invoice)'
+                    : 'Update Invoice'
+                  : `Save & Print Bill (${posShortcuts.save_print || 'F4'})`}
               </button>
             </div>
           </div>
@@ -2049,6 +2235,17 @@ function PosBillingContent({ activeShop }) {
               }
             : null
         }
+      />
+
+      <QuotationPrintModal
+        open={Boolean(estimatePreviewData)}
+        onClose={() => {
+          setEstimatePreviewData(null);
+          setEstimateAutoPrint(false);
+        }}
+        data={estimatePreviewData}
+        activeShop={activeShop}
+        autoPrint={estimateAutoPrint}
       />
     </div>
   );

@@ -2025,7 +2025,7 @@ async function saveTemplate({ shopId, userId, payload, ipAddress, deviceId }) {
 }
 
 async function updateSalesInvoice({ shopId, userId, invoiceId, payload = {}, ipAddress, deviceId }) {
-  return withShopRls(shopId, async (client) => {
+  const fullUpdated = await withShopRls(shopId, async (client) => {
     const invRes = await client.query(
       `SELECT * FROM sales_invoices WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
       [invoiceId, shopId]
@@ -2033,93 +2033,461 @@ async function updateSalesInvoice({ shopId, userId, invoiceId, payload = {}, ipA
     if (invRes.rows.length === 0) return null;
     const inv = invRes.rows[0];
     if (['CANCELLED', 'RETURNED'].includes(inv.status)) {
-      const err = new Error(`Cannot update a ${inv.status} invoice`);
-      err.statusCode = 409;
-      throw err;
-    }
-
-    const oldBalance = toNumber(inv.balance_amount);
-    const nextCustomerId = payload.customer_id || inv.customer_id;
-    const nextDiscount =
-      payload.discount_amount !== undefined ? Math.max(0, toNumber(payload.discount_amount)) : toNumber(inv.discount_amount);
-    const nextNotes = payload.notes !== undefined ? String(payload.notes || '').trim() || null : inv.notes;
-
-    const subtotal = toNumber(inv.subtotal);
-    const gstTotal = toNumber(inv.gst_amount || inv.cgst_amount + inv.sgst_amount + inv.igst_amount);
-    const addCharges = toNumber(inv.additional_charges);
-    const roundOff = toNumber(inv.round_off);
-    const nextGrandTotal = Math.max(0, toNumber(subtotal - nextDiscount + gstTotal + addCharges + roundOff));
-
-    let cashPaid = 0;
-    let upiPaid = 0;
-    let bankPaid = 0;
-    let cardPaid = 0;
-    let paymentsReplaced = false;
-
-    if (payload.payment_splits) {
-      cashPaid = Math.max(0, toNumber(payload.payment_splits.cash_amount));
-      upiPaid = Math.max(0, toNumber(payload.payment_splits.upi_amount));
-      bankPaid = Math.max(0, toNumber(payload.payment_splits.bank_amount));
-      cardPaid = Math.max(0, toNumber(payload.payment_splits.card_amount));
-      paymentsReplaced = true;
-    }
-
-    const advAdj = toNumber(inv.advance_adjusted);
-    const nextPaidAmount = paymentsReplaced
-      ? toNumber(cashPaid + upiPaid + bankPaid + cardPaid + advAdj)
-      : toNumber(inv.paid_amount);
-    if (nextPaidAmount > nextGrandTotal + 0.01) {
-      const err = new Error('Total paid amount cannot exceed updated grand total');
+      const err = new Error(`Cannot edit a ${inv.status} invoice`);
       err.statusCode = 400;
       throw err;
     }
 
-    const nextBalance = Math.max(0, toNumber(nextGrandTotal - nextPaidAmount));
-    const nextPayStatus = nextBalance <= 0.01 ? 'PAID' : nextPaidAmount > 0 ? 'PARTIAL' : 'UNPAID';
+    const oldBalance = toNumber(inv.balance_amount);
+    const hasFullItems = Array.isArray(payload.items);
 
-    if (paymentsReplaced) {
-      const oldPays = await client.query(
-        `SELECT * FROM payments WHERE shop_id = $1 AND sales_invoice_id = $2`,
-        [shopId, invoiceId]
-      );
-      for (const p of oldPays.rows) {
-        await client.query(`UPDATE accounts SET current_balance = current_balance - $1, updated_at = NOW() WHERE id = $2`, [p.amount, p.account_id]);
+    // Lightweight update path (backward compatible when items are omitted)
+    if (!hasFullItems) {
+      const nextCustomerId = payload.customer_id || inv.customer_id;
+      const nextDiscount =
+        payload.discount_amount !== undefined ? Math.max(0, toNumber(payload.discount_amount)) : toNumber(inv.discount_amount);
+      const nextNotes = payload.notes !== undefined ? String(payload.notes || '').trim() || null : inv.notes;
+
+      const subtotal = toNumber(inv.subtotal);
+      const gstTotal = toNumber(inv.gst_amount || inv.cgst_amount + inv.sgst_amount + inv.igst_amount);
+      const addCharges = toNumber(inv.additional_charges);
+      const roundOff = toNumber(inv.round_off);
+      const nextGrandTotal = Math.max(0, toNumber(subtotal - nextDiscount + gstTotal + addCharges + roundOff));
+
+      let cashPaid = 0;
+      let upiPaid = 0;
+      let bankPaid = 0;
+      let cardPaid = 0;
+      let paymentsReplaced = false;
+
+      if (payload.payment_splits || payload.split_payments) {
+        const sp = payload.payment_splits || payload.split_payments;
+        cashPaid = Math.max(0, toNumber(sp.cash_amount));
+        upiPaid = Math.max(0, toNumber(sp.upi_amount));
+        bankPaid = Math.max(0, toNumber(sp.bank_amount));
+        cardPaid = Math.max(0, toNumber(sp.card_amount));
+        paymentsReplaced = true;
       }
-      await client.query(`DELETE FROM payments WHERE shop_id = $1 AND sales_invoice_id = $2`, [shopId, invoiceId]);
 
-      const accs = await client.query(`SELECT id, account_type FROM accounts WHERE shop_id = $1 AND is_active = TRUE`, [shopId]);
-      const cashAcc = accs.rows.find((a) => a.account_type === 'CASH')?.id || accs.rows[0]?.id;
-      const bankAcc = accs.rows.find((a) => ['UPI', 'BANK'].includes(a.account_type))?.id || cashAcc;
+      const advAdj = toNumber(inv.advance_adjusted);
+      const nextPaidAmount = paymentsReplaced
+        ? toNumber(cashPaid + upiPaid + bankPaid + cardPaid + advAdj)
+        : toNumber(inv.paid_amount);
+      if (nextPaidAmount > nextGrandTotal + 0.01) {
+        const err = new Error('Total paid amount cannot exceed updated grand total');
+        err.statusCode = 400;
+        throw err;
+      }
 
-      const legs = [
-        { mode: 'CASH', amount: cashPaid, accountId: cashAcc },
-        { mode: 'UPI', amount: upiPaid, accountId: bankAcc },
-        { mode: 'BANK_TRANSFER', amount: bankPaid, accountId: bankAcc },
-        { mode: 'CARD', amount: cardPaid, accountId: bankAcc },
-      ].filter((l) => l.amount > 0 && l.accountId);
+      const nextBalance = Math.max(0, toNumber(nextGrandTotal - nextPaidAmount));
+      const nextPayStatus = nextBalance <= 0.01 ? 'PAID' : nextPaidAmount > 0 ? 'PARTIAL' : 'UNPAID';
 
-      for (const leg of legs) {
-        const payId = crypto.randomUUID();
-        await client.query(
-          `INSERT INTO payments (
-             id, shop_id, firm_id, party_type, customer_id, sales_invoice_id, account_id,
-             payment_no, payment_date, payment_mode, amount, notes, created_by
-           )
-           VALUES ($1, $2, $3, 'CUSTOMER', $4, $5, $6, $7, CURRENT_DATE, $8, $9, $10, $11)`,
-          [payId, shopId, inv.firm_id, nextCustomerId, invoiceId, leg.accountId, `PAY-${payId.slice(0, 8).toUpperCase()}`, leg.mode, leg.amount, `Updated bill ${inv.invoice_no}`, userId]
+      if (paymentsReplaced) {
+        const oldPays = await client.query(
+          `SELECT * FROM payments WHERE shop_id = $1 AND sales_invoice_id = $2`,
+          [shopId, invoiceId]
         );
-        await client.query(`UPDATE accounts SET current_balance = current_balance + $1, updated_at = NOW() WHERE id = $2`, [leg.amount, leg.accountId]);
+        for (const p of oldPays.rows) {
+          await client.query(`UPDATE accounts SET current_balance = current_balance - $1, updated_at = NOW() WHERE id = $2`, [p.amount, p.account_id]);
+        }
+        await client.query(`DELETE FROM payments WHERE shop_id = $1 AND sales_invoice_id = $2`, [shopId, invoiceId]);
+
+        const accs = await client.query(`SELECT id, account_type FROM accounts WHERE shop_id = $1 AND is_active = TRUE`, [shopId]);
+        const cashAcc = accs.rows.find((a) => a.account_type === 'CASH')?.id || accs.rows[0]?.id;
+        const bankAcc = accs.rows.find((a) => ['UPI', 'BANK'].includes(a.account_type))?.id || cashAcc;
+
+        const legs = [
+          { mode: 'CASH', amount: cashPaid, accountId: cashAcc },
+          { mode: 'UPI', amount: upiPaid, accountId: bankAcc },
+          { mode: 'BANK_TRANSFER', amount: bankPaid, accountId: bankAcc },
+          { mode: 'CARD', amount: cardPaid, accountId: bankAcc },
+        ].filter((l) => l.amount > 0 && l.accountId);
+
+        for (const leg of legs) {
+          const payId = crypto.randomUUID();
+          await client.query(
+            `INSERT INTO payments (
+               id, shop_id, firm_id, party_type, customer_id, sales_invoice_id, account_id,
+               payment_no, payment_date, payment_mode, amount, notes, created_by
+             )
+             VALUES ($1, $2, $3, 'CUSTOMER', $4, $5, $6, $7, CURRENT_DATE, $8, $9, $10, $11)`,
+            [payId, shopId, inv.firm_id, nextCustomerId, invoiceId, leg.accountId, `PAY-${payId.slice(0, 8).toUpperCase()}`, leg.mode, leg.amount, `Updated bill ${inv.invoice_no}`, userId]
+          );
+          await client.query(`UPDATE accounts SET current_balance = current_balance + $1, updated_at = NOW() WHERE id = $2`, [leg.amount, leg.accountId]);
+        }
+      }
+
+      const hasCustBal = await columnExists(client, 'customers', 'current_balance');
+      if (hasCustBal) {
+        if (nextCustomerId === inv.customer_id) {
+          const delta = toNumber(nextBalance - oldBalance);
+          if (delta !== 0) {
+            await client.query(
+              `UPDATE customers SET current_balance = GREATEST(current_balance + $1, 0), updated_at = NOW() WHERE id = $2 AND shop_id = $3`,
+              [delta, nextCustomerId, shopId]
+            );
+          }
+        } else {
+          await client.query(
+            `UPDATE customers SET current_balance = GREATEST(current_balance - $1, 0), updated_at = NOW() WHERE id = $2 AND shop_id = $3`,
+            [oldBalance, inv.customer_id, shopId]
+          );
+          await client.query(
+            `UPDATE customers SET current_balance = current_balance + $1, updated_at = NOW() WHERE id = $2 AND shop_id = $3`,
+            [nextBalance, nextCustomerId, shopId]
+          );
+        }
+      }
+
+      const updInv = await client.query(
+        `UPDATE sales_invoices
+         SET customer_id = $1,
+             discount_amount = $2,
+             grand_total = $3,
+             total_amount = $3,
+             paid_amount = $4,
+             balance_amount = $5,
+             payment_status = $6,
+             notes = $7,
+             updated_at = NOW(),
+             sync_status = 'PENDING'
+         WHERE id = $8 AND shop_id = $9
+         RETURNING *`,
+        [
+          nextCustomerId,
+          nextDiscount,
+          nextGrandTotal,
+          nextPaidAmount,
+          nextBalance,
+          nextPayStatus,
+          nextNotes,
+          invoiceId,
+          shopId,
+        ]
+      );
+
+      await enqueueSync(client, {
+        shopId,
+        entityType: 'sales_invoices',
+        entityId: invoiceId,
+        operation: 'UPDATE',
+        payload: updInv.rows[0],
+      });
+      await recordAuditLog(client, {
+        shopId,
+        userId,
+        moduleName: 'SALES',
+        actionType: 'INVOICE_EDITED',
+        recordId: invoiceId,
+        oldValue: { invoice_number: inv.invoice_no, grand_total: inv.grand_total, discount_amount: inv.discount_amount, balance_amount: inv.balance_amount },
+        newValue: { invoice_number: inv.invoice_no, grand_total: nextGrandTotal, discount_amount: nextDiscount, balance_amount: nextBalance, notes: nextNotes },
+        ipAddress,
+        deviceId,
+      });
+
+      return true;
+    }
+
+    // Full Atomic Invoice Edit (with items, stock swap, customer, tax, custom fields & payment reconciliation)
+    const rawItems = payload.items;
+    if (rawItems.length === 0) {
+      const err = new Error('At least one cycle item is required when editing an invoice');
+      err.statusCode = 400;
+      throw err;
+    }
+    for (const item of rawItems) {
+      if (item.selling_price !== undefined && toNumber(item.selling_price) < 0) {
+        const err = new Error('Selling price cannot be negative');
+        err.statusCode = 400;
+        throw err;
+      }
+      if (item.item_discount !== undefined && toNumber(item.item_discount) < 0) {
+        const err = new Error('Item discount cannot be negative');
+        err.statusCode = 400;
+        throw err;
       }
     }
 
+    const firmId = payload.firm_id || inv.firm_id;
+    const firmRes = await client.query(
+      `SELECT f.id, f.legal_name, f.trade_name, f.gst_registration_type, f.gstin, f.state, f.state_code
+       FROM firms f
+       JOIN shop_firm_map sfm ON sfm.firm_id = f.id
+       WHERE f.id = $1 AND sfm.shop_id = $2 LIMIT 1`,
+      [firmId, shopId]
+    );
+    const firm = firmRes.rows[0];
+    if (!firm) {
+      const err = new Error('Selected firm not found for this shop');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const shopRes = await client.query(
+      `SELECT id, state, approval_rules_json, custom_bill_fields FROM shops WHERE id = $1 LIMIT 1`,
+      [shopId]
+    );
+    const shopRow = shopRes.rows[0] || { state: 'Maharashtra', approval_rules_json: {} };
+    const fieldDefinitions = Array.isArray(shopRow.custom_bill_fields) ? shopRow.custom_bill_fields : [];
+    const suppliedFieldValues =
+      payload.custom_field_values !== undefined ? payload.custom_field_values : inv.custom_field_values || {};
+    if (!suppliedFieldValues || typeof suppliedFieldValues !== 'object' || Array.isArray(suppliedFieldValues)) {
+      const err = new Error('custom_field_values must be an object');
+      err.statusCode = 400;
+      throw err;
+    }
+    const customFieldValues = {};
+    for (const field of fieldDefinitions) {
+      if (!field.active) continue;
+      const value = suppliedFieldValues[field.id];
+      const hasValue = value !== undefined && value !== null && String(value).trim() !== '';
+      if (field.required && !hasValue) {
+        const err = new Error(`${field.label} is required`);
+        err.statusCode = 400;
+        throw err;
+      }
+      if (!hasValue) continue;
+      if (!['text', 'number', 'select', 'date'].includes(field.field_type)) continue;
+      if (field.field_type === 'select' && !field.options?.includes(String(value))) {
+        const err = new Error(`Invalid value for ${field.label}`);
+        err.statusCode = 400;
+        throw err;
+      }
+      if (field.field_type === 'number' && !Number.isFinite(Number(value))) {
+        const err = new Error(`${field.label} must be a number`);
+        err.statusCode = 400;
+        throw err;
+      }
+      if (
+        field.field_type === 'date' &&
+        (!/^\d{4}-\d{2}-\d{2}$/.test(String(value)) ||
+          Number.isNaN(Date.parse(value)) ||
+          new Date(value).toISOString().slice(0, 10) !== String(value))
+      ) {
+        const err = new Error(`${field.label} must be a valid date`);
+        err.statusCode = 400;
+        throw err;
+      }
+      customFieldValues[field.id] = String(value).trim();
+    }
+
+    // Resolve customer (keep existing if neither customer_id, new_customer, nor is_walkin is supplied)
+    let nextCustomer;
+    if (payload.customer_id || payload.new_customer || payload.is_walkin === true) {
+      nextCustomer = await resolveOrCreateCustomer(client, {
+        shopId,
+        firmId: firm.id,
+        customerId: payload.customer_id || null,
+        newCustomer: payload.new_customer || null,
+        isWalkin: payload.is_walkin === true && !payload.customer_id && !payload.new_customer,
+      });
+    } else {
+      const custRes = await client.query(`SELECT * FROM customers WHERE id = $1 AND shop_id = $2 LIMIT 1`, [
+        inv.customer_id,
+        shopId,
+      ]);
+      nextCustomer = custRes.rows[0] || { id: inv.customer_id, state: shopRow.state };
+    }
+
+    // 1. Restore previous stock units linked to this invoice
+    const oldItemsRes = await client.query(
+      `SELECT cycle_unit_id FROM sales_items WHERE sales_invoice_id = $1 AND shop_id = $2`,
+      [invoiceId, shopId]
+    );
+    for (const oldIt of oldItemsRes.rows) {
+      if (oldIt.cycle_unit_id) {
+        await client.query(
+          `UPDATE cycle_units
+           SET status = 'AVAILABLE', sold_at = NULL, updated_at = NOW(), sync_status = 'PENDING'
+           WHERE id = $1 AND shop_id = $2`,
+          [oldIt.cycle_unit_id, shopId]
+        );
+      }
+    }
+    await client.query(`DELETE FROM warranty_records WHERE sales_invoice_id = $1 AND shop_id = $2`, [
+      invoiceId,
+      shopId,
+    ]);
+    await client.query(`DELETE FROM sales_items WHERE sales_invoice_id = $1 AND shop_id = $2`, [
+      invoiceId,
+      shopId,
+    ]);
+
+    // 2. Validate & lock updated stock units
+    const lockedUnits = [];
+    for (const item of rawItems) {
+      let unit;
+      if (item.cycle_unit_id) {
+        const unitRes = await client.query(
+          `SELECT cu.id, cu.variant_id, cu.frame_number, cu.battery_no, cu.charger_no, cu.motor_no,
+                  cu.status, cu.landing_cost, cu.selling_price, cu.mrp,
+                  cm.hsn_code, COALESCE(cm.gst_rate, cv.default_gst_rate, 12.00) AS default_gst_rate,
+                  COALESCE(cm.warranty_months, 12) AS warranty_months,
+                  COALESCE(cm.is_electric, cm.is_e_cycle) AS is_electric
+           FROM cycle_units cu
+           JOIN cycle_variants cv ON cv.id = cu.variant_id
+           JOIN cycle_models cm ON cm.id = cv.model_id
+           WHERE cu.id = $1 AND cu.shop_id = $2
+           FOR UPDATE OF cu`,
+          [item.cycle_unit_id, shopId]
+        );
+        if (unitRes.rows.length === 0) {
+          const err = new Error(`Cycle unit not found: ${item.cycle_unit_id}`);
+          err.statusCode = 404;
+          throw err;
+        }
+        unit = unitRes.rows[0];
+        if (unit.status !== 'AVAILABLE') {
+          const err = new Error(`Frame number ${unit.frame_number} is already sold or unavailable (${unit.status})`);
+          err.statusCode = 409;
+          throw err;
+        }
+      } else {
+        unit = await resolveOrCreateManualCycleUnit(client, { shopId, firmId: firm.id, item });
+      }
+
+      lockedUnits.push({
+        unit,
+        selling_price: item.selling_price !== undefined ? item.selling_price : unit.selling_price || unit.mrp,
+        item_discount: item.item_discount || 0,
+        gst_rate: item.gst_rate !== undefined ? item.gst_rate : unit.default_gst_rate,
+        hsn_code: item.hsn_code || unit.hsn_code || '87120010',
+      });
+    }
+
+    const billingMode = payload.billing_mode || payload.tax_mode || inv.billing_mode || 'GST';
+    const placeOfSupply = String(payload.place_of_supply || nextCustomer.state || shopRow.state || 'Maharashtra').trim();
+    const intraState = normalizeState(shopRow.state) === normalizeState(placeOfSupply);
+    const splitPayload = payload.split_payments || payload.payment_splits || {};
+
+    const calc = calculateSalesTotals({
+      lineItems: lockedUnits,
+      billingMode,
+      intraState,
+      discountType: payload.discount_type || inv.discount_type || 'FLAT',
+      discountValue:
+        payload.discount_value !== undefined
+          ? payload.discount_value
+          : payload.discount_amount !== undefined
+          ? payload.discount_amount
+          : inv.discount_value || 0,
+      additionalCharges:
+        payload.additional_charges !== undefined ? payload.additional_charges : inv.additional_charges || 0,
+      roundOff: payload.round_off !== undefined ? payload.round_off : inv.round_off || 0,
+      advanceAdjusted: payload.advance_adjusted !== undefined ? payload.advance_adjusted : inv.advance_adjusted || 0,
+      splitPayments: splitPayload,
+    });
+
+    if (calc.raw_total_settled > calc.grand_total + 0.01) {
+      const err = new Error(
+        `Total paid amount (₹${calc.raw_total_settled.toFixed(2)}) cannot exceed Grand Total (₹${calc.grand_total.toFixed(2)})`
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const rawDate = payload.invoice_date || inv.invoice_date || new Date();
+    const nextDate = rawDate instanceof Date ? rawDate.toISOString() : String(rawDate);
+    const dateOnly = new Date(nextDate).toISOString().slice(0, 10);
+    const gstModeCol =
+      calc.billingMode === 'COMPOSITION' ? 'COMPOSITION' : calc.billingMode === 'NON_GST' ? 'NON_GST' : 'REGULAR';
+    const nextNotes = payload.notes !== undefined ? String(payload.notes || '').trim() || null : inv.notes;
+
+    // 3. Reverse old payments & ledger entries, then record updated split payments
+    const oldPays = await client.query(
+      `SELECT * FROM payments WHERE shop_id = $1 AND sales_invoice_id = $2`,
+      [shopId, invoiceId]
+    );
+    for (const p of oldPays.rows) {
+      await client.query(
+        `UPDATE accounts SET current_balance = current_balance - $1, updated_at = NOW() WHERE id = $2`,
+        [p.amount, p.account_id]
+      );
+    }
+    await client.query(`DELETE FROM payments WHERE shop_id = $1 AND sales_invoice_id = $2`, [shopId, invoiceId]);
+    await client.query(
+      `DELETE FROM ledger_entries WHERE shop_id = $1 AND reference_id = $2 AND reference_type IN ('SALES_RECEIPT', 'SALES_INVOICE')`,
+      [shopId, invoiceId]
+    );
+
+    const paymentLegs = [
+      { mode: 'CASH', accType: 'CASH', amount: calc.cash_amount, accId: splitPayload.cash_account_id, ref: null },
+      { mode: 'UPI', accType: 'UPI', amount: calc.upi_amount, accId: splitPayload.upi_account_id, ref: splitPayload.upi_reference || null },
+      { mode: 'BANK_TRANSFER', accType: 'BANK', amount: calc.bank_amount, accId: splitPayload.bank_account_id, ref: splitPayload.bank_reference || null },
+      { mode: 'CARD', accType: 'CARD', amount: calc.card_amount, accId: splitPayload.card_account_id, ref: splitPayload.card_reference || null },
+    ];
+
+    const invDateObj = new Date(dateOnly);
+    const fyStart = invDateObj.getMonth() + 1 >= 4 ? invDateObj.getFullYear() : invDateObj.getFullYear() - 1;
+    const fyStr = `${fyStart}-${String((fyStart + 1) % 100).padStart(2, '0')}`;
+
+    for (const leg of paymentLegs) {
+      if (leg.amount <= 0) continue;
+      const acc = await getOrCreateAccount(client, {
+        shopId,
+        firmId: firm.id,
+        accountType: leg.accType,
+        preferredAccountId: leg.accId,
+      });
+      const payId = crypto.randomUUID();
+      const payNo = `REC-${dateOnly.replace(/-/g, '')}-${payId.slice(0, 6).toUpperCase()}`;
+      await client.query(
+        `INSERT INTO payments (
+           id, shop_id, firm_id, account_id, payment_no, payment_type,
+           party_type, party_id, customer_id, sales_invoice_id,
+           payment_date, payment_mode, amount, reference_number, notes, created_by
+         )
+         VALUES ($1, $2, $3, $4, $5, 'RECEIPT', 'CUSTOMER', $6, $6, $7, $8, $9, $10, $11, $12, $13)`,
+        [
+          payId,
+          shopId,
+          firm.id,
+          acc.id,
+          payNo,
+          nextCustomer.id,
+          invoiceId,
+          dateOnly,
+          leg.mode,
+          leg.amount,
+          leg.ref || inv.invoice_no,
+          `Edited receipt (${leg.mode}) for ${inv.invoice_no}`,
+          userId,
+        ]
+      );
+      await client.query(
+        `UPDATE accounts SET current_balance = current_balance + $1, updated_at = NOW() WHERE id = $2`,
+        [leg.amount, acc.id]
+      );
+      await client.query(
+        `INSERT INTO ledger_entries (
+           id, shop_id, firm_id, account_id, financial_year, party_type, party_id,
+           entry_date, reference_type, reference_id,
+           debit_amount, credit_amount, description, narration
+         )
+         VALUES ($1, $2, $3, $4, $5, 'ACCOUNT', $4, $6, 'SALES_RECEIPT', $7, $8, 0, $9, $9)`,
+        [
+          crypto.randomUUID(),
+          shopId,
+          firm.id,
+          acc.id,
+          fyStr,
+          dateOnly,
+          invoiceId,
+          leg.amount,
+          `Edited receipt ${inv.invoice_no} (${leg.mode})`,
+        ]
+      );
+    }
+
+    // 4. Reconcile customer Udhar balance
     const hasCustBal = await columnExists(client, 'customers', 'current_balance');
     if (hasCustBal) {
-      if (nextCustomerId === inv.customer_id) {
-        const delta = toNumber(nextBalance - oldBalance);
+      if (nextCustomer.id === inv.customer_id) {
+        const delta = toNumber(calc.balance_amount - oldBalance);
         if (delta !== 0) {
           await client.query(
             `UPDATE customers SET current_balance = GREATEST(current_balance + $1, 0), updated_at = NOW() WHERE id = $2 AND shop_id = $3`,
-            [delta, nextCustomerId, shopId]
+            [delta, nextCustomer.id, shopId]
           );
         }
       } else {
@@ -2127,39 +2495,136 @@ async function updateSalesInvoice({ shopId, userId, invoiceId, payload = {}, ipA
           `UPDATE customers SET current_balance = GREATEST(current_balance - $1, 0), updated_at = NOW() WHERE id = $2 AND shop_id = $3`,
           [oldBalance, inv.customer_id, shopId]
         );
-        await client.query(
-          `UPDATE customers SET current_balance = current_balance + $1, updated_at = NOW() WHERE id = $2 AND shop_id = $3`,
-          [nextBalance, nextCustomerId, shopId]
-        );
+        if (calc.balance_amount > 0) {
+          await client.query(
+            `UPDATE customers SET current_balance = current_balance + $1, updated_at = NOW() WHERE id = $2 AND shop_id = $3`,
+            [calc.balance_amount, nextCustomer.id, shopId]
+          );
+        }
       }
     }
 
+    // 5. Update sales_invoices header (preserving invoice_no / invoice_number)
     const updInv = await client.query(
       `UPDATE sales_invoices
-       SET customer_id = $1,
-           discount_amount = $2,
-           grand_total = $3,
-           total_amount = $3,
-           paid_amount = $4,
-           balance_amount = $5,
-           payment_status = $6,
-           notes = $7,
+       SET firm_id = $1,
+           customer_id = $2,
+           billing_mode = $3,
+           invoice_date = $4::timestamptz,
+           gst_mode = $5,
+           subtotal = $6,
+           discount_type = $7,
+           discount_value = $8,
+           discount_amount = $9,
+           additional_charges = $10,
+           taxable_amount = $11,
+           cgst_amount = $12,
+           sgst_amount = $13,
+           igst_amount = $14,
+           round_off = $15,
+           grand_total = $16,
+           total_amount = $16,
+           advance_adjusted = $17,
+           paid_amount = $18,
+           balance_amount = $19,
+           payment_status = $20,
+           custom_field_values = $21::jsonb,
+           notes = $22,
            updated_at = NOW(),
            sync_status = 'PENDING'
-       WHERE id = $8 AND shop_id = $9
+       WHERE id = $23 AND shop_id = $24
        RETURNING *`,
       [
-        nextCustomerId,
-        nextDiscount,
-        nextGrandTotal,
-        nextPaidAmount,
-        nextBalance,
-        nextPayStatus,
+        firm.id,
+        nextCustomer.id,
+        calc.billingMode,
+        nextDate,
+        gstModeCol,
+        calc.subtotal,
+        calc.discount_type,
+        calc.discount_value,
+        calc.total_discount,
+        calc.additional_charges,
+        calc.taxable_amount,
+        calc.cgst_amount,
+        calc.sgst_amount,
+        calc.igst_amount,
+        calc.round_off,
+        calc.grand_total,
+        calc.advance_adjusted,
+        calc.paid_amount,
+        calc.balance_amount,
+        calc.payment_status,
+        JSON.stringify(customFieldValues),
         nextNotes,
         invoiceId,
         shopId,
       ]
     );
+
+    // 6. Insert updated sales_items, lock cycle_units as SOLD, and regenerate warranty_records
+    for (const line of calc.computedItems) {
+      const u = line.unit;
+      const serialsJson =
+        u.is_electric || u.battery_no || u.charger_no || u.motor_no
+          ? { battery_no: u.battery_no || null, charger_no: u.charger_no || null, motor_no: u.motor_no || null }
+          : null;
+
+      await client.query(
+        `INSERT INTO sales_items (
+           id, shop_id, sales_invoice_id, invoice_id, cycle_unit_id, variant_id,
+           frame_number_snapshot, e_cycle_serials_json, hsn_code, unit_uqc,
+           quantity, qty, unit_price, selling_price, discount_amount, item_discount,
+           gst_rate, gst_amount, total_amount, line_total, is_active, sync_status
+         )
+         VALUES (
+           $1, $2, $3, $3, $4, $5,
+           $6, $7::jsonb, $8, 'PCS',
+           1, 1, $9, $9, $10, $10,
+           $11, $12, $13, $13, TRUE, 'PENDING'
+         )`,
+        [
+          crypto.randomUUID(),
+          shopId,
+          invoiceId,
+          u.id,
+          u.variant_id,
+          u.frame_number,
+          serialsJson ? JSON.stringify(serialsJson) : null,
+          line.hsn_code,
+          line.selling_price,
+          line.item_discount,
+          line.gst_rate,
+          line.gst_amount,
+          line.line_total,
+        ]
+      );
+
+      await client.query(
+        `UPDATE cycle_units SET status = 'SOLD', sold_at = NOW(), updated_at = NOW(), sync_status = 'PENDING'
+         WHERE id = $1 AND shop_id = $2`,
+        [u.id, shopId]
+      );
+
+      const wMonths = Math.max(1, parseInt(u.warranty_months, 10) || 12);
+      const endObj = new Date(dateOnly);
+      endObj.setMonth(endObj.getMonth() + wMonths);
+      const endDt = endObj.toISOString().slice(0, 10);
+      const warrantyTypes = u.is_electric
+        ? ['FULL_CYCLE', 'E_CYCLE_BATTERY', 'E_CYCLE_MOTOR']
+        : ['FULL_CYCLE'];
+
+      for (const wType of warrantyTypes) {
+        await client.query(
+          `INSERT INTO warranty_records (
+             id, shop_id, customer_id, cycle_unit_id, sales_invoice_id, invoice_id,
+             warranty_type, warranty_months, start_date, expiry_date, end_date, status, sync_status
+           )
+           VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $9, 'ACTIVE', 'PENDING')`,
+          [crypto.randomUUID(), shopId, nextCustomer.id, u.id, invoiceId, wType, wMonths, dateOnly, endDt]
+        );
+      }
+    }
 
     await enqueueSync(client, {
       shopId,
@@ -2172,16 +2637,29 @@ async function updateSalesInvoice({ shopId, userId, invoiceId, payload = {}, ipA
       shopId,
       userId,
       moduleName: 'SALES',
-      actionType: 'INVOICE_UPDATED',
+      actionType: 'INVOICE_EDITED',
       recordId: invoiceId,
-      oldValue: { grand_total: inv.grand_total, discount_amount: inv.discount_amount, balance_amount: inv.balance_amount },
-      newValue: { grand_total: nextGrandTotal, discount_amount: nextDiscount, balance_amount: nextBalance, notes: nextNotes },
+      oldValue: {
+        invoice_number: inv.invoice_no,
+        customer_id: inv.customer_id,
+        grand_total: toNumber(inv.grand_total),
+        balance_amount: oldBalance,
+      },
+      newValue: {
+        invoice_number: inv.invoice_no,
+        customer_id: nextCustomer.id,
+        grand_total: calc.grand_total,
+        balance_amount: calc.balance_amount,
+      },
       ipAddress,
       deviceId,
     });
 
-    return { invoice: updInv.rows[0] };
+    return true;
   });
+
+  if (!fullUpdated) return null;
+  return getSalesInvoiceById({ shopId, invoiceId });
 }
 
 async function deleteSalesInvoice({ shopId, userId, invoiceId, reason = '', ipAddress, deviceId }) {
@@ -2230,12 +2708,43 @@ async function listEstimations({ shopId }) {
 async function getEstimationById({ shopId, estimationId }) {
   return withShopRls(shopId, async (client) => {
     const estRes = await client.query(
-      `SELECT * FROM estimations WHERE id = $1 AND shop_id = $2 LIMIT 1`,
+      `SELECT e.*,
+              sh.name AS shop_name,
+              COALESCE(sh.legal_name, sh.name) AS shop_legal_name,
+              sh.address AS shop_address,
+              sh.city AS shop_city,
+              sh.state AS shop_state,
+              sh.pincode AS shop_pincode,
+              sh.phone AS shop_phone,
+              sh.gstin AS shop_gstin,
+              sh.logo_url AS shop_logo_url,
+              f.legal_name AS firm_legal_name,
+              f.trade_name AS firm_trade_name,
+              f.gstin AS firm_gstin,
+              f.gst_registration_type AS firm_gst_type,
+              f.address AS firm_address,
+              c.address AS customer_address,
+              COALESCE(c.city, c.village_city) AS customer_city
+       FROM estimations e
+       JOIN shops sh ON sh.id = e.shop_id
+       LEFT JOIN firms f ON f.id = e.firm_id
+       LEFT JOIN customers c ON c.id = e.customer_id
+       WHERE e.id = $1 AND e.shop_id = $2
+       LIMIT 1`,
       [estimationId, shopId]
     );
     if (estRes.rows.length === 0) return null;
     const itemsRes = await client.query(
-      `SELECT * FROM estimation_items WHERE estimation_id = $1 AND shop_id = $2`,
+      `SELECT ei.*,
+              COALESCE(ei.frame_number, cu.frame_number) AS frame_number,
+              cu.color AS color,
+              cm.brand AS brand_name,
+              cm.model_name AS model_name
+       FROM estimation_items ei
+       LEFT JOIN cycle_units cu ON cu.id = ei.unit_id
+       LEFT JOIN cycle_models cm ON cm.id = COALESCE(ei.model_id, cu.model_id)
+       WHERE ei.estimation_id = $1 AND ei.shop_id = $2
+       ORDER BY ei.id ASC`,
       [estimationId, shopId]
     );
     return { estimation: { ...estRes.rows[0], items: itemsRes.rows } };

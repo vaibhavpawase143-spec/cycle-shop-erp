@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Eye, LayoutTemplate, MessageCircle, MessageSquare, Printer, X } from 'lucide-react';
+import { Edit3, Eye, LayoutTemplate, MessageCircle, MessageSquare, Printer, X } from 'lucide-react';
 import apiClient from '../../api/client';
 import DynamicInvoiceRenderer from './DynamicInvoiceRenderer';
 import { buildSmsInvoiceUrl, buildWhatsAppInvoiceUrl } from '../../utils/barcodeAndWhatsapp';
@@ -20,6 +20,7 @@ export default function InvoicePrintModal({
   paperSizeOverride = null,
   initialTemplateId = null,
   isDraftPreview = false,
+  onEdit = null,
 }) {
   const [templates, setTemplates] = useState([]);
   const [selectedTplId, setSelectedTplId] = useState('');
@@ -209,6 +210,15 @@ export default function InvoicePrintModal({
                   <MessageSquare className="w-3.5 h-3.5" /> SMS
                 </a>
               </>
+            )}
+            {!isDraftPreview && onEdit && invoice.status !== 'CANCELLED' && invoice.status !== 'RETURNED' && (
+              <button
+                type="button"
+                onClick={onEdit}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 font-semibold text-[#0F3D91] hover:bg-blue-100 cursor-pointer"
+              >
+                <Edit3 className="w-3.5 h-3.5" /> {printLanguage === 'mr' ? 'बिल संपादित करा' : 'Edit Bill'}
+              </button>
             )}
             <button
               type="button"

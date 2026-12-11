@@ -1236,6 +1236,104 @@ async function main() {
     );
 
     // =========================================================================
+    // MODULE 9 (Edit): Full Atomic Invoice Edit (Stock Swap, Udhar & Audit)
+    // =========================================================================
+    await recordCase(
+      'TC-M09-EDIT-P',
+      'M9: Full Atomic Invoice Edit',
+      'Positive',
+      'Edit e2eInvoiceId: swap Cycle #1 for Cycle #2, update price=₹13000 & cash=₹10000; verify Cycle #1=AVAILABLE, Cycle #2=SOLD, Udhar & INVOICE_EDITED audit',
+      'HTTP 200, Cycle #1 AVAILABLE, Cycle #2 SOLD, Udhar reconciled, INVOICE_EDITED logged',
+      async () => {
+        const editRes = await apiReq('PUT', `/sales/invoices/${e2eInvoiceId}`, {
+          token: ownerAToken,
+          body: {
+            firm_id: shopAFirmId,
+            billing_mode: 'NON_GST',
+            custom_field_values: { [customFieldId]: 'Ramesh Edited' },
+            split_payments: { cash_amount: 10000, upi_amount: 0, bank_amount: 0, card_amount: 0 },
+            items: [{ cycle_unit_id: e2eCycle2UnitId, selling_price: 13000, gst_rate: 0 }],
+          },
+        });
+        assert.strictEqual(editRes.status, 200, `Edit failed: ${JSON.stringify(editRes.data)}`);
+        assert.strictEqual(Number(editRes.data.invoice.grand_total), 13000);
+        assert.strictEqual(Number(editRes.data.invoice.balance_amount), 3000);
+
+        const avail1 = await apiReq(
+          'GET',
+          `/sales/available-units?q=${encodeURIComponent(e2eFrame1)}`,
+          { token: ownerAToken }
+        );
+        assert.ok((avail1.data.units || []).some((u) => u.id === e2eCycle1UnitId), 'Cycle #1 must revert to AVAILABLE');
+
+        const avail2 = await apiReq(
+          'GET',
+          `/sales/available-units?q=${encodeURIComponent(e2eFrame2)}`,
+          { token: ownerAToken }
+        );
+        assert.strictEqual((avail2.data.units || []).length, 0, 'Cycle #2 must now be SOLD');
+
+        const auditRes = await pool.query(
+          `SELECT action_type FROM audit_logs WHERE shop_id = $1 AND record_id = $2 AND action_type = 'INVOICE_EDITED'`,
+          [shopA.id, e2eInvoiceId]
+        );
+        assert.ok(auditRes.rows.length >= 1, 'Expected INVOICE_EDITED in audit_logs');
+        return `UpdatedTotal=13000, Cycle1=AVAILABLE, Cycle2=SOLD, Audit=INVOICE_EDITED`;
+      }
+    );
+
+    await recordCase(
+      'TC-M09-EDIT-N',
+      'M9: Full Atomic Invoice Edit',
+      'Negative',
+      'Reject cross-shop invoice edit (404), overpayment (400), and adding an already SOLD cycle on another bill (409)',
+      'CrossShop=404, Overpay=400, DoubleSell=409',
+      async () => {
+        const crossEdit = await apiReq('PUT', `/sales/invoices/${e2eInvoiceId}`, {
+          token: ownerBToken,
+          body: {
+            items: [{ cycle_unit_id: e2eCycle1UnitId, selling_price: 10000, gst_rate: 0 }],
+          },
+        });
+        assert.strictEqual(crossEdit.status, 404);
+
+        const overPay = await apiReq('PUT', `/sales/invoices/${e2eInvoiceId}`, {
+          token: ownerAToken,
+          body: {
+            custom_field_values: { [customFieldId]: 'Ramesh Edited' },
+            split_payments: { cash_amount: 99999, upi_amount: 0, bank_amount: 0, card_amount: 0 },
+            items: [{ cycle_unit_id: e2eCycle1UnitId, selling_price: 10000, gst_rate: 0 }],
+          },
+        });
+        assert.strictEqual(overPay.status, 400);
+
+        // Create a second bill on Cycle #1, then attempt to edit it to include Cycle #2 (SOLD on e2eInvoiceId)
+        const inv2 = await apiReq('POST', '/sales/invoices', {
+          token: ownerAToken,
+          body: {
+            firm_id: shopAFirmId,
+            billing_mode: 'NON_GST',
+            is_walkin: true,
+            custom_field_values: { [customFieldId]: 'Second Bill' },
+            split_payments: { cash_amount: 11000 },
+            items: [{ cycle_unit_id: e2eCycle1UnitId, selling_price: 11000, gst_rate: 0 }],
+          },
+        });
+        assert.strictEqual(inv2.status, 201);
+        const dblEdit = await apiReq('PUT', `/sales/invoices/${inv2.data.invoice.id}`, {
+          token: ownerAToken,
+          body: {
+            custom_field_values: { [customFieldId]: 'Second Bill' },
+            split_payments: { cash_amount: 11000 },
+            items: [{ cycle_unit_id: e2eCycle2UnitId, selling_price: 11000, gst_rate: 0 }],
+          },
+        });
+        assert.strictEqual(dblEdit.status, 409);
+        return `CrossShop=${crossEdit.status}, Overpay=${overPay.status}, DoubleSell=${dblEdit.status}`;
+      }
+    );
+
+    // =========================================================================
     // MODULE 16 (Reset): Owner-Only Safe Transactional Data Clean / Reset
     // =========================================================================
     const resetOwnerPass = 'QaReset@123';
