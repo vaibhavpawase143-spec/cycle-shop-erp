@@ -12,6 +12,7 @@ import {
   Zap,
 } from 'lucide-react';
 import apiClient from '../../api/client';
+import QuickAddModelModal from '../masters/QuickAddModelModal';
 import { formatINR } from '../../utils/formatters';
 import { sanitizeNumericInput } from '../../utils/numericInput';
 import { INDIAN_STATES_AND_UTS } from '../../utils/indianStates';
@@ -58,6 +59,13 @@ export default function PurchaseEntryModal({
 
   const [eInvoiceOpen, setEInvoiceOpen] = useState(false);
   const [transportOpen, setTransportOpen] = useState(false);
+  const [quickAddRowIdx, setQuickAddRowIdx] = useState(null);
+  const [liveCatalog, setLiveCatalog] = useState(null);
+
+  const activeCompanies = liveCatalog?.companies || companies;
+  const activeBrands = liveCatalog?.brands || brands;
+  const activeModels = liveCatalog?.models || models;
+  const activeVariants = liveCatalog?.variants || variants;
 
   const [header, setHeader] = useState({
     internal_pur_no: '',
@@ -553,12 +561,12 @@ export default function PurchaseEntryModal({
                   const rowTotal = rowBase + rowGst;
 
                   const filteredBrands = row.company_id
-                    ? brands.filter((b) => b.company_id === row.company_id && b.is_active !== false)
-                    : brands.filter((b) => b.is_active !== false);
-                  const filteredModels = models.filter(
+                    ? activeBrands.filter((b) => b.company_id === row.company_id && b.is_active !== false)
+                    : activeBrands.filter((b) => b.is_active !== false);
+                  const filteredModels = activeModels.filter(
                     (m) => m.is_active !== false && (!row.brand_id || m.brand_id === row.brand_id)
                   );
-                  const filteredVariants = variants.filter(
+                  const filteredVariants = activeVariants.filter(
                     (v) => v.is_active !== false && (!row.model_id || v.model_id === row.model_id)
                   );
 
@@ -574,7 +582,7 @@ export default function PurchaseEntryModal({
                             className="w-full rounded-lg border border-slate-300 px-2 py-1.5"
                           >
                             <option value="">All Companies</option>
-                            {companies.filter((c) => c.is_active !== false).map((c) => (
+                            {activeCompanies.filter((c) => c.is_active !== false).map((c) => (
                               <option key={c.id} value={c.id}>{c.name}</option>
                             ))}
                           </select>
@@ -595,13 +603,23 @@ export default function PurchaseEntryModal({
                         </div>
 
                         <div className="sm:col-span-3">
-                          <label className="block text-[11px] font-semibold text-slate-500 mb-0.5">Cycle Model</label>
+                          <div className="flex items-center justify-between gap-1 mb-0.5">
+                            <label className="block text-[11px] font-semibold text-slate-500">Cycle Model</label>
+                            <button
+                              type="button"
+                              onClick={() => setQuickAddRowIdx(idx)}
+                              className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[#0F3D91] hover:underline cursor-pointer"
+                            >
+                              <Plus className="w-2.5 h-2.5" />
+                              Add New
+                            </button>
+                          </div>
                           <select
                             value={row.model_id}
                             onChange={(e) => {
                               const mId = e.target.value;
-                              const mod = models.find((m) => m.id === mId);
-                              const firstVar = variants.find((v) => v.model_id === mId && v.is_active !== false);
+                              const mod = activeModels.find((m) => m.id === mId);
+                              const firstVar = activeVariants.find((v) => v.model_id === mId && v.is_active !== false);
                               updateItem(idx, {
                                 model_id: mId,
                                 variant_id: firstVar?.id || '',
@@ -628,8 +646,8 @@ export default function PurchaseEntryModal({
                             required
                             value={row.variant_id}
                             onChange={(e) => {
-                              const vObj = variants.find((v) => v.id === e.target.value);
-                              const modObj = models.find((m) => m.id === vObj?.model_id);
+                              const vObj = activeVariants.find((v) => v.id === e.target.value);
+                              const modObj = activeModels.find((m) => m.id === vObj?.model_id);
                               updateItem(idx, {
                                 variant_id: e.target.value,
                                 model_id: vObj?.model_id || row.model_id,
@@ -1133,6 +1151,36 @@ export default function PurchaseEntryModal({
           </button>
         </div>
       </form>
+
+      <QuickAddModelModal
+        isOpen={quickAddRowIdx !== null}
+        onClose={() => setQuickAddRowIdx(null)}
+        onCreated={async (created) => {
+          const [coRes, brRes, modRes, varRes] = await Promise.all([
+            apiClient.get('/masters/companies'),
+            apiClient.get('/masters/brands'),
+            apiClient.get('/masters/models'),
+            apiClient.get('/masters/variants'),
+          ]);
+          setLiveCatalog({
+            companies: coRes.data?.companies || [],
+            brands: brRes.data?.brands || [],
+            models: modRes.data?.models || [],
+            variants: varRes.data?.variants || [],
+          });
+          if (quickAddRowIdx !== null && created?.model) {
+            updateItem(quickAddRowIdx, {
+              company_id: created.model.company_id || '',
+              brand_id: created.model.brand_id || '',
+              model_id: created.model.id,
+              variant_id: created.variant?.id || '',
+              hsn_code: created.model.hsn_code || '87120010',
+              gst_rate: Number(created.model.gst_rate ?? 5),
+              is_electric: Boolean(created.model.is_electric),
+            });
+          }
+        }}
+      />
     </div>
   );
 }

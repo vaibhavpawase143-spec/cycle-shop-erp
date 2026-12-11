@@ -2,10 +2,12 @@ const crypto = require('crypto');
 const { withShopRls } = require('../middleware/authRls');
 const {
   STANDARD_ATTRIBUTES_BY_TYPE,
+  parseGearBrake,
   enqueueSync,
   ensureDefaultAttributesWithClient,
   upsertCustomAttributeWithClient,
   seedMasterDefaultsWithClient,
+  importMasterCsvWithClient,
 } = require('../services/masters.service');
 
 async function seedDefaults(req, res) {
@@ -13,12 +15,32 @@ async function seedDefaults(req, res) {
   try {
     const summary = await withShopRls(shopId, async (client) => seedMasterDefaultsWithClient(client, shopId));
     return res.json({
-      message: 'Standard Indian cycle catalog presets loaded.',
+      message: 'Standard Pan-India & International cycle catalog presets loaded.',
       ...summary,
     });
   } catch (err) {
     console.error('seedDefaults error:', err);
     return res.status(500).json({ error: 'Failed to load standard cycle catalog defaults' });
+  }
+}
+
+async function importCsv(req, res) {
+  const { shop_id: shopId } = req.user;
+  const { csv_text = '', rows = null } = req.body || {};
+  try {
+    const summary = await withShopRls(shopId, async (client) =>
+      importMasterCsvWithClient(client, shopId, { csvText: csv_text, rows })
+    );
+    return res.status(201).json({
+      message: '7-column cycle master CSV imported successfully.',
+      ...summary,
+    });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ error: err.message });
+    }
+    console.error('importCsv error:', err);
+    return res.status(500).json({ error: 'Failed to import cycle master CSV' });
   }
 }
 
@@ -326,6 +348,7 @@ async function listModels(req, res) {
     const models = await withShopRls(shopId, async (client) => {
       const r = await client.query(
         `SELECT m.*,
+                COALESCE(NULLIF(m.gear_brake, ''), NULLIF(CONCAT_WS(' / ', NULLIF(m.gear_spec, ''), NULLIF(m.brake_spec, '')), '')) AS gear_brake,
                 c.name AS category_name,
                 b.name AS brand_name,
                 COALESCE(co.name, co2.name) AS company_name
@@ -363,6 +386,7 @@ async function createModel(req, res) {
     warranty_months = 12,
     gear_spec = null,
     brake_spec = null,
+    gear_brake = null,
     frame_material = null,
     suspension_spec = null,
     wheel_type = null,
@@ -476,13 +500,15 @@ async function createModel(req, res) {
 
       const cleanVariantSize = variant_size ? String(variant_size).trim() : null;
       const cleanVariantColor = variant_color ? String(variant_color).trim() : null;
+      const gb = parseGearBrake(gear_brake, gear_spec, brake_spec);
 
       // Persist any custom dynamic attributes automatically for future reuse
       await Promise.all([
         upsertCustomAttributeWithClient(client, shopId, 'WHEEL_SIZE', cleanVariantSize),
         upsertCustomAttributeWithClient(client, shopId, 'COLOUR', cleanVariantColor),
-        upsertCustomAttributeWithClient(client, shopId, 'GEAR', gear_spec),
-        upsertCustomAttributeWithClient(client, shopId, 'BRAKE', brake_spec),
+        upsertCustomAttributeWithClient(client, shopId, 'GEAR_BRAKE', gb.gear_brake),
+        upsertCustomAttributeWithClient(client, shopId, 'GEAR', gb.gear_spec),
+        upsertCustomAttributeWithClient(client, shopId, 'BRAKE', gb.brake_spec),
         upsertCustomAttributeWithClient(client, shopId, 'FRAME_MATERIAL', frame_material),
         upsertCustomAttributeWithClient(client, shopId, 'SUSPENSION', suspension_spec),
       ]);
@@ -491,16 +517,16 @@ async function createModel(req, res) {
         `INSERT INTO cycle_models (
            id, shop_id, company_id, brand_id, category_id, name,
            is_e_cycle, is_electric, hsn_code, gst_rate, warranty_months, unit_uqc,
-           gear_spec, brake_spec, frame_material, suspension_spec, wheel_type,
+           gear_spec, brake_spec, gear_brake, frame_material, suspension_spec, wheel_type,
            cycle_type, usage_type, age_group, target_audience, condition_type, description,
            variant_size, variant_color, gear_type, is_active
          )
          VALUES (
            $1, $2, $3, $4, $5, $6,
            $7, $7, $8, $9, $10, 'PCS',
-           $11, $12, $13, $14, $15,
-           $16, $17, $18, $19, $20, $21,
-           $22, $23, $24, TRUE
+           $11, $12, $13, $14, $15, $16,
+           $17, $18, $19, $20, $21, $22,
+           $23, $24, $25, TRUE
          )
          RETURNING *`,
         [
@@ -514,8 +540,9 @@ async function createModel(req, res) {
           String(hsn_code || '87120010').trim(),
           Number(gst_rate) || 5.0,
           Number(warranty_months) || 12,
-          gear_spec || null,
-          brake_spec || null,
+          gb.gear_spec,
+          gb.brake_spec,
+          gb.gear_brake,
           frame_material || null,
           suspension_spec || null,
           wheel_type || cleanVariantSize || null,
@@ -560,11 +587,11 @@ async function createModel(req, res) {
           const vRes = await client.query(
             `INSERT INTO cycle_variants (
                id, shop_id, model_id, sku, sku_code, wheel_size, size, color,
-               mrp, default_selling_price, default_gst_rate, min_stock_alert, unit_uqc, is_active
+               gear_spec, gear_brake, mrp, default_selling_price, default_gst_rate, min_stock_alert, unit_uqc, is_active
              )
-             VALUES ($1, $2, $3, $4, $4, $5, $5, $6, $7, $8, $9, 2, 'PCS', TRUE)
+             VALUES ($1, $2, $3, $4, $4, $5, $5, $6, $7, $8, $9, $10, $11, 2, 'PCS', TRUE)
              RETURNING *`,
-            [varId, shopId, model.id, autoSku, vSize, vColor, finalMrp, sellingPrice, Number(gst_rate) || 5.0]
+            [varId, shopId, model.id, autoSku, vSize, vColor, gb.gear_spec, gb.gear_brake, finalMrp, sellingPrice, Number(gst_rate) || 5.0]
           );
           autoVariant = vRes.rows[0];
           await enqueueSync(client, shopId, 'cycle_variants', varId, 'INSERT', autoVariant);
@@ -676,15 +703,19 @@ async function listVariants(req, res) {
         `SELECT v.*,
                 COALESCE(v.sku_code, v.sku) AS sku_code,
                 COALESCE(v.size, v.wheel_size) AS size,
+                COALESCE(NULLIF(v.gear_brake, ''), NULLIF(m.gear_brake, ''), NULLIF(CONCAT_WS(' / ', NULLIF(COALESCE(v.gear_spec, m.gear_spec), ''), NULLIF(m.brake_spec, '')), '')) AS gear_brake,
                 m.name AS model_name,
                 m.is_electric,
                 m.hsn_code,
                 b.name AS brand_name,
+                COALESCE(co.name, co2.name) AS company_name,
                 c.name AS category_name,
                 COALESCE(st.available_stock, 0)::int AS available_stock
          FROM cycle_variants v
          JOIN cycle_models m ON m.id = v.model_id
          JOIN brands b ON b.id = m.brand_id
+         LEFT JOIN companies co ON co.id = m.company_id
+         LEFT JOIN companies co2 ON co2.id = b.company_id
          JOIN categories c ON c.id = m.category_id
          LEFT JOIN (
            SELECT variant_id, COUNT(*) AS available_stock
@@ -927,6 +958,7 @@ async function softDeleteAttribute(req, res) {
 
 module.exports = {
   seedDefaults,
+  importCsv,
   listCategories,
   createCategory,
   updateCategory,

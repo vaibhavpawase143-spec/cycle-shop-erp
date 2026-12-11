@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Layers,
+  Plus,
   Printer,
   QrCode,
   ScanLine,
@@ -10,6 +11,7 @@ import {
   Zap,
 } from 'lucide-react';
 import apiClient from '../../api/client';
+import QuickAddModelModal from '../masters/QuickAddModelModal';
 import { sanitizeNumericInput } from '../../utils/numericInput';
 import { useLanguage } from '../../i18n/LanguageContext';
 
@@ -19,6 +21,7 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
   const [models, setModels] = useState([]);
   const [firms, setFirms] = useState([]);
   const [loadingMeta, setLoadingMeta] = useState(false);
+  const [quickAddModelOpen, setQuickAddModelOpen] = useState(false);
 
   const [modelId, setModelId] = useState('');
   const [firmId, setFirmId] = useState('');
@@ -272,9 +275,19 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
           {/* Top Model & Pricing Fields */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                {mr ? 'सायकल मॉडेल *' : 'Cycle Model *'}
-              </label>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="block text-xs font-semibold text-slate-700">
+                  {mr ? 'सायकल मॉडेल *' : 'Cycle Model *'}
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setQuickAddModelOpen(true)}
+                  className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-[#0F3D91] hover:underline cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" />
+                  {mr ? 'नवीन मॉडेल' : 'Add New'}
+                </button>
+              </div>
               <select
                 value={modelId}
                 onChange={(e) => handleModelChange(e.target.value)}
@@ -632,6 +645,20 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
           </button>
         </div>
       </div>
+
+      <QuickAddModelModal
+        isOpen={quickAddModelOpen}
+        onClose={() => setQuickAddModelOpen(false)}
+        onCreated={async (created) => {
+          const mRes = await apiClient.get('/masters/models');
+          const modelList = mRes.data?.models || mRes.data || [];
+          setModels(modelList);
+          if (created?.model?.id) {
+            setModelId(created.model.id);
+            setHsnCode(created.model.hsn_code || '87120010');
+          }
+        }}
+      />
     </div>
   );
 }

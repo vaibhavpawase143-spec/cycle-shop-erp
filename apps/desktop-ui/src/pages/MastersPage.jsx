@@ -2,10 +2,13 @@ import { useEffect, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  Download,
   Edit2,
   Plus,
+  Search,
   Sparkles,
   Trash2,
+  Upload,
   X,
   Zap,
 } from 'lucide-react';
@@ -28,6 +31,7 @@ const TABS = [
 const ATTRIBUTE_TYPES = [
   'WHEEL_SIZE',
   'COLOUR',
+  'GEAR_BRAKE',
   'GEAR',
   'BRAKE',
   'FRAME_MATERIAL',
@@ -39,6 +43,14 @@ const ATTRIBUTE_TYPES = [
   'TARGET_AUDIENCE',
   'CONDITION',
 ];
+
+const SAMPLE_7COL_CSV = [
+  'Company,Brand,Model Name,Category,Size,Colour,Gear / Brake',
+  'Hero Cycles,Hero Sprint,Hustler 27.5T,MTB (Mountain Bike),27.5T,Matte Black,21 Speed / Mechanical Disc',
+  'TI Cycles of India,Hercules,Roadeo A75,Gear Cycles,26T,Red,21 Speed / Mechanical Disc',
+  'Trek Bicycle,Trek,Marlin 5,MTB (Mountain Bike),29T,Blue,21 Speed / Hydraulic Disc',
+  'Giant Bicycles,Giant,Escape 3,Hybrid / Road,700C,Grey,21 Speed / V-Brake',
+].join('\n');
 
 function MastersContent() {
   const { language } = useLanguage();
@@ -58,6 +70,10 @@ function MastersContent() {
   const [inlineAttrValue, setInlineAttrValue] = useState('');
   const [addingInlineAttr, setAddingInlineAttr] = useState(false);
   const [companySearch, setCompanySearch] = useState('');
+  const [catalogSearch, setCatalogSearch] = useState('');
+  const [csvModalOpen, setCsvModalOpen] = useState(false);
+  const [csvText, setCsvText] = useState('');
+  const [importingCsv, setImportingCsv] = useState(false);
 
   // Slide-over Drawer
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -142,6 +158,42 @@ function MastersContent() {
     }
   }
 
+  function handleDownloadSampleCsv() {
+    const blob = new Blob([SAMPLE_7COL_CSV], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'CyclePro_7Column_Master_Catalog_Template.csv';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }
+
+  async function handleImportCsvSubmit(e) {
+    e.preventDefault();
+    if (!csvText.trim()) {
+      notify('error', 'Please select a CSV file or paste 7-column CSV rows.');
+      return;
+    }
+    setImportingCsv(true);
+    setFeedback({ type: '', text: '' });
+    try {
+      const { data } = await apiClient.post('/masters/import-csv', { csv_text: csvText });
+      setCsvModalOpen(false);
+      setCsvText('');
+      await loadAllMasters();
+      notify(
+        'success',
+        `Imported CSV: ${data.created_models || 0} models, ${data.created_variants || 0} variants (${data.skipped_existing || 0} existing skipped).`
+      );
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Failed to import CSV.');
+    } finally {
+      setImportingCsv(false);
+    }
+  }
+
   function openAddDrawer() {
     setEditingId(null);
     setCompanySearch('');
@@ -162,10 +214,11 @@ function MastersContent() {
       const firstCat = categories.find((c) => c.is_active);
       setForm({
         company_id: firstBrand?.company_id || companies[0]?.id || '',
+        inline_new_company: false,
+        new_company_name: '',
         brand_id: firstBrand?.id || '',
         inline_new_brand: false,
         new_brand_name: '',
-        new_company_name: '',
         category_id: firstCat?.id || '',
         inline_new_category: false,
         new_category_name: '',
@@ -176,6 +229,7 @@ function MastersContent() {
         warranty_months: '12',
         gear_spec: '',
         brake_spec: '',
+        gear_brake: '',
         frame_material: '',
         suspension_spec: '',
         wheel_type: '',
@@ -338,19 +392,35 @@ function MastersContent() {
             {s.subtitle}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             disabled={seedingDefaults}
             onClick={handleSeedDefaults}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-semibold text-[#0F3D91] hover:bg-blue-100 cursor-pointer disabled:opacity-60"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-[#0F3D91] hover:bg-blue-100 cursor-pointer disabled:opacity-60"
           >
             <Sparkles className="w-4 h-4" />
             {seedingDefaults
               ? language === 'mr'
                 ? 'लोड होत आहे...'
-                : 'Loading Presets...'
-              : 'Load Standard Catalog / मानक यादी भरा'}
+                : 'Loading...'
+              : 'Load Pan-India Catalog'}
+          </button>
+          <button
+            type="button"
+            onClick={handleDownloadSampleCsv}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            <Download className="w-4 h-4" />
+            Download 7-Column Master CSV
+          </button>
+          <button
+            type="button"
+            onClick={() => setCsvModalOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+          >
+            <Upload className="w-4 h-4" />
+            Import CSV
           </button>
           <button
             type="button"
@@ -503,104 +573,178 @@ function MastersContent() {
         </div>
       )}
 
-      {/* TAB 4: Cycle Models */}
+      {/* TAB 4: Cycle Models (7-Column Catalog) */}
       {activeTab === 'models' && (
-        <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
-          <table className="w-full text-sm text-left">
-            <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
-              <tr>
-                <th className="px-4 py-3">{tr("Model Name")}</th>
-                <th className="px-4 py-3">{tr("Brand / Category")}</th>
-                <th className="px-4 py-3">{tr("HSN / GST / UQC")}</th>
-                <th className="px-4 py-3">{tr("Specs")}</th>
-                <th className="px-4 py-3">{tr("Status")}</th>
-                <th className="px-4 py-3 text-right">{tr("Actions")}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {models.map((m) => (
-                <tr key={m.id}>
-                  <td className="px-4 py-3">
-                    <div className="flex items-center gap-1.5 font-semibold text-slate-900">
-                      {m.name}
-                      {m.is_electric && (
-                        <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
-                          <Zap className="w-3 h-3" />{tr("E-Cycle")}</span>
-                      )}
-                    </div>
-                    <p className="text-xs text-slate-500">{tr("Warranty:")}{' '}{m.warranty_months} mo</p>
-                  </td>
-                  <td className="px-4 py-3 text-xs text-slate-600">
-                    {m.brand_name} &bull; {m.category_name}
-                  </td>
-                  <td className="px-4 py-3 text-xs text-slate-700">
-                    HSN {m.hsn_code} &bull; {m.gst_rate}% &bull; <strong>{m.unit_uqc}</strong>
-                  </td>
-                  <td className="px-4 py-3 text-xs text-slate-500">
-                    {[m.gear_spec, m.brake_spec, m.frame_material].filter(Boolean).join(' • ') || '—'}
-                  </td>
-                  <td className="px-4 py-3">
-                    <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${m.is_active ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>
-                      {m.is_active ? tr("Active") : tr("Inactive")}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 text-right space-x-2">
-                    <button type="button" onClick={() => openEditDrawer(m)} className="text-slate-500 hover:text-[#0F3D91] cursor-pointer"><Edit2 className="w-4 h-4 inline" /></button>
-                    {m.is_active && <button type="button" onClick={() => handleSoftDelete(m.id)} className="text-slate-400 hover:text-red-600 cursor-pointer"><Trash2 className="w-4 h-4 inline" /></button>}
-                  </td>
+        <div className="space-y-3">
+          <div className="flex items-center gap-2 bg-white rounded-xl border border-slate-200 px-3 py-2">
+            <Search className="w-4 h-4 text-slate-400 shrink-0" />
+            <input
+              type="text"
+              value={catalogSearch}
+              onChange={(e) => setCatalogSearch(e.target.value)}
+              placeholder="Search across Company, Brand, Model Name, Category, Size, Colour, Gear / Brake..."
+              className="w-full text-sm outline-none bg-transparent"
+            />
+            {catalogSearch && (
+              <button type="button" onClick={() => setCatalogSearch('')} className="text-xs text-slate-400 hover:text-slate-600 cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+          <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+            <table className="w-full text-sm text-left">
+              <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
+                <tr>
+                  <th className="px-3 py-3">Company</th>
+                  <th className="px-3 py-3">Brand</th>
+                  <th className="px-3 py-3">Model Name</th>
+                  <th className="px-3 py-3">Category</th>
+                  <th className="px-3 py-3">Size</th>
+                  <th className="px-3 py-3">Colour</th>
+                  <th className="px-3 py-3">Gear / Brake</th>
+                  <th className="px-3 py-3">{tr("Status")}</th>
+                  <th className="px-3 py-3 text-right">{tr("Actions")}</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {models
+                  .filter((m) => {
+                    const q = catalogSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return [
+                      m.company_name,
+                      m.brand_name,
+                      m.name,
+                      m.category_name,
+                      m.variant_size || m.wheel_type,
+                      m.variant_color,
+                      m.gear_brake || m.gear_spec || m.brake_spec,
+                    ]
+                      .filter(Boolean)
+                      .some((v) => String(v).toLowerCase().includes(q));
+                  })
+                  .map((m) => (
+                    <tr key={m.id}>
+                      <td className="px-3 py-3 text-xs text-slate-600">{m.company_name || '—'}</td>
+                      <td className="px-3 py-3 text-xs font-medium text-slate-800">{m.brand_name}</td>
+                      <td className="px-3 py-3">
+                        <div className="flex items-center gap-1.5 font-semibold text-slate-900">
+                          {m.name}
+                          {m.is_electric && (
+                            <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                              <Zap className="w-3 h-3" />{tr("E-Cycle")}</span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-400">HSN {m.hsn_code} &bull; {m.gst_rate}%</p>
+                      </td>
+                      <td className="px-3 py-3 text-xs text-slate-600">{m.category_name}</td>
+                      <td className="px-3 py-3 text-xs text-slate-700">{m.variant_size || m.wheel_type || '—'}</td>
+                      <td className="px-3 py-3 text-xs text-slate-700">{m.variant_color || '—'}</td>
+                      <td className="px-3 py-3 text-xs text-slate-600">
+                        {m.gear_brake || [m.gear_spec, m.brake_spec].filter(Boolean).join(' / ') || '—'}
+                      </td>
+                      <td className="px-3 py-3">
+                        <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${m.is_active ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>
+                          {m.is_active ? tr("Active") : tr("Inactive")}
+                        </span>
+                      </td>
+                      <td className="px-3 py-3 text-right space-x-2">
+                        <button type="button" onClick={() => openEditDrawer(m)} className="text-slate-500 hover:text-[#0F3D91] cursor-pointer"><Edit2 className="w-4 h-4 inline" /></button>
+                        {m.is_active && <button type="button" onClick={() => handleSoftDelete(m.id)} className="text-slate-400 hover:text-red-600 cursor-pointer"><Trash2 className="w-4 h-4 inline" /></button>}
+                      </td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
-      {/* TAB 5: Variants */}
+      {/* TAB 5: Variants (7-Column Catalog + SKU & Stock) */}
       {activeTab === 'variants' && (
-        <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
-          <table className="w-full text-sm text-left">
-            <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
-              <tr>
-                <th className="px-4 py-3">{tr("Model & Variant")}</th>
-                <th className="px-4 py-3">{tr("SKU Code")}</th>
-                <th className="px-4 py-3">{tr("Selling Price / MRP")}</th>
-                <th className="px-4 py-3">{tr("Available Stock")}</th>
-                <th className="px-4 py-3 text-right">{tr("Actions")}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {variants.map((v) => (
-                <tr key={v.id}>
-                  <td className="px-4 py-3">
-                    <p className="font-semibold text-slate-900">
-                      {v.model_name} — {v.size} / {v.color}
-                    </p>
-                    <p className="text-xs text-slate-500">
-                      {v.brand_name} &bull; {v.category_name} &bull; Unit: {v.unit_uqc}
-                    </p>
-                  </td>
-                  <td className="px-4 py-3 text-xs font-mono text-slate-700">{v.sku_code}</td>
-                  <td className="px-4 py-3 text-xs">
-                    <span className="font-bold text-slate-900">
-                      ₹{Number(v.default_selling_price || 0).toLocaleString('en-IN')}
-                    </span>{' '}
-                    <span className="text-slate-400">
-                      (MRP ₹{Number(v.mrp || 0).toLocaleString('en-IN')})
-                    </span>
-                  </td>
-                  <td className="px-4 py-3">
-                    <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${v.available_stock <= v.min_stock_alert ? 'bg-amber-50 text-amber-800' : 'bg-emerald-50 text-emerald-700'}`}>
-                      {v.available_stock} PCS
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 text-right space-x-2">
-                    <button type="button" onClick={() => openEditDrawer(v)} className="text-slate-500 hover:text-[#0F3D91] cursor-pointer"><Edit2 className="w-4 h-4 inline" /></button>
-                    {v.is_active && <button type="button" onClick={() => handleSoftDelete(v.id)} className="text-slate-400 hover:text-red-600 cursor-pointer"><Trash2 className="w-4 h-4 inline" /></button>}
-                  </td>
+        <div className="space-y-3">
+          <div className="flex items-center gap-2 bg-white rounded-xl border border-slate-200 px-3 py-2">
+            <Search className="w-4 h-4 text-slate-400 shrink-0" />
+            <input
+              type="text"
+              value={catalogSearch}
+              onChange={(e) => setCatalogSearch(e.target.value)}
+              placeholder="Search variants across Company, Brand, Model Name, Category, Size, Colour, Gear / Brake, SKU..."
+              className="w-full text-sm outline-none bg-transparent"
+            />
+            {catalogSearch && (
+              <button type="button" onClick={() => setCatalogSearch('')} className="text-xs text-slate-400 hover:text-slate-600 cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+          <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+            <table className="w-full text-sm text-left">
+              <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
+                <tr>
+                  <th className="px-3 py-3">Company</th>
+                  <th className="px-3 py-3">Brand</th>
+                  <th className="px-3 py-3">Model Name</th>
+                  <th className="px-3 py-3">Category</th>
+                  <th className="px-3 py-3">Size</th>
+                  <th className="px-3 py-3">Colour</th>
+                  <th className="px-3 py-3">Gear / Brake</th>
+                  <th className="px-3 py-3">{tr("SKU Code")}</th>
+                  <th className="px-3 py-3">{tr("Selling Price / MRP")}</th>
+                  <th className="px-3 py-3">{tr("Available Stock")}</th>
+                  <th className="px-3 py-3 text-right">{tr("Actions")}</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {variants
+                  .filter((v) => {
+                    const q = catalogSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return [
+                      v.company_name,
+                      v.brand_name,
+                      v.model_name,
+                      v.category_name,
+                      v.size || v.wheel_size,
+                      v.color,
+                      v.gear_brake,
+                      v.sku_code,
+                    ]
+                      .filter(Boolean)
+                      .some((val) => String(val).toLowerCase().includes(q));
+                  })
+                  .map((v) => (
+                    <tr key={v.id}>
+                      <td className="px-3 py-3 text-xs text-slate-600">{v.company_name || '—'}</td>
+                      <td className="px-3 py-3 text-xs font-medium text-slate-800">{v.brand_name}</td>
+                      <td className="px-3 py-3 font-semibold text-slate-900">{v.model_name}</td>
+                      <td className="px-3 py-3 text-xs text-slate-600">{v.category_name}</td>
+                      <td className="px-3 py-3 text-xs text-slate-700">{v.size || v.wheel_size || '—'}</td>
+                      <td className="px-3 py-3 text-xs text-slate-700">{v.color || '—'}</td>
+                      <td className="px-3 py-3 text-xs text-slate-600">{v.gear_brake || '—'}</td>
+                      <td className="px-3 py-3 text-xs font-mono text-slate-700">{v.sku_code}</td>
+                      <td className="px-3 py-3 text-xs">
+                        <span className="font-bold text-slate-900">
+                          ₹{Number(v.default_selling_price || 0).toLocaleString('en-IN')}
+                        </span>{' '}
+                        <span className="text-slate-400">
+                          (MRP ₹{Number(v.mrp || 0).toLocaleString('en-IN')})
+                        </span>
+                      </td>
+                      <td className="px-3 py-3">
+                        <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${v.available_stock <= v.min_stock_alert ? 'bg-amber-50 text-amber-800' : 'bg-emerald-50 text-emerald-700'}`}>
+                          {v.available_stock} PCS
+                        </span>
+                      </td>
+                      <td className="px-3 py-3 text-right space-x-2">
+                        <button type="button" onClick={() => openEditDrawer(v)} className="text-slate-500 hover:text-[#0F3D91] cursor-pointer"><Edit2 className="w-4 h-4 inline" /></button>
+                        {v.is_active && <button type="button" onClick={() => handleSoftDelete(v.id)} className="text-slate-400 hover:text-red-600 cursor-pointer"><Trash2 className="w-4 h-4 inline" /></button>}
+                      </td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
@@ -793,6 +937,55 @@ function MastersContent() {
 
                 {activeTab === 'models' && (
                   <>
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="block text-xs font-medium text-slate-700">{tr("Company *")}</label>
+                        {!editingId && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setForm((prev) => ({
+                                ...prev,
+                                inline_new_company: !prev.inline_new_company,
+                                new_company_name: '',
+                              }))
+                            }
+                            className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-[#0F3D91] hover:underline cursor-pointer"
+                          >
+                            <Plus className="w-3 h-3" />
+                            {form.inline_new_company ? 'List' : 'Add New'}
+                          </button>
+                        )}
+                      </div>
+                      {form.inline_new_company && !editingId ? (
+                        <input
+                          type="text"
+                          value={form.new_company_name || ''}
+                          onChange={(e) => setForm({ ...form, new_company_name: e.target.value })}
+                          placeholder="Enter new company name (e.g. Hero Cycles)"
+                          className="w-full rounded-lg border border-blue-300 bg-blue-50/30 px-3 py-2 text-sm"
+                        />
+                      ) : (
+                        <select
+                          value={form.company_id || ''}
+                          onChange={(e) => {
+                            const compId = e.target.value;
+                            const firstBrandForComp = brands.find((b) => b.is_active && b.company_id === compId);
+                            setForm({
+                              ...form,
+                              company_id: compId,
+                              brand_id: firstBrandForComp?.id || form.brand_id,
+                            });
+                          }}
+                          className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                        >
+                          <option value="">All Companies</option>
+                          {companies.filter((c) => c.is_active).map((c) => (
+                            <option key={c.id} value={c.id}>{c.name}</option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
                     <div>
                       <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Model Name *")}</label>
                       <input type="text" required value={form.name || ''} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder={tr("e.g. Meraki 27.5T E-Cycle")} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
@@ -888,10 +1081,10 @@ function MastersContent() {
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <CreatableSelectField
-                        label={tr("Wheel Size")}
+                        label="Size"
                         value={form.variant_size || ''}
                         options={attrValues('WHEEL_SIZE')}
-                        quickPills={['20T', '24T', '26T', '27.5T', '29T']}
+                        quickPills={['20T', '24T', '26T', '27.5T', '29T', '700C']}
                         placeholder={tr("e.g. 27.5T / 29T")}
                         selectPlaceholder={tr("Select")}
                         onChange={(val) => setForm({ ...form, variant_size: val })}
@@ -906,6 +1099,15 @@ function MastersContent() {
                         onChange={(val) => setForm({ ...form, variant_color: val })}
                       />
                     </div>
+
+                    <CreatableSelectField
+                      label="Gear / Brake"
+                      value={form.gear_brake || ''}
+                      options={attrValues('GEAR_BRAKE')}
+                      placeholder="e.g. 21 Speed / Hydraulic Disc"
+                      selectPlaceholder={tr("Select")}
+                      onChange={(val) => setForm({ ...form, gear_brake: val })}
+                    />
 
                     <div>
                       <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Gear Type")}</label>
@@ -1067,6 +1269,62 @@ function MastersContent() {
                 {saving ? tr("Saving...") : tr("Save")}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+      {csvModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          onClick={() => setCsvModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-2xl rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 bg-slate-50">
+              <h3 className="text-sm font-bold text-slate-900">Import 7-Column Cycle Master CSV</h3>
+              <button type="button" onClick={() => setCsvModalOpen(false)} className="p-1 text-slate-500 hover:bg-slate-200 rounded-lg cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleImportCsvSubmit} className="p-5 space-y-4">
+              <div className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                <p className="font-semibold text-slate-800 mb-1">Required Header Format:</p>
+                <code className="text-[11px] font-mono text-[#0F3D91]">
+                  Company,Brand,Model Name,Category,Size,Colour,Gear / Brake
+                </code>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Upload .csv File</label>
+                <input
+                  type="file"
+                  accept=".csv,text/csv"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (file) setCsvText(await file.text());
+                  }}
+                  className="text-xs text-slate-700"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Or Paste CSV Rows</label>
+                <textarea
+                  rows={6}
+                  value={csvText}
+                  onChange={(e) => setCsvText(e.target.value)}
+                  placeholder={SAMPLE_7COL_CSV}
+                  className="w-full rounded-lg border border-slate-300 p-3 text-xs font-mono"
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setCsvModalOpen(false)} className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                  Cancel
+                </button>
+                <button type="submit" disabled={importingCsv} className="rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-bold text-white cursor-pointer disabled:opacity-60">
+                  {importingCsv ? 'Importing...' : 'Import Catalog CSV'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

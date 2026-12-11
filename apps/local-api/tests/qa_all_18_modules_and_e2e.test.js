@@ -1654,6 +1654,77 @@ async function main() {
     );
 
     await recordCase(
+      'TC-M04-P4',
+      'M4: Pan-India National & International 7-Column Catalog + CSV Import',
+      'Positive',
+      'Verify seed-defaults populates Hero/Hercules/Kross + Trek/Giant/Polygon + GEAR_BRAKE and POST /api/masters/import-csv imports 7-column CSV idempotently',
+      'National & International brands seeded, CSV import creates models/variants and skips duplicates on re-import',
+      async () => {
+        const seed = await apiReq('POST', '/masters/seed-defaults', { token: ownerAToken });
+        assert.strictEqual(seed.status, 200);
+
+        const brRes = await apiReq('GET', '/masters/brands', { token: ownerAToken });
+        assert.strictEqual(brRes.status, 200);
+        const brandNames = new Set((brRes.data.brands || []).map((b) => b.name));
+        for (const requiredBrand of ['Hero', 'Hercules', 'Kross', 'Trek', 'Giant', 'Polygon']) {
+          assert.ok(brandNames.has(requiredBrand), `Expected seeded brand: ${requiredBrand}`);
+        }
+
+        const attrRes = await apiReq('GET', '/masters/attributes', { token: ownerAToken });
+        assert.strictEqual(attrRes.status, 200);
+        assert.ok(attrRes.data.attributes.some((a) => a.attribute_type === 'WHEEL_SIZE' && a.value === '700C'));
+        assert.ok(attrRes.data.attributes.some((a) => a.attribute_type === 'GEAR_BRAKE' && a.value === '21 Speed / Hydraulic Disc'));
+
+        const csvPayload = [
+          'Company,Brand,Model Name,Category,Size,Colour,Gear / Brake',
+          `Trek Bicycle,Trek,Marlin-${qaSuffix},MTB (Mountain Bike),29T,Matte Black,21 Speed / Hydraulic Disc`,
+          `CustomCo-${qaSuffix},CustomBr-${qaSuffix},Explorer-${qaSuffix},Hybrid / Road,700C,Silver,24 Speed / Hydraulic Disc`,
+        ].join('\n');
+
+        const imp1 = await apiReq('POST', '/masters/import-csv', {
+          token: ownerAToken,
+          body: { csv_text: csvPayload },
+        });
+        assert.strictEqual(imp1.status, 201, `CSV import failed: ${JSON.stringify(imp1.data)}`);
+        assert.strictEqual(imp1.data.created_models, 2);
+        assert.strictEqual(imp1.data.created_variants, 2);
+
+        const imp2 = await apiReq('POST', '/masters/import-csv', {
+          token: ownerAToken,
+          body: { csv_text: csvPayload },
+        });
+        assert.strictEqual(imp2.status, 201);
+        assert.strictEqual(imp2.data.created_models, 0);
+        assert.strictEqual(imp2.data.created_variants, 0);
+        assert.strictEqual(imp2.data.skipped_existing, 2);
+
+        return `BrandsVerified=6/6, CsvModels=${imp1.data.created_models}, IdempotentSkip=${imp2.data.skipped_existing}`;
+      }
+    );
+
+    await recordCase(
+      'TC-M04-N3',
+      'M4: Pan-India National & International 7-Column Catalog + CSV Import',
+      'Negative',
+      'Reject invalid CSV headers or empty CSV payload on POST /api/masters/import-csv',
+      'HTTP 400 validation errors',
+      async () => {
+        const badHeaders = await apiReq('POST', '/masters/import-csv', {
+          token: ownerAToken,
+          body: { csv_text: 'Wrong1,Wrong2\nA,B' },
+        });
+        assert.strictEqual(badHeaders.status, 400);
+
+        const emptyCsv = await apiReq('POST', '/masters/import-csv', {
+          token: ownerAToken,
+          body: { csv_text: '' },
+        });
+        assert.strictEqual(emptyCsv.status, 400);
+        return `BadHeaders=${badHeaders.status}, EmptyCsv=${emptyCsv.status}`;
+      }
+    );
+
+    await recordCase(
       'TC-M16-P2',
       'M16: Safe Transactional Reset',
       'Positive',
