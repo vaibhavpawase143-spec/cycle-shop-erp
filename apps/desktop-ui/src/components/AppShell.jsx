@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   BarChart3,
+  Bell,
   Bike,
   BookOpen,
   Boxes,
@@ -37,6 +38,7 @@ import apiClient from '../api/client';
 import { useSettings } from '../context/SettingsContext';
 import { useLanguage } from '../i18n/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
+import { useNotifications } from '../context/NotificationContext';
 import TechVisionBrand from './TechVisionBrand';
 
 const NAV_GROUPS = [
@@ -115,6 +117,8 @@ export default function AppShell({ children }) {
   const { shopProfile, shopSettings, refreshSettings } = useSettings();
   const { language, locale, toggleLanguage } = useLanguage();
   const { mode, toggleMode } = useTheme();
+  const { bellAlerts, unreadCount, refreshBellAlerts, markAllAlertsRead } = useNotifications();
+  const [bellOpen, setBellOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
     try {
@@ -202,6 +206,7 @@ export default function AppShell({ children }) {
       setError('');
       await refreshSyncStatus();
       await refreshLicenseStatus();
+      await refreshBellAlerts();
       if (data.user?.role === 'OWNER') {
         apiClient
           .get('/security/status')
@@ -655,6 +660,85 @@ export default function AppShell({ children }) {
             <HelpCircle className="w-3.5 h-3.5 shrink-0" />
             <span className="hidden 2xl:inline">{language === 'mr' ? 'मदत' : 'Help'}</span>
           </Link>
+
+          {/* Notification Bell */}
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                const next = !bellOpen;
+                setBellOpen(next);
+                if (next) {
+                  refreshBellAlerts();
+                  markAllAlertsRead();
+                }
+              }}
+              aria-label={language === 'mr' ? 'नोटिफिकेशन्स' : 'Notifications'}
+              title={language === 'mr' ? 'नोटिफिकेशन्स' : 'Notifications'}
+              className="relative inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white p-1.5 text-slate-700 hover:bg-slate-100 cursor-pointer"
+            >
+              <Bell className="w-4 h-4 text-[#0F3D91]" />
+              {unreadCount > 0 && (
+                <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center">
+                  {unreadCount > 9 ? '9+' : unreadCount}
+                </span>
+              )}
+            </button>
+
+            {bellOpen && (
+              <div className="absolute right-0 mt-2 w-80 max-w-[90vw] rounded-xl border border-slate-200 bg-white shadow-xl z-50 overflow-hidden">
+                <div className="px-3.5 py-2.5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+                  <span className="text-xs font-bold text-slate-900">
+                    {language === 'mr' ? 'दुकान अलर्ट्स व नोटिफिकेशन्स' : 'Shop Alerts & Notifications'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setBellOpen(false)}
+                    className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
+                  {bellAlerts.length === 0 ? (
+                    <div className="px-4 py-6 text-center text-xs text-slate-500">
+                      {language === 'mr' ? 'सध्या कोणतेही नवीन अलर्ट नाहीत.' : 'No active shop alerts right now.'}
+                    </div>
+                  ) : (
+                    bellAlerts.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          setBellOpen(false);
+                          if (item.route) navigate(item.route);
+                        }}
+                        className="w-full text-left px-3.5 py-2.5 hover:bg-blue-50/70 transition cursor-pointer block"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded ${
+                              item.severity === 'error'
+                                ? 'bg-rose-100 text-rose-700'
+                                : item.severity === 'warning'
+                                ? 'bg-amber-100 text-amber-800'
+                                : item.severity === 'success'
+                                ? 'bg-emerald-100 text-emerald-700'
+                                : 'bg-blue-100 text-[#0F3D91]'
+                            }`}
+                          >
+                            {item.category}
+                          </span>
+                        </div>
+                        <p className="text-xs font-bold text-slate-900 mt-1">{item.title}</p>
+                        {item.message && <p className="text-[11px] text-slate-600 mt-0.5">{item.message}</p>}
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
 
           <Link
             to="/profile"

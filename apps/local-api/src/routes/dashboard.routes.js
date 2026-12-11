@@ -6,12 +6,13 @@ const router = express.Router();
 
 router.use(authenticateJwt);
 
-// 1-5: KPIs, Charts, Quick Search, Multi-Shop Ranking & Business Health
+// 1-5: KPIs, Charts, Quick Search, Multi-Shop Ranking, Business Health & Notifications
 router.get('/overview', controller.getOverview);
 router.get('/charts', controller.getCharts);
 router.get('/quick-search', controller.quickSearch);
 router.get('/multi-shop-ranking', controller.getMultiShopRanking);
 router.get('/health', controller.getHealth);
+router.get('/notifications', controller.getNotifications);
 
 // 6: Notice Board & Business Calendar
 router.get('/notices', controller.listNotices);

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
-import { Printer, QrCode, X } from 'lucide-react';
+import { Copy, Printer, QrCode, X } from 'lucide-react';
 import { buildUnitQrPayload } from '../../utils/barcodeAndWhatsapp';
+import { useNotifications } from '../../context/NotificationContext';
 
 const FORMATS = [
   { id: 'thermal-50x30', label: 'Thermal Roll (50mm × 30mm)', widthMm: 50, heightMm: 30 },
@@ -10,6 +11,7 @@ const FORMATS = [
 ];
 
 export default function BulkQrPrintModal({ units = [], activeShop, onClose }) {
+  const { pushToast } = useNotifications();
   const [format, setFormat] = useState('a4-grid');
   const [qrMap, setQrMap] = useState({});
 
@@ -195,6 +197,22 @@ export default function BulkQrPrintModal({ units = [], activeShop, onClose }) {
                           ? `MRP ₹${priceDisplay.toLocaleString('en-IN')} | ₹${sellDisplay.toLocaleString('en-IN')}`
                           : `₹${(sellDisplay || priceDisplay).toLocaleString('en-IN')}`}
                       </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const payload = buildUnitQrPayload(u.shop_code || shopCode, u.frame_number);
+                          navigator.clipboard?.writeText(payload).catch(() => {});
+                          pushToast({
+                            type: 'success',
+                            title: 'QR Payload Copied',
+                            message: payload,
+                          });
+                        }}
+                        className="mt-1.5 inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-[#0F3D91] hover:bg-blue-50 cursor-pointer print:hidden"
+                      >
+                        <Copy className="w-3 h-3" />
+                        Copy QR Payload
+                      </button>
                     </div>
                     {qrMap[key] && (
                       <img

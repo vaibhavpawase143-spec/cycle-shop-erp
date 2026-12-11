@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import { AlertTriangle, Bell, CheckCircle2, Database, Lock, MessageSquare, Save, ShieldCheck, Sliders, Trash2, X } from 'lucide-react';
 import { useLanguage } from '../../i18n/LanguageContext';
+import { useNotifications } from '../../context/NotificationContext';
 import { SETTINGS_COMPONENT_STRINGS } from '../../i18n/settingsComponentStrings';
 
 export function NotificationsPanel({ notifications, canManage, onSave, saving }) {
   const { language } = useLanguage();
+  const { sendTestNotification } = useNotifications();
   const s = SETTINGS_COMPONENT_STRINGS[language] || SETTINGS_COMPONENT_STRINGS.en;
   const [form, setForm] = useState(notifications || {});
 
@@ -33,13 +35,23 @@ export function NotificationsPanel({ notifications, canManage, onSave, saving })
             </p>
           </div>
         </div>
-        <button
-          type="submit"
-          disabled={!canManage || saving}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0F3D91] text-white text-xs font-semibold hover:bg-[#0c3174] disabled:opacity-50"
-        >
-          <Save className="w-3.5 h-3.5" /> {s.saveNotifications}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => sendTestNotification(language === 'mr')}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#0F3D91] text-[#0F3D91] text-xs font-semibold hover:bg-blue-50 cursor-pointer"
+          >
+            <Bell className="w-3.5 h-3.5" />
+            {language === 'mr' ? 'चाचणी नोटिफिकेशन पाठवा' : 'Send Test Notification'}
+          </button>
+          <button
+            type="submit"
+            disabled={!canManage || saving}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0F3D91] text-white text-xs font-semibold hover:bg-[#0c3174] disabled:opacity-50"
+          >
+            <Save className="w-3.5 h-3.5" /> {s.saveNotifications}
+          </button>
+        </div>
       </div>
 
       {/* In-App Alerts */}

@@ -12,6 +12,7 @@ import {
   PackageSearch,
   Plus,
   Printer,
+  QrCode,
   Search,
   Trash2,
   Zap,
@@ -20,6 +21,7 @@ import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
 import { useLanguage } from '../i18n/LanguageContext';
 import { useSettings } from '../context/SettingsContext';
+import { useNotifications } from '../context/NotificationContext';
 import { POS_STRINGS } from '../i18n/posStrings';
 import { formatINR } from '../utils/formatters';
 import { sanitizeNumericInput } from '../utils/numericInput';
@@ -50,6 +52,7 @@ function PosBillingContent({ activeShop }) {
   const navigate = useNavigate();
   const { language } = useLanguage();
   const { shopSettings } = useSettings();
+  const { pushToast } = useNotifications();
   const t = POS_STRINGS[language] || POS_STRINGS.en;
   const [searchParams, setSearchParams] = useSearchParams();
   const shopId = activeShop?.id || '';
@@ -495,10 +498,24 @@ function PosBillingContent({ activeShop }) {
     setShowStockPicker(false);
   }
 
-  async function handleBarcodeEnter(e) {
-    if (e.key !== 'Enter') return;
-    e.preventDefault();
-    const q = parseScannedUnitCode(frameQuery);
+  async function resolveScannedQrOrFrame(rawValue) {
+    const trimmed = String(rawValue || '').trim();
+    if (!trimmed) return;
+
+    // Cross-shop QR guard if CP|<shop_code>|<frame> includes a different shop code
+    if (/^CP\|/i.test(trimmed) && activeShop?.shop_code) {
+      const parts = trimmed.split('|');
+      const scannedShop = String(parts[1] || '').trim().toUpperCase();
+      const currentShop = String(activeShop.shop_code || '').trim().toUpperCase();
+      if (scannedShop && currentShop && scannedShop !== currentShop) {
+        const msg = `QR code belongs to another shop (${scannedShop}). Cannot add to this bill.`;
+        setError(msg);
+        pushToast({ type: 'error', title: 'Wrong Shop QR', message: msg });
+        return;
+      }
+    }
+
+    const q = parseScannedUnitCode(trimmed);
     if (!q) return;
 
     let exact = availableUnits.find((u) => u.frame_number.toUpperCase() === q);
@@ -515,12 +532,32 @@ function PosBillingContent({ activeShop }) {
     if (exact) {
       addUnitToCart(exact);
       setError('');
-    } else if (availableUnits.length === 1) {
-      addUnitToCart(availableUnits[0]);
-      setError('');
+      setFrameQuery('');
+      pushToast({
+        type: 'success',
+        title: 'Cycle Added via QR / Frame Scan',
+        message: `${exact.brand_name || ''} ${exact.model_name || ''} (${exact.frame_number})`.trim(),
+      });
     } else {
-      setError(`Frame number "${q}" is not available or already sold.`);
+      let msg = `Frame number "${q}" is already SOLD, not available, or belongs to another shop.`;
+      try {
+        const { data } = await apiClient.get('/stock/units', { params: { search: q } });
+        const match = (data.units || []).find((u) => String(u.frame_number || '').toUpperCase() === q);
+        if (match && match.status !== 'AVAILABLE') {
+          msg = `Frame "${q}" is currently ${match.status} and cannot be billed again.`;
+        }
+      } catch {
+        // ignore
+      }
+      setError(msg);
+      pushToast({ type: 'error', title: 'QR / Frame Scan Blocked', message: msg });
     }
+  }
+
+  async function handleBarcodeEnter(e) {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    await resolveScannedQrOrFrame(frameQuery);
   }
 
   function addManualRow() {
@@ -1211,6 +1248,39 @@ function PosBillingContent({ activeShop }) {
               </div>
             </div>
 
+            {/* Instant QR / Barcode Scan Bar */}
+            <div className="px-4 py-2.5 bg-blue-50/60 border-b border-slate-200 flex flex-wrap items-center gap-2">
+              <QrCode className="w-4 h-4 text-[#0F3D91] shrink-0" />
+              <input
+                type="text"
+                value={frameQuery}
+                onChange={(e) => setFrameQuery(e.target.value)}
+                onKeyDown={handleBarcodeEnter}
+                onPaste={(e) => {
+                  const pasted = e.clipboardData?.getData('text') || '';
+                  if (/^CP\|/i.test(pasted.trim())) {
+                    e.preventDefault();
+                    setFrameQuery(pasted.trim());
+                    resolveScannedQrOrFrame(pasted.trim());
+                  }
+                }}
+                placeholder={
+                  language === 'mr'
+                    ? 'QR कोड स्कॅन करा (CP|SHOP|FRAME) किंवा फ्रेम नं. टाइप करून Enter दाबा...'
+                    : 'Scan QR sticker (CP|SHOP|FRAME) or type Frame No. & press Enter...'
+                }
+                aria-label="QR or Frame Scanner"
+                className="flex-1 min-w-[220px] rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-mono focus:border-[#0F3D91] focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => resolveScannedQrOrFrame(frameQuery)}
+                className="rounded-lg bg-[#0F3D91] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
+              >
+                {language === 'mr' ? 'स्कॅन / जोडा' : 'Scan / Add'}
+              </button>
+            </div>
+
             {lossWarnings.length > 0 && (
               <div role="alert" className="mx-3 mt-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs text-amber-950">
                 <p className="font-bold">Loss warning: selling price is below recorded purchase price.</p>
@@ -1231,12 +1301,7 @@ function PosBillingContent({ activeShop }) {
                   <input
                     value={frameQuery}
                     onChange={(e) => setFrameQuery(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        if (availableUnits.length > 0) addUnitToCart(availableUnits[0]);
-                      }
-                    }}
+                    onKeyDown={handleBarcodeEnter}
                     placeholder={t.stockSearch}
                     className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 py-1.5 text-xs focus:border-[#0F3D91] focus:outline-none"
                   />

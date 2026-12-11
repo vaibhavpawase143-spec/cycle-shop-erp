@@ -6,6 +6,7 @@ import App from './App.jsx';
 import { SettingsProvider } from './context/SettingsContext.jsx';
 import { LanguageProvider } from './i18n/LanguageContext.jsx';
 import { ThemeProvider } from './context/ThemeContext.jsx';
+import { NotificationProvider } from './context/NotificationContext.jsx';
 
 // Prevent accidental value changes when scrolling over focused <input type="number">
 document.addEventListener(
@@ -25,7 +26,9 @@ createRoot(document.getElementById('root')).render(
       <SettingsProvider>
         <LanguageProvider>
           <ThemeProvider>
-            <App />
+            <NotificationProvider>
+              <App />
+            </NotificationProvider>
           </ThemeProvider>
         </LanguageProvider>
       </SettingsProvider>

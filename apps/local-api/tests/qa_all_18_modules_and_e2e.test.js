@@ -1165,6 +1165,44 @@ async function main() {
     );
 
     // =========================================================================
+    // QR LIFECYCLE & IN-APP NOTIFICATIONS VERIFICATION
+    // =========================================================================
+    await recordCase(
+      'TC-M07-P2',
+      'M7 & M6: QR Scan & Notifications',
+      'Positive',
+      'Verify QR payload CP|<shop_code>|<frame> resolves AVAILABLE Cycle #2, excludes SOLD Cycle #1, and GET /dashboard/notifications returns scoped alerts',
+      'AVAILABLE QR matched, SOLD QR excluded, notifications=200 scoped to Shop A',
+      async () => {
+        const qrAvail = await apiReq(
+          'GET',
+          `/sales/available-units?q=${encodeURIComponent(`CP|${shopA.shop_code}|${e2eFrame2}`)}`,
+          { token: ownerAToken }
+        );
+        assert.strictEqual(qrAvail.status, 200);
+        assert.ok((qrAvail.data.units || []).some((u) => u.frame_number === e2eFrame2));
+
+        const qrSold = await apiReq(
+          'GET',
+          `/sales/available-units?q=${encodeURIComponent(`CP|${shopA.shop_code}|${e2eFrame1}`)}`,
+          { token: ownerAToken }
+        );
+        assert.strictEqual(qrSold.status, 200);
+        assert.strictEqual((qrSold.data.units || []).length, 0);
+
+        const notifA = await apiReq('GET', '/dashboard/notifications', { token: ownerAToken });
+        assert.strictEqual(notifA.status, 200);
+        assert.ok(Array.isArray(notifA.data.notifications) && notifA.data.notifications.length > 0);
+        assert.ok(notifA.data.notifications.some((n) => n.category === 'UDHAR'));
+
+        const notifB = await apiReq('GET', '/dashboard/notifications', { token: ownerBToken });
+        assert.strictEqual(notifB.status, 200);
+        assert.ok(!JSON.stringify(notifB.data).includes(`QA Buyer ${qaSuffix}`), 'Shop B must not see Shop A alerts');
+        return `AvailQR=1, SoldQR=0, NotifsA=${notifA.data.notifications.length}, TenantIsolated=true`;
+      }
+    );
+
+    // =========================================================================
     // MODULE 16 (Reset): Owner-Only Safe Transactional Data Clean / Reset
     // =========================================================================
     const resetOwnerPass = 'QaReset@123';

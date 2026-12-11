@@ -1,4 +1,5 @@
 const dashboardService = require('../services/dashboard.service');
+const { withShopRls } = require('../middleware/authRls');
 const { resolveAuthorizedShopId, UUID_REGEX } = require('../utils/schemaHelpers');
 
 const NOTICE_PRIORITIES = ['LOW', 'NORMAL', 'HIGH', 'URGENT'];
@@ -540,12 +541,198 @@ async function getAppVersion(_req, res) {
   }
 }
 
+async function getNotifications(req, res) {
+  const shopId = req.user.shop_id;
+  try {
+    const data = await withShopRls(shopId, async (client) => {
+      const notifications = [];
+
+      // Check shop notification preferences
+      let inAppPrefs = { low_stock_alert: true, auto_backup_status: true };
+      const prefRes = await client.query(
+        `SELECT notification_config_json FROM shop_settings WHERE shop_id = $1 LIMIT 1`,
+        [shopId]
+      );
+      const rawInApp = prefRes.rows[0]?.notification_config_json?.in_app;
+      if (rawInApp && typeof rawInApp === 'object') {
+        inAppPrefs = { ...inAppPrefs, ...rawInApp };
+      }
+
+      // 1. Low-stock / out-of-stock variants
+      if (inAppPrefs.low_stock_alert !== false) {
+        try {
+          const stockRes = await client.query(
+            `SELECT cm.name AS model_name,
+                    COALESCE(cv.size, cv.wheel_size, '') AS size,
+                    COALESCE(cv.min_stock_alert, 2) AS min_alert,
+                    COUNT(cu.id) FILTER (WHERE cu.status = 'AVAILABLE')::int AS available_count
+             FROM cycle_variants cv
+             JOIN cycle_models cm ON cm.id = cv.model_id
+             LEFT JOIN cycle_units cu ON cu.variant_id = cv.id AND cu.shop_id = $1
+             WHERE cv.shop_id = $1 AND COALESCE(cv.is_active, TRUE) = TRUE
+             GROUP BY cv.id, cm.name, cv.size, cv.wheel_size, cv.min_stock_alert
+             HAVING COUNT(cu.id) FILTER (WHERE cu.status = 'AVAILABLE') <= COALESCE(cv.min_stock_alert, 2)
+             ORDER BY available_count ASC
+             LIMIT 5`,
+            [shopId]
+          );
+          for (const row of stockRes.rows) {
+            const out = row.available_count === 0;
+            notifications.push({
+              id: `low-stock-${row.model_name}-${row.size}`,
+              category: 'STOCK',
+              severity: out ? 'warning' : 'info',
+              title: out
+                ? `Out of Stock: ${row.model_name} ${row.size}`.trim()
+                : `Low Stock (${row.available_count} left): ${row.model_name} ${row.size}`.trim(),
+              message: `Minimum alert threshold is ${row.min_alert}. Restock or inward purchase.`,
+              route: '/stock',
+              created_at: new Date().toISOString(),
+            });
+          }
+        } catch (e) {
+          console.error('getNotifications stock err:', e.message);
+        }
+      }
+
+      // 2. Customers with pending Udhar balances
+      try {
+        const udharRes = await client.query(
+          `SELECT id, COALESCE(full_name, name) AS customer_name, COALESCE(mobile, phone) AS mobile,
+                  COALESCE(current_balance, 0) AS balance
+           FROM customers
+           WHERE shop_id = $1
+             AND COALESCE(is_active, TRUE) = TRUE
+             AND COALESCE(current_balance, 0) > 0
+           ORDER BY current_balance DESC
+           LIMIT 5`,
+          [shopId]
+        );
+        for (const c of udharRes.rows) {
+          notifications.push({
+            id: `udhar-${c.id}`,
+            category: 'UDHAR',
+            severity: Number(c.balance) >= 5000 ? 'warning' : 'info',
+            title: `Pending Udhar: ${c.customer_name} (₹${Number(c.balance).toLocaleString('en-IN')})`,
+            message: c.mobile ? `Mobile: ${c.mobile} — Collect or send reminder.` : 'Pending customer receivable.',
+            route: '/customers',
+            created_at: new Date().toISOString(),
+          });
+        }
+      } catch (e) {
+        console.error('getNotifications udhar err:', e.message);
+      }
+
+      // 3. License expiry within 15 days (or expired)
+      try {
+        const licRes = await client.query(
+          `SELECT plan_type, status, COALESCE(expiry_date, trial_ends_at) AS exp_date
+           FROM licenses
+           WHERE shop_id = $1
+           ORDER BY created_at DESC
+           LIMIT 1`,
+          [shopId]
+        );
+        const lic = licRes.rows[0];
+        if (lic?.exp_date) {
+          const daysLeft = Math.ceil((new Date(lic.exp_date).getTime() - Date.now()) / (1000 * 60 * 60 * 24));
+          if (daysLeft <= 15) {
+            notifications.push({
+              id: 'license-expiry',
+              category: 'LICENSE',
+              severity: daysLeft <= 0 ? 'error' : 'warning',
+              title:
+                daysLeft <= 0
+                  ? `License Expired (${lic.plan_type || 'TRIAL'})`
+                  : `License Expiring in ${daysLeft} Day(s)`,
+              message:
+                daysLeft <= 0
+                  ? 'Read-Only Mode active. Activate a shop-bound license key to resume billing.'
+                  : 'Renew your CyclePro license key to avoid Read-Only interruption.',
+              route: '/license',
+              created_at: new Date().toISOString(),
+            });
+          }
+        }
+      } catch {
+        // ignore
+      }
+
+      // 4. Recent backup or transactional reset confirmation events (last 7 days)
+      if (inAppPrefs.auto_backup_status !== false) {
+        try {
+          const bRes = await client.query(
+            `SELECT id, file_name, trigger_source, created_at
+             FROM backup_logs
+             WHERE shop_id = $1 AND status = 'SUCCESS'
+               AND created_at >= NOW() - INTERVAL '7 days'
+             ORDER BY created_at DESC
+             LIMIT 2`,
+            [shopId]
+          );
+          for (const b of bRes.rows) {
+            notifications.push({
+              id: `backup-${b.id}`,
+              category: 'BACKUP',
+              severity: 'success',
+              title: `Backup Saved: ${b.file_name}`,
+              message: `AES-256 encrypted snapshot (${b.trigger_source || 'MANUAL'}).`,
+              route: '/security',
+              created_at: b.created_at,
+            });
+          }
+        } catch {
+          // ignore
+        }
+
+        try {
+          const rstRes = await client.query(
+            `SELECT id, new_value_json, created_at
+             FROM audit_logs
+             WHERE shop_id = $1 AND action_type = 'TRANSACTIONAL_DATA_RESET'
+               AND created_at >= NOW() - INTERVAL '7 days'
+             ORDER BY created_at DESC
+             LIMIT 1`,
+            [shopId]
+          );
+          if (rstRes.rows[0]) {
+            const r = rstRes.rows[0];
+            notifications.push({
+              id: `reset-${r.id}`,
+              category: 'SECURITY',
+              severity: 'info',
+              title: 'Transactional Data Reset Completed',
+              message: r.new_value_json?.backup_file
+                ? `Pre-reset backup: ${r.new_value_json.backup_file}`
+                : 'Transactional records reset safely.',
+              route: '/security',
+              created_at: r.created_at,
+            });
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      return {
+        notifications,
+        unread_count: notifications.length,
+      };
+    });
+
+    return res.json(data);
+  } catch (err) {
+    return handleError(res, err, 'Failed to load notifications');
+  }
+}
+
 module.exports = {
   getOverview,
   getCharts,
   quickSearch,
   getMultiShopRanking,
   getHealth,
+  getNotifications,
   listNotices,
   createNotice,
   updateNotice,
