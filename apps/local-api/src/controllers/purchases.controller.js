@@ -462,7 +462,7 @@ async function createPurchase(req, res) {
       // 1. Insert Purchase header
       const pRes = await client.query(
         `INSERT INTO purchases (
-           id, shop_id, firm_id, supplier_id, internal_pur_no, invoice_number,
+           id, shop_id, firm_id, supplier_id, internal_pur_no, invoice_number, supplier_invoice_no,
            purchase_date, invoice_date, credit_days, due_date, shipped_to_address,
            place_of_supply, reverse_charge, irn, ack_no, ack_date, eway_bill_no,
            gst_mode, subtotal, gst_total, cgst_total, sgst_total, igst_total,
@@ -470,7 +470,7 @@ async function createPurchase(req, res) {
            payment_status, notes, created_by
          )
          VALUES (
-           $1, $2, $3, $4, $5, $6,
+           $1, $2, $3, $4, $5, $6, $6,
            $7::date, $7::date, $8, $9::date, $10,
            $11, $12, $13, $14, $15::date, $16,
            $17, $18, $19, $20, $21, $22,
@@ -539,15 +539,15 @@ async function createPurchase(req, res) {
         await client.query(
           `INSERT INTO purchase_items (
              id, shop_id, purchase_id, variant_id, hsn_code, unit_uqc,
-             quantity, invoiced_qty, received_qty, unit_price, discount_percent,
+             quantity, invoiced_qty, received_qty, unit_price, purchase_rate, discount_percent,
              gst_rate, gst_amount, cgst_amount, sgst_amount, igst_amount,
-             transport_cost_per_unit, fitting_cost_per_unit, accessories_cost_per_unit, total_amount
+             transport_cost_per_unit, fitting_cost_per_unit, accessories_cost_per_unit, total_amount, line_total
            )
            VALUES (
              $1, $2, $3, $4, $5, 'PCS',
-             $6, $6, $7, $8, $9,
+             $6, $6, $7, $8, $8, $9,
              $10, $11, $12, $13, $14,
-             $15, $16, $17, $18
+             $15, $16, $17, $18, $18
            )`,
           [
             itemId,

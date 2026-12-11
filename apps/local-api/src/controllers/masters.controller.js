@@ -1,49 +1,25 @@
 const crypto = require('crypto');
 const { withShopRls } = require('../middleware/authRls');
+const {
+  STANDARD_ATTRIBUTES_BY_TYPE,
+  enqueueSync,
+  ensureDefaultAttributesWithClient,
+  upsertCustomAttributeWithClient,
+  seedMasterDefaultsWithClient,
+} = require('../services/masters.service');
 
-const DEFAULT_ATTRIBUTES = [
-  ['GEAR', 'Single Speed'],
-  ['GEAR', '7-Speed'],
-  ['GEAR', '21-Speed'],
-  ['GEAR', '24-Speed'],
-  ['BRAKE', 'Disc Brake'],
-  ['BRAKE', 'Dual Disc Brake'],
-  ['BRAKE', 'V-Brake'],
-  ['BRAKE', 'Caliper Brake'],
-  ['FRAME_MATERIAL', 'Steel'],
-  ['FRAME_MATERIAL', 'Alloy'],
-  ['FRAME_MATERIAL', 'Carbon'],
-  ['SUSPENSION', 'Rigid'],
-  ['SUSPENSION', 'Front Suspension'],
-  ['SUSPENSION', 'Dual Suspension'],
-  ['WHEEL_TYPE', '20T'],
-  ['WHEEL_TYPE', '24T'],
-  ['WHEEL_TYPE', '26T'],
-  ['WHEEL_TYPE', '27.5T'],
-  ['WHEEL_TYPE', '29T'],
-  ['WHEEL_TYPE', '700C'],
-  ['CYCLE_TYPE', 'Standard Bicycle'],
-  ['CYCLE_TYPE', 'Electric Cycle (E-Cycle)'],
-  ['USAGE', 'City / Commute'],
-  ['USAGE', 'Trail / Off-Road'],
-  ['USAGE', 'Fitness / Road'],
-  ['AGE_GROUP', 'Kids'],
-  ['AGE_GROUP', 'Junior'],
-  ['AGE_GROUP', 'Adult'],
-  ['TARGET_AUDIENCE', 'Men'],
-  ['TARGET_AUDIENCE', 'Women'],
-  ['TARGET_AUDIENCE', 'Unisex'],
-  ['TARGET_AUDIENCE', 'Kids'],
-  ['CONDITION', 'New'],
-  ['CONDITION', 'Demo / Display'],
-];
-
-async function enqueueSync(client, shopId, entityType, entityId, operation, payload) {
-  await client.query(
-    `INSERT INTO sync_queue (id, shop_id, entity_type, entity_id, operation, payload, status)
-     VALUES ($1, $2, $3, $4, $5, $6::jsonb, 'PENDING')`,
-    [crypto.randomUUID(), shopId, entityType, entityId, operation, JSON.stringify(payload)]
-  );
+async function seedDefaults(req, res) {
+  const { shop_id: shopId } = req.user;
+  try {
+    const summary = await withShopRls(shopId, async (client) => seedMasterDefaultsWithClient(client, shopId));
+    return res.json({
+      message: 'Standard Indian cycle catalog presets loaded.',
+      ...summary,
+    });
+  } catch (err) {
+    console.error('seedDefaults error:', err);
+    return res.status(500).json({ error: 'Failed to load standard cycle catalog defaults' });
+  }
 }
 
 // ----------------------------------------------------------------------------
@@ -248,25 +224,50 @@ async function listBrands(req, res) {
 
 async function createBrand(req, res) {
   const { shop_id: shopId } = req.user;
-  const { company_id, name, description = '' } = req.body || {};
+  const { company_id, new_company_name = '', name, description = '' } = req.body || {};
   const cleanName = String(name || '').trim();
-  if (!company_id || !cleanName) {
-    return res.status(400).json({ error: 'company_id and brand name are required' });
+  const cleanNewCompany = String(new_company_name || '').trim();
+  if ((!company_id && !cleanNewCompany) || !cleanName) {
+    return res.status(400).json({ error: 'company_id (or new_company_name) and brand name are required' });
   }
 
   const id = crypto.randomUUID();
   try {
-    const brand = await withShopRls(shopId, async (client) => {
+    const result = await withShopRls(shopId, async (client) => {
+      let resolvedCompanyId = company_id || null;
+      let createdCompany = null;
+
+      if (cleanNewCompany) {
+        const existingComp = await client.query(
+          `SELECT * FROM companies WHERE shop_id = $1 AND LOWER(name) = LOWER($2) LIMIT 1`,
+          [shopId, cleanNewCompany]
+        );
+        if (existingComp.rows.length > 0) {
+          resolvedCompanyId = existingComp.rows[0].id;
+        } else {
+          const newCompId = crypto.randomUUID();
+          const compRes = await client.query(
+            `INSERT INTO companies (id, shop_id, name, is_active)
+             VALUES ($1, $2, $3, TRUE)
+             RETURNING *`,
+            [newCompId, shopId, cleanNewCompany]
+          );
+          createdCompany = compRes.rows[0];
+          resolvedCompanyId = createdCompany.id;
+          await enqueueSync(client, shopId, 'companies', resolvedCompanyId, 'INSERT', createdCompany);
+        }
+      }
+
       const r = await client.query(
         `INSERT INTO brands (id, shop_id, company_id, name, description, is_active)
          VALUES ($1, $2, $3, $4, $5, TRUE)
          RETURNING *`,
-        [id, shopId, company_id, cleanName, String(description || '').trim() || null]
+        [id, shopId, resolvedCompanyId, cleanName, String(description || '').trim() || null]
       );
       await enqueueSync(client, shopId, 'brands', id, 'INSERT', r.rows[0]);
-      return r.rows[0];
+      return { brand: r.rows[0], company: createdCompany };
     });
-    return res.status(201).json({ brand });
+    return res.status(201).json(result);
   } catch (err) {
     if (err.code === '23505') return res.status(409).json({ error: 'Brand already exists for this company' });
     console.error('createBrand error:', err);
@@ -350,8 +351,11 @@ async function createModel(req, res) {
   const { shop_id: shopId } = req.user;
   const {
     company_id,
+    new_company_name = '',
     brand_id,
+    new_brand_name = '',
     category_id,
+    new_category_name = '',
     name,
     hsn_code = '87120010',
     gst_rate = 5.0,
@@ -371,23 +375,117 @@ async function createModel(req, res) {
     variant_size = null,
     variant_color = null,
     gear_type = null,
+    default_selling_price = 0,
+    mrp = 0,
   } = req.body || {};
 
   const cleanName = String(name || '').trim();
-  if (!brand_id || !category_id || !cleanName) {
-    return res.status(400).json({ error: 'brand_id, category_id, and model name are required' });
+  const cleanNewBrand = String(new_brand_name || '').trim();
+  const cleanNewCompany = String(new_company_name || '').trim();
+  const cleanNewCategory = String(new_category_name || '').trim();
+
+  if ((!brand_id && !cleanNewBrand) || (!category_id && !cleanNewCategory) || !cleanName) {
+    return res.status(400).json({ error: 'brand_id (or new_brand_name), category_id (or new_category_name), and model name are required' });
   }
 
   const id = crypto.randomUUID();
   const electric = Boolean(is_electric);
 
   try {
-    const model = await withShopRls(shopId, async (client) => {
+    const result = await withShopRls(shopId, async (client) => {
       let resolvedCompanyId = company_id || null;
-      if (!resolvedCompanyId) {
-        const bRes = await client.query(`SELECT company_id FROM brands WHERE id = $1`, [brand_id]);
+      if (cleanNewCompany) {
+        const existingComp = await client.query(
+          `SELECT id FROM companies WHERE shop_id = $1 AND LOWER(name) = LOWER($2) LIMIT 1`,
+          [shopId, cleanNewCompany]
+        );
+        if (existingComp.rows.length > 0) {
+          resolvedCompanyId = existingComp.rows[0].id;
+        } else {
+          const newCompId = crypto.randomUUID();
+          const compRes = await client.query(
+            `INSERT INTO companies (id, shop_id, name, is_active) VALUES ($1, $2, $3, TRUE) RETURNING *`,
+            [newCompId, shopId, cleanNewCompany]
+          );
+          resolvedCompanyId = compRes.rows[0].id;
+          await enqueueSync(client, shopId, 'companies', resolvedCompanyId, 'INSERT', compRes.rows[0]);
+        }
+      }
+
+      let resolvedBrandId = brand_id || null;
+      if (cleanNewBrand) {
+        if (!resolvedCompanyId) {
+          const fallbackComp = await client.query(
+            `SELECT id FROM companies WHERE shop_id = $1 AND is_active = TRUE ORDER BY created_at ASC LIMIT 1`,
+            [shopId]
+          );
+          if (fallbackComp.rows.length > 0) {
+            resolvedCompanyId = fallbackComp.rows[0].id;
+          } else {
+            const defCompId = crypto.randomUUID();
+            const defComp = await client.query(
+              `INSERT INTO companies (id, shop_id, name, is_active) VALUES ($1, $2, 'General Cycles', TRUE) RETURNING *`,
+              [defCompId, shopId]
+            );
+            resolvedCompanyId = defComp.rows[0].id;
+            await enqueueSync(client, shopId, 'companies', resolvedCompanyId, 'INSERT', defComp.rows[0]);
+          }
+        }
+        const existingBrand = await client.query(
+          `SELECT id FROM brands WHERE shop_id = $1 AND company_id = $2 AND LOWER(name) = LOWER($3) LIMIT 1`,
+          [shopId, resolvedCompanyId, cleanNewBrand]
+        );
+        if (existingBrand.rows.length > 0) {
+          resolvedBrandId = existingBrand.rows[0].id;
+        } else {
+          const newBrandId = crypto.randomUUID();
+          const brandRes = await client.query(
+            `INSERT INTO brands (id, shop_id, company_id, name, is_active) VALUES ($1, $2, $3, $4, TRUE) RETURNING *`,
+            [newBrandId, shopId, resolvedCompanyId, cleanNewBrand]
+          );
+          resolvedBrandId = brandRes.rows[0].id;
+          await enqueueSync(client, shopId, 'brands', resolvedBrandId, 'INSERT', brandRes.rows[0]);
+        }
+      }
+
+      if (!resolvedCompanyId && resolvedBrandId) {
+        const bRes = await client.query(`SELECT company_id FROM brands WHERE id = $1`, [resolvedBrandId]);
         resolvedCompanyId = bRes.rows[0]?.company_id || null;
       }
+
+      let resolvedCategoryId = category_id || null;
+      if (cleanNewCategory) {
+        const existingCat = await client.query(
+          `SELECT id FROM categories WHERE shop_id = $1 AND LOWER(name) = LOWER($2) LIMIT 1`,
+          [shopId, cleanNewCategory]
+        );
+        if (existingCat.rows.length > 0) {
+          resolvedCategoryId = existingCat.rows[0].id;
+        } else {
+          const newCatId = crypto.randomUUID();
+          const catRes = await client.query(
+            `INSERT INTO categories (id, shop_id, name, is_e_cycle_category, is_active)
+             VALUES ($1, $2, $3, $4, TRUE)
+             RETURNING *`,
+            [newCatId, shopId, cleanNewCategory, electric]
+          );
+          resolvedCategoryId = catRes.rows[0].id;
+          await enqueueSync(client, shopId, 'categories', resolvedCategoryId, 'INSERT', catRes.rows[0]);
+        }
+      }
+
+      const cleanVariantSize = variant_size ? String(variant_size).trim() : null;
+      const cleanVariantColor = variant_color ? String(variant_color).trim() : null;
+
+      // Persist any custom dynamic attributes automatically for future reuse
+      await Promise.all([
+        upsertCustomAttributeWithClient(client, shopId, 'WHEEL_SIZE', cleanVariantSize),
+        upsertCustomAttributeWithClient(client, shopId, 'COLOUR', cleanVariantColor),
+        upsertCustomAttributeWithClient(client, shopId, 'GEAR', gear_spec),
+        upsertCustomAttributeWithClient(client, shopId, 'BRAKE', brake_spec),
+        upsertCustomAttributeWithClient(client, shopId, 'FRAME_MATERIAL', frame_material),
+        upsertCustomAttributeWithClient(client, shopId, 'SUSPENSION', suspension_spec),
+      ]);
 
       const r = await client.query(
         `INSERT INTO cycle_models (
@@ -409,8 +507,8 @@ async function createModel(req, res) {
           id,
           shopId,
           resolvedCompanyId,
-          brand_id,
-          category_id,
+          resolvedBrandId,
+          resolvedCategoryId,
           cleanName,
           electric,
           String(hsn_code || '87120010').trim(),
@@ -420,22 +518,62 @@ async function createModel(req, res) {
           brake_spec || null,
           frame_material || null,
           suspension_spec || null,
-          wheel_type || null,
+          wheel_type || cleanVariantSize || null,
           cycle_type || (electric ? 'Electric Cycle (E-Cycle)' : 'Standard Bicycle'),
           usage_type || null,
           age_group || null,
           target_audience || null,
           condition_type || 'New',
           String(description || '').trim() || null,
-          variant_size ? String(variant_size).trim() : null,
-          variant_color ? String(variant_color).trim() : null,
+          cleanVariantSize,
+          cleanVariantColor,
           gear_type ? String(gear_type).trim() : null,
         ]
       );
-      await enqueueSync(client, shopId, 'cycle_models', id, 'INSERT', r.rows[0]);
-      return r.rows[0];
+      const model = r.rows[0];
+      await enqueueSync(client, shopId, 'cycle_models', id, 'INSERT', model);
+
+      // Auto-create initial variant in cycle_variants when size or colour is provided
+      let autoVariant = null;
+      if (cleanVariantSize || cleanVariantColor) {
+        const vSize = cleanVariantSize || 'Standard';
+        const vColor = cleanVariantColor || 'Standard';
+        const existingVar = await client.query(
+          `SELECT * FROM cycle_variants
+           WHERE shop_id = $1 AND model_id = $2
+             AND LOWER(COALESCE(size, wheel_size, '')) = LOWER($3)
+             AND LOWER(COALESCE(color, '')) = LOWER($4)
+           LIMIT 1`,
+          [shopId, model.id, vSize, vColor]
+        );
+        if (existingVar.rows.length > 0) {
+          autoVariant = existingVar.rows[0];
+        } else {
+          const varId = crypto.randomUUID();
+          const autoSku = `${cleanName.replace(/[^A-Za-z0-9]/g, '').slice(0, 8).toUpperCase() || 'CYC'}-${vSize
+            .replace(/[^A-Za-z0-9]/g, '')
+            .toUpperCase()}-${vColor.replace(/[^A-Za-z0-9]/g, '').slice(0, 3).toUpperCase() || 'STD'}-${varId
+            .slice(0, 4)
+            .toUpperCase()}`;
+          const sellingPrice = Number(default_selling_price) || Number(mrp) || 0;
+          const finalMrp = Number(mrp) || sellingPrice;
+          const vRes = await client.query(
+            `INSERT INTO cycle_variants (
+               id, shop_id, model_id, sku, sku_code, wheel_size, size, color,
+               mrp, default_selling_price, default_gst_rate, min_stock_alert, unit_uqc, is_active
+             )
+             VALUES ($1, $2, $3, $4, $4, $5, $5, $6, $7, $8, $9, 2, 'PCS', TRUE)
+             RETURNING *`,
+            [varId, shopId, model.id, autoSku, vSize, vColor, finalMrp, sellingPrice, Number(gst_rate) || 5.0]
+          );
+          autoVariant = vRes.rows[0];
+          await enqueueSync(client, shopId, 'cycle_variants', varId, 'INSERT', autoVariant);
+        }
+      }
+
+      return { model, variant: autoVariant };
     });
-    return res.status(201).json({ model });
+    return res.status(201).json(result);
   } catch (err) {
     if (err.code === '23505') return res.status(409).json({ error: 'Model already exists for this brand' });
     console.error('createModel error:', err);
@@ -702,20 +840,7 @@ async function listAttributes(req, res) {
 
   try {
     const attributes = await withShopRls(shopId, async (client) => {
-      const countRes = await client.query(
-        `SELECT COUNT(*)::int AS cnt FROM master_attributes WHERE shop_id = $1`,
-        [shopId]
-      );
-      if ((countRes.rows[0]?.cnt || 0) === 0) {
-        for (const [type, val] of DEFAULT_ATTRIBUTES) {
-          await client.query(
-            `INSERT INTO master_attributes (id, shop_id, attribute_type, value, is_default, is_active, sync_status)
-             VALUES ($1, $2, $3, $4, TRUE, TRUE, 'PENDING')
-             ON CONFLICT (shop_id, attribute_type, value) DO NOTHING`,
-            [crypto.randomUUID(), shopId, type, val]
-          );
-        }
-      }
+      await ensureDefaultAttributesWithClient(client, shopId);
 
       const r = await client.query(
         `SELECT * FROM master_attributes
@@ -726,7 +851,7 @@ async function listAttributes(req, res) {
       return r.rows;
     });
 
-    return res.json({ attributes });
+    return res.json({ attributes, presets_by_type: STANDARD_ATTRIBUTES_BY_TYPE });
   } catch (err) {
     console.error('listAttributes error:', err);
     return res.status(500).json({ error: 'Failed to load attributes' });
@@ -801,6 +926,7 @@ async function softDeleteAttribute(req, res) {
 }
 
 module.exports = {
+  seedDefaults,
   listCategories,
   createCategory,
   updateCategory,

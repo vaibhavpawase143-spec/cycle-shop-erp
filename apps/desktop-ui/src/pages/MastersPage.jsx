@@ -4,11 +4,13 @@ import {
   CheckCircle2,
   Edit2,
   Plus,
+  Sparkles,
   Trash2,
   X,
   Zap,
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
+import CreatableSelectField from '../components/masters/CreatableSelectField';
 import apiClient from '../api/client';
 import { sanitizeNumericInput } from '../utils/numericInput';
 import { useLanguage } from '../i18n/LanguageContext';
@@ -24,6 +26,8 @@ const TABS = [
 ];
 
 const ATTRIBUTE_TYPES = [
+  'WHEEL_SIZE',
+  'COLOUR',
   'GEAR',
   'BRAKE',
   'FRAME_MATERIAL',
@@ -49,7 +53,11 @@ function MastersContent() {
   const [models, setModels] = useState([]);
   const [variants, setVariants] = useState([]);
   const [attributes, setAttributes] = useState([]);
-  const [attrFilter, setAttrFilter] = useState('GEAR');
+  const [attrFilter, setAttrFilter] = useState('WHEEL_SIZE');
+  const [seedingDefaults, setSeedingDefaults] = useState(false);
+  const [inlineAttrValue, setInlineAttrValue] = useState('');
+  const [addingInlineAttr, setAddingInlineAttr] = useState(false);
+  const [companySearch, setCompanySearch] = useState('');
 
   // Slide-over Drawer
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -90,8 +98,53 @@ function MastersContent() {
     return attributes.filter((a) => a.attribute_type === type && a.is_active);
   }
 
+  function attrValues(type) {
+    return attrOptions(type).map((a) => a.value);
+  }
+
+  async function handleSeedDefaults() {
+    setSeedingDefaults(true);
+    setFeedback({ type: '', text: '' });
+    try {
+      const { data } = await apiClient.post('/masters/seed-defaults');
+      await loadAllMasters();
+      notify(
+        'success',
+        language === 'mr'
+          ? `मानक भारतीय सायकल यादी लोड झाली (+${data.categories_added || 0} प्रकार, +${data.companies_added || 0} कंपन्या, +${data.brands_added || 0} ब्रँड, +${data.attributes_added || 0} गुणधर्म).`
+          : `Standard Indian cycle catalog loaded (+${data.categories_added || 0} categories, +${data.companies_added || 0} companies, +${data.brands_added || 0} brands, +${data.attributes_added || 0} attributes).`
+      );
+    } catch (err) {
+      notify('error', err.response?.data?.error || tr('Failed to load standard cycle catalog'));
+    } finally {
+      setSeedingDefaults(false);
+    }
+  }
+
+  async function handleInlineAddAttribute(e) {
+    e.preventDefault();
+    const val = inlineAttrValue.trim();
+    if (!val) return;
+    setAddingInlineAttr(true);
+    setFeedback({ type: '', text: '' });
+    try {
+      await apiClient.post('/masters/attributes', {
+        attribute_type: attrFilter,
+        value: val,
+      });
+      setInlineAttrValue('');
+      await loadAllMasters();
+      notify('success', language === 'mr' ? `"${val}" जोडले.` : `Added "${val}" to ${attrFilter.replace('_', ' ')}.`);
+    } catch (err) {
+      notify('error', err.response?.data?.error || tr('Failed to save record'));
+    } finally {
+      setAddingInlineAttr(false);
+    }
+  }
+
   function openAddDrawer() {
     setEditingId(null);
+    setCompanySearch('');
     if (activeTab === 'categories') {
       setForm({ name: '', description: '', is_e_cycle_category: false });
     } else if (activeTab === 'companies') {
@@ -99,6 +152,8 @@ function MastersContent() {
     } else if (activeTab === 'brands') {
       setForm({
         company_id: companies.find((c) => c.is_active)?.id || '',
+        inline_new_company: false,
+        new_company_name: '',
         name: '',
         description: '',
       });
@@ -108,7 +163,12 @@ function MastersContent() {
       setForm({
         company_id: firstBrand?.company_id || companies[0]?.id || '',
         brand_id: firstBrand?.id || '',
+        inline_new_brand: false,
+        new_brand_name: '',
+        new_company_name: '',
         category_id: firstCat?.id || '',
+        inline_new_category: false,
+        new_category_name: '',
         name: '',
         hsn_code: '87120010',
         gst_rate: '5.00',
@@ -206,8 +266,38 @@ function MastersContent() {
         await apiClient.put(`${endpoint}/${editingId}`, form);
         notify('success', tr("Master record updated."));
       } else {
-        await apiClient.post(endpoint, form);
-        notify('success', tr("Master record created."));
+        const payload = { ...form };
+        if (activeTab === 'brands') {
+          if (payload.inline_new_company) {
+            payload.company_id = null;
+          } else {
+            payload.new_company_name = '';
+          }
+        }
+        if (activeTab === 'models') {
+          if (payload.inline_new_brand) {
+            payload.brand_id = null;
+          } else {
+            payload.new_brand_name = '';
+            payload.new_company_name = '';
+          }
+          if (payload.inline_new_category) {
+            payload.category_id = null;
+          } else {
+            payload.new_category_name = '';
+          }
+        }
+        const { data } = await apiClient.post(endpoint, payload);
+        if (activeTab === 'models' && data?.variant) {
+          notify(
+            'success',
+            language === 'mr'
+              ? 'मॉडेल आणि प्राथमिक व्हेरिएंट तयार झाले.'
+              : 'Cycle model & initial variant created.'
+          );
+        } else {
+          notify('success', tr("Master record created."));
+        }
       }
       setDrawerOpen(false);
       await loadAllMasters();
@@ -248,13 +338,28 @@ function MastersContent() {
             {s.subtitle}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={openAddDrawer}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />{tr("Add")} {tr(TABS.find((t) => t.id === activeTab)?.singular || '')}
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            disabled={seedingDefaults}
+            onClick={handleSeedDefaults}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-semibold text-[#0F3D91] hover:bg-blue-100 cursor-pointer disabled:opacity-60"
+          >
+            <Sparkles className="w-4 h-4" />
+            {seedingDefaults
+              ? language === 'mr'
+                ? 'लोड होत आहे...'
+                : 'Loading Presets...'
+              : 'Load Standard Catalog / मानक यादी भरा'}
+          </button>
+          <button
+            type="button"
+            onClick={openAddDrawer}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />{tr("Add")} {tr(TABS.find((t) => t.id === activeTab)?.singular || '')}
+          </button>
+        </div>
       </div>
 
       {feedback.text && (
@@ -515,6 +620,28 @@ function MastersContent() {
                 </option>
               ))}
             </select>
+
+            <form onSubmit={handleInlineAddAttribute} className="flex items-center gap-2">
+              <input
+                type="text"
+                value={inlineAttrValue}
+                onChange={(e) => setInlineAttrValue(e.target.value)}
+                placeholder={
+                  language === 'mr'
+                    ? `${attrFilter.replace('_', ' ')} मध्ये नवीन मूल्य जोडा...`
+                    : `Add custom ${attrFilter.replace('_', ' ').toLowerCase()}...`
+                }
+                className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm w-60"
+              />
+              <button
+                type="submit"
+                disabled={addingInlineAttr || !inlineAttrValue.trim()}
+                className="inline-flex items-center gap-1 rounded-lg bg-[#0F3D91] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer disabled:opacity-50"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                {language === 'mr' ? 'जोडा' : 'Add Value'}
+              </button>
+            </form>
           </div>
           <div className="flex flex-wrap gap-2">
             {attributes
@@ -589,13 +716,73 @@ function MastersContent() {
 
                 {activeTab === 'brands' && (
                   <>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Company *")}</label>
-                      <select required value={form.company_id || ''} onChange={(e) => setForm({ ...form, company_id: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
-                        {companies.filter((c) => c.is_active).map((c) => (
-                          <option key={c.id} value={c.id}>{c.name}</option>
-                        ))}
-                      </select>
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="block text-xs font-medium text-slate-700">{tr("Company *")}</label>
+                        {!editingId && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setForm((prev) => ({
+                                ...prev,
+                                inline_new_company: !prev.inline_new_company,
+                                new_company_name: '',
+                              }))
+                            }
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F3D91] hover:underline cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            {form.inline_new_company
+                              ? language === 'mr'
+                                ? 'विद्यमान कंपनी निवडा'
+                                : 'Select Existing Company'
+                              : language === 'mr'
+                                ? '+ नवीन कंपनी जोडा'
+                                : '+ Add New Company'}
+                          </button>
+                        )}
+                      </div>
+
+                      {form.inline_new_company && !editingId ? (
+                        <input
+                          type="text"
+                          required
+                          value={form.new_company_name || ''}
+                          onChange={(e) => setForm({ ...form, new_company_name: e.target.value })}
+                          placeholder={language === 'mr' ? 'नवीन कंपनीचे नाव (उदा. Hero Cycles)' : 'Enter new company name (e.g. Hero Cycles)'}
+                          className="w-full rounded-lg border border-blue-300 bg-blue-50/30 px-3 py-2 text-sm"
+                        />
+                      ) : (
+                        <div className="space-y-1.5">
+                          <input
+                            type="text"
+                            value={companySearch}
+                            onChange={(e) => setCompanySearch(e.target.value)}
+                            placeholder={language === 'mr' ? 'कंपनी शोधा...' : 'Search company...'}
+                            className="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-xs bg-slate-50"
+                          />
+                          <select
+                            required
+                            value={form.company_id || ''}
+                            onChange={(e) => setForm({ ...form, company_id: e.target.value })}
+                            className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                          >
+                            <option value="">{tr("Select")}</option>
+                            {companies
+                              .filter(
+                                (c) =>
+                                  c.is_active &&
+                                  (!companySearch.trim() ||
+                                    c.name.toLowerCase().includes(companySearch.trim().toLowerCase()))
+                              )
+                              .map((c) => (
+                                <option key={c.id} value={c.id}>
+                                  {c.name}
+                                </option>
+                              ))}
+                          </select>
+                        </div>
+                      )}
                     </div>
                     <div>
                       <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Brand Name *")}</label>
@@ -610,57 +797,127 @@ function MastersContent() {
                       <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Model Name *")}</label>
                       <input type="text" required value={form.name || ''} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder={tr("e.g. Meraki 27.5T E-Cycle")} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                     </div>
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Brand *")}</label>
-                        <select required value={form.brand_id || ''} onChange={(e) => setForm({ ...form, brand_id: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
-                          {brands.filter((b) => b.is_active).map((b) => (
-                            <option key={b.id} value={b.id}>{b.name} ({b.company_name})</option>
-                          ))}
-                        </select>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="block text-xs font-medium text-slate-700">{tr("Brand *")}</label>
+                          {!editingId && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setForm((prev) => ({
+                                  ...prev,
+                                  inline_new_brand: !prev.inline_new_brand,
+                                  new_brand_name: '',
+                                }))
+                              }
+                              className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-[#0F3D91] hover:underline cursor-pointer"
+                            >
+                              <Plus className="w-3 h-3" />
+                              {form.inline_new_brand ? 'List' : 'Add New'}
+                            </button>
+                          )}
+                        </div>
+                        {form.inline_new_brand && !editingId ? (
+                          <div className="space-y-1.5">
+                            <input
+                              type="text"
+                              required
+                              value={form.new_brand_name || ''}
+                              onChange={(e) => setForm({ ...form, new_brand_name: e.target.value })}
+                              placeholder={language === 'mr' ? 'नवीन ब्रँड नाव' : 'New brand name'}
+                              className="w-full rounded-lg border border-blue-300 bg-blue-50/30 px-3 py-2 text-sm"
+                            />
+                            <input
+                              type="text"
+                              value={form.new_company_name || ''}
+                              onChange={(e) => setForm({ ...form, new_company_name: e.target.value })}
+                              placeholder={language === 'mr' ? 'कंपनी नाव (ऐच्छिक)' : 'Company name (optional)'}
+                              className="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-xs"
+                            />
+                          </div>
+                        ) : (
+                          <select required value={form.brand_id || ''} onChange={(e) => setForm({ ...form, brand_id: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
+                            <option value="">{tr("Select")}</option>
+                            {brands.filter((b) => b.is_active).map((b) => (
+                              <option key={b.id} value={b.id}>{b.name} ({b.company_name})</option>
+                            ))}
+                          </select>
+                        )}
                       </div>
-                      <div>
-                        <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Category *")}</label>
-                        <select required value={form.category_id || ''} onChange={(e) => setForm({ ...form, category_id: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
-                          {categories.filter((c) => c.is_active).map((c) => (
-                            <option key={c.id} value={c.id}>{c.name}</option>
-                          ))}
-                        </select>
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="block text-xs font-medium text-slate-700">{tr("Category *")}</label>
+                          {!editingId && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setForm((prev) => ({
+                                  ...prev,
+                                  inline_new_category: !prev.inline_new_category,
+                                  new_category_name: '',
+                                }))
+                              }
+                              className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-[#0F3D91] hover:underline cursor-pointer"
+                            >
+                              <Plus className="w-3 h-3" />
+                              {form.inline_new_category ? 'List' : 'Add New'}
+                            </button>
+                          )}
+                        </div>
+                        {form.inline_new_category && !editingId ? (
+                          <input
+                            type="text"
+                            required
+                            value={form.new_category_name || ''}
+                            onChange={(e) => setForm({ ...form, new_category_name: e.target.value })}
+                            placeholder={language === 'mr' ? 'नवीन प्रकार नाव' : 'New category name'}
+                            className="w-full rounded-lg border border-blue-300 bg-blue-50/30 px-3 py-2 text-sm"
+                          />
+                        ) : (
+                          <select required value={form.category_id || ''} onChange={(e) => setForm({ ...form, category_id: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
+                            <option value="">{tr("Select")}</option>
+                            {categories.filter((c) => c.is_active).map((c) => (
+                              <option key={c.id} value={c.id}>{c.name}</option>
+                            ))}
+                          </select>
+                        )}
                       </div>
                     </div>
-                    <div className="grid grid-cols-3 gap-3">
-                      <div>
-                        <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Wheel Size")}</label>
-                        <input
-                          type="text"
-                          value={form.variant_size || ''}
-                          onChange={(e) => setForm({ ...form, variant_size: e.target.value })}
-                          placeholder={tr("e.g. 27.5T / 29T")}
-                          className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Colour")}</label>
-                        <input
-                          type="text"
-                          value={form.variant_color || ''}
-                          onChange={(e) => setForm({ ...form, variant_color: e.target.value })}
-                          placeholder={tr("e.g. Matte Black")}
-                          className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Gear Type")}</label>
-                        <select
-                          value={form.gear_type || 'SINGLE_SPEED'}
-                          onChange={(e) => setForm({ ...form, gear_type: e.target.value })}
-                          className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
-                        >
-                          <option value="SINGLE_SPEED">{tr("Single Speed")}</option>
-                          <option value="MULTI_GEAR">{tr("Multi Gear (21/24 Speed)")}</option>
-                          <option value="ELECTRIC">{tr("Electric (E-Cycle)")}</option>
-                        </select>
-                      </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <CreatableSelectField
+                        label={tr("Wheel Size")}
+                        value={form.variant_size || ''}
+                        options={attrValues('WHEEL_SIZE')}
+                        quickPills={['20T', '24T', '26T', '27.5T', '29T']}
+                        placeholder={tr("e.g. 27.5T / 29T")}
+                        selectPlaceholder={tr("Select")}
+                        onChange={(val) => setForm({ ...form, variant_size: val })}
+                      />
+                      <CreatableSelectField
+                        label={tr("Colour")}
+                        value={form.variant_color || ''}
+                        options={attrValues('COLOUR')}
+                        quickPills={['Matte Black', 'Red', 'Blue', 'White']}
+                        placeholder={tr("e.g. Matte Black")}
+                        selectPlaceholder={tr("Select")}
+                        onChange={(val) => setForm({ ...form, variant_color: val })}
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Gear Type")}</label>
+                      <select
+                        value={form.gear_type || 'SINGLE_SPEED'}
+                        onChange={(e) => setForm({ ...form, gear_type: e.target.value })}
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                      >
+                        <option value="SINGLE_SPEED">{tr("Single Speed")}</option>
+                        <option value="MULTI_GEAR">{tr("Multi Gear (21/24 Speed)")}</option>
+                        <option value="ELECTRIC">{tr("Electric (E-Cycle)")}</option>
+                      </select>
                     </div>
                     <div className="grid grid-cols-3 gap-3">
                       <div>
@@ -679,34 +936,38 @@ function MastersContent() {
                     <label className="flex items-center gap-2 text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
                       <input type="checkbox" checked={Boolean(form.is_electric)} onChange={(e) => setForm({ ...form, is_electric: e.target.checked })} />{tr("Electric Cycle (E-Cycle) — Enables Battery/Charger/Motor Serial Tracking")}</label>
                     <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Gear")}</label>
-                        <select value={form.gear_spec || ''} onChange={(e) => setForm({ ...form, gear_spec: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
-                          <option value="">{tr("Select")}</option>
-                          {attrOptions('GEAR').map((a) => <option key={a.id} value={a.value}>{a.value}</option>)}
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Brake")}</label>
-                        <select value={form.brake_spec || ''} onChange={(e) => setForm({ ...form, brake_spec: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
-                          <option value="">{tr("Select")}</option>
-                          {attrOptions('BRAKE').map((a) => <option key={a.id} value={a.value}>{a.value}</option>)}
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Frame Material")}</label>
-                        <select value={form.frame_material || ''} onChange={(e) => setForm({ ...form, frame_material: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
-                          <option value="">{tr("Select")}</option>
-                          {attrOptions('FRAME_MATERIAL').map((a) => <option key={a.id} value={a.value}>{a.value}</option>)}
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Suspension")}</label>
-                        <select value={form.suspension_spec || ''} onChange={(e) => setForm({ ...form, suspension_spec: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
-                          <option value="">{tr("Select")}</option>
-                          {attrOptions('SUSPENSION').map((a) => <option key={a.id} value={a.value}>{a.value}</option>)}
-                        </select>
-                      </div>
+                      <CreatableSelectField
+                        label={tr("Gear")}
+                        value={form.gear_spec || ''}
+                        options={attrValues('GEAR')}
+                        placeholder="e.g. 21 Speed"
+                        selectPlaceholder={tr("Select")}
+                        onChange={(val) => setForm({ ...form, gear_spec: val })}
+                      />
+                      <CreatableSelectField
+                        label={tr("Brake")}
+                        value={form.brake_spec || ''}
+                        options={attrValues('BRAKE')}
+                        placeholder="e.g. Hydraulic Disc"
+                        selectPlaceholder={tr("Select")}
+                        onChange={(val) => setForm({ ...form, brake_spec: val })}
+                      />
+                      <CreatableSelectField
+                        label={tr("Frame Material")}
+                        value={form.frame_material || ''}
+                        options={attrValues('FRAME_MATERIAL')}
+                        placeholder="e.g. Alloy (6061 Aluminium)"
+                        selectPlaceholder={tr("Select")}
+                        onChange={(val) => setForm({ ...form, frame_material: val })}
+                      />
+                      <CreatableSelectField
+                        label={tr("Suspension")}
+                        value={form.suspension_spec || ''}
+                        options={attrValues('SUSPENSION')}
+                        placeholder="e.g. Front Suspension"
+                        selectPlaceholder={tr("Select")}
+                        onChange={(val) => setForm({ ...form, suspension_spec: val })}
+                      />
                     </div>
                   </>
                 )}

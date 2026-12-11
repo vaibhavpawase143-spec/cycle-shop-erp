@@ -644,7 +644,7 @@ async function main() {
             credit_days: 30,
           },
         });
-        assert.strictEqual(sup.status, 201);
+        assert.strictEqual(sup.status, 201, `Supplier failed: ${JSON.stringify(sup.data)}`);
         qaSupplierId = sup.data.supplier.id;
 
         const purMeta = await apiReq('GET', '/purchases/meta', { token: ownerAToken });
@@ -1572,6 +1572,84 @@ async function main() {
         const invCount = await pool.query('SELECT COUNT(*)::int AS c FROM sales_invoices WHERE shop_id = $1', [shopA.id]);
         assert.ok(invCount.rows[0].c > 0, 'Invoices should remain untouched after failed resets');
         return `Unauth=${unauth.status}, Staff=${staffTry.status}, BadText=${badText1.status}/${badText2.status}, BadPass=${badPass.status}`;
+      }
+    );
+
+    await recordCase(
+      'TC-M04-P3',
+      'M4: Catalog Masters Presets & Dynamic Flow',
+      'Positive',
+      'Verify idempotent POST /api/masters/seed-defaults, atomic Brand+Company, and Cycle Model with custom attributes + auto-created variant',
+      'seed-defaults idempotent (2nd call adds 0), inline brand+company=201, model+custom attrs+auto variant=201',
+      async () => {
+        const seed1 = await apiReq('POST', '/masters/seed-defaults', { token: ownerAToken });
+        assert.strictEqual(seed1.status, 200);
+        const seed2 = await apiReq('POST', '/masters/seed-defaults', { token: ownerAToken });
+        assert.strictEqual(seed2.status, 200);
+        assert.strictEqual(seed2.data.categories_added, 0);
+        assert.strictEqual(seed2.data.companies_added, 0);
+        assert.strictEqual(seed2.data.brands_added, 0);
+        assert.strictEqual(seed2.data.attributes_added, 0);
+
+        const attrRes = await apiReq('GET', '/masters/attributes', { token: ownerAToken });
+        assert.strictEqual(attrRes.status, 200);
+        assert.ok(attrRes.data.attributes.some((a) => a.attribute_type === 'WHEEL_SIZE' && a.value === '27.5T'));
+        assert.ok(attrRes.data.attributes.some((a) => a.attribute_type === 'COLOUR' && a.value === 'Matte Black'));
+
+        const brRes = await apiReq('POST', '/masters/brands', {
+          token: ownerAToken,
+          body: {
+            new_company_name: `InlineCo-${qaSuffix}`,
+            name: `InlineBrand-${qaSuffix}`,
+          },
+        });
+        assert.strictEqual(brRes.status, 201);
+        assert.ok(brRes.data.brand?.id && brRes.data.company?.id);
+
+        const customWheel = `31T-${qaSuffix}`;
+        const customColor = `NeonGold-${qaSuffix}`;
+        const modRes = await apiReq('POST', '/masters/models', {
+          token: ownerAToken,
+          body: {
+            brand_id: brRes.data.brand.id,
+            new_category_name: `InlineCat-${qaSuffix}`,
+            name: `DynamicModel-${qaSuffix}`,
+            variant_size: customWheel,
+            variant_color: customColor,
+            brake_spec: `ABS-${qaSuffix}`,
+          },
+        });
+        assert.strictEqual(modRes.status, 201);
+        assert.ok(modRes.data.model?.id);
+        assert.ok(modRes.data.variant?.id, 'Expected auto-created initial variant');
+
+        const attrAfter = await apiReq('GET', '/masters/attributes', { token: ownerAToken });
+        assert.ok(attrAfter.data.attributes.some((a) => a.attribute_type === 'WHEEL_SIZE' && a.value === customWheel));
+        assert.ok(attrAfter.data.attributes.some((a) => a.attribute_type === 'COLOUR' && a.value === customColor));
+
+        return `IdempotentSeed=OK, InlineBrand=${brRes.data.brand.id}, AutoVariant=${modRes.data.variant.id}`;
+      }
+    );
+
+    await recordCase(
+      'TC-M04-N2',
+      'M4: Catalog Masters Presets & Dynamic Flow',
+      'Negative',
+      'Reject Brand without company_id/new_company_name and Model without brand',
+      'HTTP 400 validation errors',
+      async () => {
+        const badBrand = await apiReq('POST', '/masters/brands', {
+          token: ownerAToken,
+          body: { name: 'OrphanBrand' },
+        });
+        assert.strictEqual(badBrand.status, 400);
+
+        const badModel = await apiReq('POST', '/masters/models', {
+          token: ownerAToken,
+          body: { name: 'OrphanModel' },
+        });
+        assert.strictEqual(badModel.status, 400);
+        return `BadBrand=${badBrand.status}, BadModel=${badModel.status}`;
       }
     );
 

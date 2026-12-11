@@ -11,6 +11,7 @@ const {
   verifyEmailOtp,
   verifyEmailVerificationToken,
 } = require('../services/emailOtp.service');
+const { seedMasterDefaultsWithClient } = require('../services/masters.service');
 
 const MOBILE_REGEX = /^[6-9]\d{9}$/;
 const GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
@@ -295,7 +296,11 @@ async function register(req, res) {
     );
     const license = licenseRes.rows[0];
 
-    // 11. Enqueue sync_queue record for offline-first cloud sync
+    // 11. Auto-seed Standard Indian Cycle Catalog Presets for the new shop
+    await client.query(`SELECT set_config('app.current_shop_id', $1, true)`, [shopId]);
+    await seedMasterDefaultsWithClient(client, shopId);
+
+    // 12. Enqueue sync_queue record for offline-first cloud sync
     await client.query(
       `INSERT INTO sync_queue (id, shop_id, entity_type, entity_id, operation, payload, status)
        VALUES ($1, $2, 'shop_onboarding', $3, 'INSERT', $4::jsonb, 'PENDING')`,
@@ -768,6 +773,9 @@ async function startFreeTrial(req, res) {
     );
 
     // Pre-seed Demo Company Catalog, Stock Units (with Frame Numbers), Supplier & Customer
+    await client.query(`SELECT set_config('app.current_shop_id', $1, true)`, [shopId]);
+    await seedMasterDefaultsWithClient(client, shopId);
+
     const catBikeId = crypto.randomUUID();
     const catEBikeId = crypto.randomUUID();
     await client.query(
@@ -855,8 +863,8 @@ async function startFreeTrial(req, res) {
     );
 
     await client.query(
-      `INSERT INTO suppliers (id, shop_id, name, phone, city, state, state_code, supplier_type, is_active)
-       VALUES ($1, $2, 'Bharat Cycle Distributors (Demo)', '9820011223', 'Mumbai', 'Maharashtra', '27', 'DISTRIBUTOR', TRUE)`,
+      `INSERT INTO suppliers (id, shop_id, supplier_name, name, phone, city, state, state_code, supplier_type, is_active)
+       VALUES ($1, $2, 'Bharat Cycle Distributors (Demo)', 'Bharat Cycle Distributors (Demo)', '9820011223', 'Mumbai', 'Maharashtra', '27', 'Distributor', TRUE)`,
       [crypto.randomUUID(), shopId]
     );
 

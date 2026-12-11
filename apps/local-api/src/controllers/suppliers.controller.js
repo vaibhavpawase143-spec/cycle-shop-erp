@@ -2,10 +2,12 @@ const crypto = require('crypto');
 const { withShopRls } = require('../middleware/authRls');
 
 function normalizeSupplierType(raw) {
-  const upper = String(raw || 'DISTRIBUTOR').trim().toUpperCase();
-  if (upper === 'MANUFACTURER') return 'MANUFACTURER';
-  if (upper === 'WHOLESALER') return 'WHOLESALER';
-  return 'DISTRIBUTOR';
+  const upper = String(raw || 'Distributor').trim().toUpperCase();
+  if (upper === 'MANUFACTURER') return 'Manufacturer';
+  if (upper === 'WHOLESALER') return 'Wholesaler';
+  if (upper === 'IMPORTER') return 'Importer';
+  if (upper === 'OTHER') return 'Other';
+  return 'Distributor';
 }
 
 function currentIndianFy() {
@@ -143,14 +145,14 @@ async function createSupplier(req, res) {
     const supplier = await withShopRls(shopId, async (client) => {
       const r = await client.query(
         `INSERT INTO suppliers (
-           id, shop_id, parent_supplier_id, name, branch_name, supplier_type,
+           id, shop_id, parent_supplier_id, name, supplier_name, branch_name, supplier_type,
            gstin, pan, msme_udyam_no, state, city,
            phone, email, address, credit_days,
            bank_name, account_no, ifsc_code, upi_id,
            opening_balance, current_balance, is_active
          )
          VALUES (
-           $1, $2, $3, $4, $5, $6,
+           $1, $2, $3, $4, $4, $5, $6,
            $7, $8, $9, $10, $11,
            $12, $13, $14, $15,
            $16, $17, $18, $19,

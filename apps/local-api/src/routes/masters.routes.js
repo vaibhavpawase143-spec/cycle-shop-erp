@@ -1,6 +1,7 @@
 const express = require('express');
 const { authenticateJwt } = require('../middleware/authRls');
 const {
+  seedDefaults,
   listCategories,
   createCategory,
   updateCategory,
@@ -30,6 +31,8 @@ const {
 const router = express.Router();
 
 router.use(authenticateJwt);
+
+router.post('/seed-defaults', seedDefaults);
 
 // Categories
 router.get('/categories', listCategories);
