@@ -533,6 +533,45 @@ async function main() {
       }
     );
 
+    await recordCase(
+      'TC-M07-BULK-ALIAS-P',
+      'M7: Bulk Stock Alias & Valuation',
+      'Positive',
+      'Bulk add via POST /api/stock/bulk using newline frame_numbers, verify qr_payload, Stock Valuation update, and 409 duplicate check',
+      'Created=2 via /stock/bulk, qr_payload present, Stock Valuation updated, duplicate=409',
+      async () => {
+        const valBefore = await apiReq('GET', '/reports/run/STOCK/stock-valuation', { token: ownerAToken });
+        assert.strictEqual(valBefore.status, 200);
+        const qtyBefore = Number(valBefore.data.summary_kpis?.available_pcs || 0);
+
+        const bulkAlias = await apiReq('POST', '/stock/bulk', {
+          token: ownerAToken,
+          body: {
+            model_id: modelA.id,
+            purchase_price: 8500,
+            selling_price: 11500,
+            frame_numbers: `\n${bulkPrefix}03\n\n${bulkPrefix}04\n`,
+          },
+        });
+        assert.strictEqual(bulkAlias.status, 201);
+        assert.strictEqual(bulkAlias.data.created_count, 2);
+        assert.ok(
+          bulkAlias.data.units.every((u) => u.qr_payload === `CP|${bulkAlias.data.shop_code}|${u.frame_number}` && u.status === 'AVAILABLE')
+        );
+
+        const valAfter = await apiReq('GET', '/reports/run/STOCK/stock-valuation', { token: ownerAToken });
+        assert.strictEqual(Number(valAfter.data.summary_kpis?.available_pcs || 0), qtyBefore + 2);
+
+        const dupAlias = await apiReq('POST', '/stock/bulk', {
+          token: ownerAToken,
+          body: { model_id: modelA.id, frame_numbers: `${bulkPrefix}03` },
+        });
+        assert.strictEqual(dupAlias.status, 409);
+        assert.ok(String(dupAlias.data.error || '').includes(`${bulkPrefix}03`));
+        return `BulkAlias=201 (2 units), ValuationQty=${qtyBefore}->${qtyBefore + 2}, Dup=409`;
+      }
+    );
+
     // =========================================================================
     // MODULE 8: Suppliers & Purchase Inward
     // =========================================================================

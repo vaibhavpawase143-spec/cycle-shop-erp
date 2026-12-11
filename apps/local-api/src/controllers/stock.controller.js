@@ -743,8 +743,27 @@ async function bulkAddStock(req, res) {
     selling_price = 0,
     mrp = 0,
     hsn_code,
-    units: rawUnits,
+    units: rawUnitsInput,
+    items: rawItemsInput,
+    frame_numbers: rawFrameNumbers,
   } = req.body || {};
+
+  // Support structured units/items array OR frame_numbers (array or newline/comma-separated string)
+  let rawUnits = Array.isArray(rawUnitsInput)
+    ? rawUnitsInput
+    : Array.isArray(rawItemsInput)
+    ? rawItemsInput
+    : [];
+
+  if (rawUnits.length === 0 && rawFrameNumbers !== undefined && rawFrameNumbers !== null) {
+    const frameList = Array.isArray(rawFrameNumbers)
+      ? rawFrameNumbers
+      : String(rawFrameNumbers).split(/[\r\n,;]+/);
+    rawUnits = frameList
+      .map((f) => String(f || '').trim())
+      .filter(Boolean)
+      .map((frame_number) => ({ frame_number }));
+  }
 
   if (!Array.isArray(rawUnits) || rawUnits.length === 0) {
     return res.status(400).json({ error: 'At least 1 cycle unit is required for bulk entry.' });
@@ -756,18 +775,19 @@ async function bulkAddStock(req, res) {
     return res.status(400).json({ error: 'model_id or variant_id is required.' });
   }
 
-  const normalizedUnits = rawUnits.map((u, idx) => ({
-    index: idx,
-    frame_number: String(u?.frame_number || '').trim().toUpperCase(),
-    battery_serial: String(u?.battery_serial || u?.battery_no || '').trim() || null,
-    motor_serial: String(u?.motor_serial || u?.motor_no || '').trim() || null,
-    charger_serial: String(u?.charger_serial || u?.charger_no || '').trim() || null,
-    color: String(u?.color || '').trim() || null,
-  }));
+  const normalizedUnits = rawUnits
+    .map((u, idx) => ({
+      index: idx,
+      frame_number: String(u?.frame_number || '').trim().toUpperCase(),
+      battery_serial: String(u?.battery_serial || u?.battery_no || '').trim() || null,
+      motor_serial: String(u?.motor_serial || u?.motor_no || '').trim() || null,
+      charger_serial: String(u?.charger_serial || u?.charger_no || '').trim() || null,
+      color: String(u?.color || '').trim() || null,
+    }))
+    .filter((u) => u.frame_number.length > 0);
 
-  const emptyIndex = normalizedUnits.findIndex((u) => !u.frame_number);
-  if (emptyIndex !== -1) {
-    return res.status(400).json({ error: `Row ${emptyIndex + 1} is missing a Frame Number.` });
+  if (normalizedUnits.length === 0) {
+    return res.status(400).json({ error: 'At least 1 valid non-empty Frame Number is required.' });
   }
 
   const seenFrames = new Set();
@@ -789,6 +809,9 @@ async function bulkAddStock(req, res) {
   const purPrice = Number(purchase_price) || 0;
   const sellPrice = Number(selling_price) || 0;
   const mrpVal = Number(mrp) || sellPrice;
+  if (purPrice < 0 || sellPrice < 0 || mrpVal < 0) {
+    return res.status(400).json({ error: 'Purchase price, selling price, and MRP cannot be negative.' });
+  }
 
   try {
     const result = await withShopRls(shopId, async (client) => {
@@ -814,9 +837,9 @@ async function bulkAddStock(req, res) {
 
       const modelRes = await client.query(
         `SELECT cm.id, cm.name, cm.is_electric, cm.hsn_code, cm.variant_size, cm.variant_color,
-                b.name AS brand_name
+                COALESCE(b.name, '') AS brand_name
          FROM cycle_models cm
-         JOIN brands b ON b.id = cm.brand_id
+         LEFT JOIN brands b ON b.id = cm.brand_id
          WHERE cm.id = $1 AND cm.shop_id = $2`,
         [modelId, shopId]
       );
@@ -933,6 +956,7 @@ async function bulkAddStock(req, res) {
         await enqueueSync(client, shopId, 'cycle_units', unitId, 'INSERT', row);
         insertedUnits.push({
           ...row,
+          qr_payload: `CP|${shopRow.shop_code || ''}|${row.frame_number}`,
           model_name: model.name,
           brand_name: model.brand_name,
           size: model.variant_size || 'STD',
@@ -979,6 +1003,11 @@ async function bulkAddStock(req, res) {
       return res.status(err.statusCode).json({
         error: err.message,
         ...(err.duplicate_frames ? { duplicate_frames: err.duplicate_frames } : {}),
+      });
+    }
+    if (err.code === '23505') {
+      return res.status(409).json({
+        error: `Duplicate frame number already exists in stock (${err.detail || 'unique constraint'})`,
       });
     }
     console.error('bulkAddStock error:', err);

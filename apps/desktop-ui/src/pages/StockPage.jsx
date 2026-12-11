@@ -1296,6 +1296,7 @@ function StockContent({ activeShop }) {
         }}
         onSuccess={async (data, printAfterSave) => {
           setBulkStockOpen(false);
+          window.dispatchEvent(new Event('cyclepro:data-updated'));
           await loadStockData();
           notify('success', `Added ${data.created_count} cycle unit(s) to stock.`);
           if (printAfterSave && Array.isArray(data.units) && data.units.length > 0) {

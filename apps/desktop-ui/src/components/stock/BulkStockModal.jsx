@@ -24,9 +24,9 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
   const [modelId, setModelId] = useState('');
   const [firmId, setFirmId] = useState('');
   const [hsnCode, setHsnCode] = useState('87120010');
-  const [purchasePrice, setPurchasePrice] = useState('0');
-  const [sellingPrice, setSellingPrice] = useState('0');
-  const [mrp, setMrp] = useState('0');
+  const [purchasePrice, setPurchasePrice] = useState('');
+  const [sellingPrice, setSellingPrice] = useState('');
+  const [mrp, setMrp] = useState('');
 
   const [entryMode, setEntryMode] = useState('series'); // 'series' | 'scanner'
 
@@ -209,6 +209,14 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
       setError(
         `Please resolve duplicate frame numbers in the list: ${Array.from(duplicateFrameSet).join(', ')}`
       );
+      return;
+    }
+
+    const pur = Number(purchasePrice) || 0;
+    const sell = Number(sellingPrice) || 0;
+    const mrpVal = Number(mrp) || sell;
+    if (pur < 0 || sell < 0 || mrpVal < 0) {
+      setError(mr ? 'किंमत शून्यापेक्षा कमी असू शकत नाही.' : 'Prices cannot be negative.');
       return;
     }
 
