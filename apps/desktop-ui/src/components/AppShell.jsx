@@ -116,9 +116,11 @@ export default function AppShell({ children }) {
   const location = useLocation();
   const mainScrollRef = useRef(null);
   const sidebarScrollRef = useRef(null);
+  const bellRef = useRef(null);
   const currentToken = getStoredToken();
+  const { authUser, setSessionToken, logoutSession } = useAuth();
   const hasWarmCache = Boolean(currentToken && shellCache.token === currentToken && shellCache.profile);
-  const { setSessionToken, logoutSession } = useAuth();
+  const initialProfile = hasWarmCache ? shellCache.profile : authUser || null;
   const { shopProfile, shopSettings, refreshSettings } = useSettings();
   const { language, locale, toggleLanguage } = useLanguage();
   const { mode, toggleMode } = useTheme();
@@ -153,10 +155,14 @@ export default function AppShell({ children }) {
       return next;
     });
   }
-  const [profile, setProfile] = useState(() => (hasWarmCache ? shellCache.profile : null));
+  const [profile, setProfile] = useState(() => initialProfile);
   const [myUserProfile, setMyUserProfile] = useState(() => (hasWarmCache ? shellCache.myUserProfile : null));
-  const [selectedShopId, setSelectedShopId] = useState(() => (hasWarmCache ? shellCache.selectedShopId : ''));
-  const [activeFirmId, setActiveFirmId] = useState(() => (hasWarmCache ? shellCache.activeFirmId : ''));
+  const [selectedShopId, setSelectedShopId] = useState(() =>
+    hasWarmCache ? shellCache.selectedShopId : initialProfile?.active_shop?.id || ''
+  );
+  const [activeFirmId, setActiveFirmId] = useState(() =>
+    hasWarmCache ? shellCache.activeFirmId : initialProfile?.active_firm_id || initialProfile?.firms?.[0]?.id || ''
+  );
   const [switchingShop, setSwitchingShop] = useState(false);
   const [switchingFirm, setSwitchingFirm] = useState(false);
   const [pendingSyncCount, setPendingSyncCount] = useState(() => (hasWarmCache ? shellCache.pendingSyncCount : 0));
@@ -166,7 +172,7 @@ export default function AppShell({ children }) {
   const [autoBackupOnClose, setAutoBackupOnClose] = useState(() => (hasWarmCache ? shellCache.autoBackupOnClose : true));
   const [safeExiting, setSafeExiting] = useState(false);
   const [licenseInfo, setLicenseInfo] = useState(() => (hasWarmCache ? shellCache.licenseInfo : null));
-  const [loading, setLoading] = useState(() => !hasWarmCache);
+  const [loading, setLoading] = useState(() => !initialProfile);
   const [error, setError] = useState('');
 
   async function refreshUserProfile() {
@@ -233,10 +239,8 @@ export default function AppShell({ children }) {
           .catch(() => {});
       }
     } catch (err) {
-      if (err.response?.status === 401) {
-        shellCache = { ...INITIAL_SHELL_CACHE };
-        logoutSession();
-        navigate('/login', { replace: true });
+      if (profile || authUser || shellCache.profile) {
+        setError('');
         return;
       }
       setError(err.friendlyMessage || err.response?.data?.error || locale.common.failedLoadWorkspace);
@@ -298,13 +302,33 @@ export default function AppShell({ children }) {
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('cyclepro:license-updated', refreshLicenseStatus);
     window.addEventListener('cyclepro:profile-updated', refreshUserProfile);
+    window.addEventListener('cyclepro:data-updated', refreshBellAlerts);
     refreshUserProfile();
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('cyclepro:license-updated', refreshLicenseStatus);
       window.removeEventListener('cyclepro:profile-updated', refreshUserProfile);
+      window.removeEventListener('cyclepro:data-updated', refreshBellAlerts);
     };
   }, [navigate, location.pathname, shopSettings]);
+
+  useEffect(() => {
+    if (!bellOpen) return undefined;
+    function onDocClick(e) {
+      if (bellRef.current && !bellRef.current.contains(e.target)) {
+        setBellOpen(false);
+      }
+    }
+    function onEsc(e) {
+      if (e.key === 'Escape') setBellOpen(false);
+    }
+    document.addEventListener('mousedown', onDocClick);
+    window.addEventListener('keydown', onEsc);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      window.removeEventListener('keydown', onEsc);
+    };
+  }, [bellOpen]);
 
   async function handleHeaderSyncNow(e) {
     if (e) e.stopPropagation();
@@ -677,7 +701,7 @@ export default function AppShell({ children }) {
           </Link>
 
           {/* Notification Bell */}
-          <div className="relative shrink-0">
+          <div ref={bellRef} className="relative shrink-0">
             <button
               type="button"
               onClick={() => {

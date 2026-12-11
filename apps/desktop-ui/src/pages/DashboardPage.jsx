@@ -115,6 +115,8 @@ function DashboardContent({ profile, activeShop, activeFirm }) {
 
   useEffect(() => {
     loadDashboardData();
+    window.addEventListener('cyclepro:data-updated', loadDashboardData);
+    return () => window.removeEventListener('cyclepro:data-updated', loadDashboardData);
   }, [loadDashboardData]);
 
   function handlePresetChange(nextPreset) {

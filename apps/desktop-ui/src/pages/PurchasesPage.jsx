@@ -273,6 +273,7 @@ function PurchasesContent({ activeFirm }) {
         paid_amount: 0,
       }));
       setLines(meta.variants.length > 0 ? [createEmptyLine(meta.variants)] : []);
+      window.dispatchEvent(new Event('cyclepro:data-updated'));
       await loadAll();
       setActiveTab('register');
     } catch (err) {

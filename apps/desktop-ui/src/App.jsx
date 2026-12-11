@@ -1,3 +1,4 @@
+import { Component } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { useAuth } from './context/AuthContext';
 import { getStoredToken } from './utils/authStorage';
@@ -27,11 +28,60 @@ import HelpAndGuidePage from './pages/HelpAndGuidePage';
 import SuperAdminLoginPage from './pages/SuperAdminLoginPage';
 import SuperAdminPage from './pages/SuperAdminPage';
 
+class WorkspaceErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { hasError: true, message: error?.message || '' };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen flex items-center justify-center bg-slate-50 p-6">
+          <div className="bg-white border border-slate-200 rounded-2xl p-6 max-w-md w-full text-center space-y-3 shadow-lg">
+            <h2 className="text-base font-bold text-slate-900">
+              Something went wrong / काहीतरी चूक झाली
+            </h2>
+            <p className="text-xs text-slate-600">
+              {this.state.message || 'An unexpected UI error occurred. Your session and data are safe.'}
+            </p>
+            <div className="flex items-center justify-center gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => this.setState({ hasError: false, message: '' })}
+                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Retry / पुन्हा प्रयत्न करा
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  this.setState({ hasError: false, message: '' });
+                  window.history.pushState({}, '', '/dashboard');
+                  window.dispatchEvent(new PopStateEvent('popstate'));
+                }}
+                className="rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
+              >
+                Go to Dashboard / डॅशबोर्डवर जा
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 function ProtectedRoute({ children }) {
-  const { token, authLoading } = useAuth();
+  const { token, authUser, authLoading } = useAuth();
   const activeToken = token || getStoredToken();
 
-  if (authLoading) {
+  if (authLoading && !authUser) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center bg-slate-50 gap-3 text-slate-600">
         <div className="w-8 h-8 border-2 border-[#0F3D91] border-t-transparent rounded-full animate-spin" />
@@ -43,7 +93,7 @@ function ProtectedRoute({ children }) {
   if (!activeToken) {
     return <Navigate to="/login" replace />;
   }
-  return children;
+  return <WorkspaceErrorBoundary>{children}</WorkspaceErrorBoundary>;
 }
 
 function SuperAdminRoute({ children }) {
