@@ -139,9 +139,18 @@ async function sendEmailOtp({ email, purpose = 'SHOP_REGISTRATION', shopName = '
   const smtpUser = String(process.env.SMTP_USER || '').trim();
   const smtpPass = String(process.env.SMTP_PASS || '').trim();
   const fromName = String(process.env.SMTP_FROM_NAME || 'CyclePro ERP').trim();
+  const smtpFrom = String(process.env.SMTP_FROM || '').trim() || `"${fromName}" <${smtpUser}>`;
   const replyTo = String(process.env.SMTP_REPLY_TO || smtpUser).trim();
 
-  if (!smtpUser || !smtpPass) {
+  const isPlaceholderSmtp =
+    !smtpUser ||
+    !smtpPass ||
+    smtpUser === 'your-email@gmail.com' ||
+    smtpPass === 'your-16-char-google-app-password' ||
+    smtpUser.includes('REPLACE_WITH') ||
+    smtpPass.includes('REPLACE_WITH');
+
+  if (isPlaceholderSmtp) {
     console.info(`[CyclePro EmailOTP][LOCAL_CONSOLE] To=${cleanEmail} Purpose=${cleanPurpose} OTP=${otp}`);
     return {
       sent: true,
@@ -162,14 +171,22 @@ async function sendEmailOtp({ email, purpose = 'SHOP_REGISTRATION', shopName = '
   });
 
   const { subject, text, html } = buildEmailContent({ purpose: cleanPurpose, otp, shopName });
-  await transporter.sendMail({
-    from: `"${fromName}" <${smtpUser}>`,
-    replyTo: replyTo || smtpUser,
-    to: cleanEmail,
-    subject,
-    text,
-    html,
-  });
+  try {
+    await transporter.sendMail({
+      from: smtpFrom,
+      replyTo: replyTo || smtpUser,
+      to: cleanEmail,
+      subject,
+      text,
+      html,
+    });
+  } catch (mailErr) {
+    const err = new Error(
+      `Email OTP delivery failed via SMTP (${mailErr.message}). Verify SMTP_HOST, SMTP_USER, and Google App Password in .env.`
+    );
+    err.statusCode = 502;
+    throw err;
+  }
 
   return {
     sent: true,

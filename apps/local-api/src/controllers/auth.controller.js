@@ -906,6 +906,7 @@ async function convertTrialToRegistered(req, res) {
     owner_name = '',
     owner_email = '',
     email_verification_token = '',
+    address = '',
     city = 'Pune',
     state = 'Maharashtra',
     gst_status = 'Regular',
@@ -916,6 +917,8 @@ async function convertTrialToRegistered(req, res) {
   const cleanName = String(shop_name || '').trim();
   const cleanOwnerName = String(owner_name || '').trim();
   const cleanEmail = String(owner_email || '').trim().toLowerCase();
+  const cleanPhone = String(phone || '').trim();
+  const cleanAddress = String(address || '').trim();
   if (!cleanName) {
     return res.status(400).json({ error: 'shop_name is required to register your shop' });
   }
@@ -932,62 +935,116 @@ async function convertTrialToRegistered(req, res) {
   const cleanGstin = gst_status === 'Non-GST' ? null : String(gstin || '').trim().toUpperCase() || null;
 
   try {
-    const shop = await withShopRls(shopId, async (client) => {
+    const result = await withShopRls(shopId, async (client) => {
+      if (cleanPhone) {
+        const dupPhone = await client.query(
+          `SELECT id FROM users WHERE phone = $1 AND id != $2 LIMIT 1`,
+          [cleanPhone, userId]
+        );
+        if (dupPhone.rows.length > 0) {
+          const err = new Error('This mobile number is already registered to another account.');
+          err.statusCode = 409;
+          throw err;
+        }
+      }
+
       const r = await client.query(
         `UPDATE shops
          SET name = $1,
              legal_name = $1,
-             city = $2,
-             state = $3,
-             state_code = $4,
-             gst_status = $5,
-             gstin = $6,
-             phone = COALESCE(NULLIF($7, ''), phone),
-             email = $8,
-             owner_email = $8,
+             address = COALESCE(NULLIF($2, ''), address),
+             city = $3,
+             state = $4,
+             state_code = $5,
+             gst_status = $6,
+             gstin = $7,
+             phone = COALESCE(NULLIF($8, ''), phone),
+             email = $9,
+             owner_email = $9,
              email_verified = TRUE,
              account_type = 'REGISTERED',
              updated_at = NOW()
-         WHERE id = $9
-         RETURNING id, name, code AS shop_code, city, state, gst_status, gstin, phone, owner_email, email_verified, account_type`,
+         WHERE id = $10
+         RETURNING id, name, code AS shop_code, address, city, state, gst_status, gstin, phone, owner_email, email_verified, account_type`,
         [
           cleanName,
+          cleanAddress,
           String(city).trim(),
           String(state).trim(),
           stateCode,
           gst_status,
           cleanGstin,
-          String(phone || '').trim(),
+          cleanPhone,
           cleanEmail,
           shopId,
         ]
       );
+      if (r.rows.length === 0) return null;
+
+      let updatedUser = null;
       if (userId) {
-        await client.query(
+        const uRes = await client.query(
           `UPDATE users
            SET email = $1,
                email_verified = TRUE,
                full_name = COALESCE(NULLIF($2, ''), full_name),
+               phone = COALESCE(NULLIF($3, ''), phone),
                updated_at = NOW()
-           WHERE id = $3`,
-          [cleanEmail, cleanOwnerName, userId]
+           WHERE id = $4
+           RETURNING id, shop_id, owner_id, full_name, username, phone, email, email_verified`,
+          [cleanEmail, cleanOwnerName, cleanPhone, userId]
         );
+        updatedUser = uRes.rows[0] ? { ...uRes.rows[0], role } : null;
       }
       if (ownerId) {
         await client.query(
           `UPDATE owners
            SET email = $1,
                full_name = COALESCE(NULLIF($2, ''), full_name),
+               phone = COALESCE(NULLIF($3, ''), phone),
                updated_at = NOW()
-           WHERE id = $3`,
-          [cleanEmail, cleanOwnerName, ownerId]
+           WHERE id = $4`,
+          [cleanEmail, cleanOwnerName, cleanPhone, ownerId]
+        );
+        await client.query(
+          `UPDATE firms
+           SET legal_name = $1,
+               trade_name = $1,
+               state = $2,
+               state_code = $3,
+               address = COALESCE(NULLIF($4, ''), address),
+               gstin = COALESCE($5, gstin),
+               updated_at = NOW()
+           WHERE owner_id = $6 AND legal_name IN ('Demo Cycle Works', 'Demo Cycle Mart')`,
+          [cleanName, String(state).trim(), stateCode, cleanAddress, cleanGstin, ownerId]
         );
       }
-      return r.rows[0] || null;
+
+      return {
+        shop: {
+          ...r.rows[0],
+          owner_name: cleanOwnerName || updatedUser?.full_name || 'Owner',
+        },
+        user: updatedUser,
+      };
     });
-    if (!shop) return res.status(404).json({ error: 'Shop not found' });
-    return res.json({ shop });
+    if (!result) return res.status(404).json({ error: 'Shop not found' });
+
+    const refreshedToken = signAuthToken({
+      userId,
+      ownerId,
+      shopId,
+      firmId: req.user.firm_id || null,
+      role,
+    });
+    return res.json({
+      shop: result.shop,
+      active_shop: result.shop,
+      user: result.user,
+      token: refreshedToken,
+    });
   } catch (err) {
+    if (err.statusCode) return res.status(err.statusCode).json({ error: err.message });
     console.error('convertTrialToRegistered error:', err);
     return res.status(500).json({ error: 'Failed to convert trial shop' });
   }

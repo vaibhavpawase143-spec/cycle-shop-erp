@@ -450,10 +450,10 @@ export default function AppShell({ children }) {
 
   return (
     <div className="app-shell-root h-screen overflow-hidden bg-slate-50 flex flex-col">
-      {/* Top Header */}
-      <header className="shrink-0 z-30 w-full bg-white border-b border-slate-200 px-3 lg:px-4 py-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
-        <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-          <div className="flex items-center gap-2 shrink-0 min-w-0">
+      {/* Top Header — Single Compact Horizontal Row */}
+      <header className="sticky top-0 shrink-0 z-30 w-full bg-white border-b border-slate-200 px-3 py-1.5 flex flex-nowrap items-center justify-between gap-2">
+        <div className="flex flex-nowrap items-center gap-2 min-w-0">
+          <div className="flex items-center gap-1.5 shrink-0 min-w-0">
             <button
               type="button"
               onClick={() => setMobileNavOpen((v) => !v)}
@@ -470,11 +470,11 @@ export default function AppShell({ children }) {
               <Bike className="w-4 h-4" />
             </Link>
             <div className="min-w-0 leading-tight">
-              <h1 className="text-sm font-bold text-slate-900 truncate max-w-[130px]">
+              <h1 className="text-xs sm:text-sm font-bold text-slate-900 truncate max-w-[120px] xl:max-w-[155px]">
                 {activeShop?.name || 'CyclePro India'}
               </h1>
               {activeShop?.shop_code && (
-                <p className="text-[11px] text-slate-500 font-mono whitespace-nowrap truncate max-w-[130px]">
+                <p className="text-[10px] text-slate-500 font-mono whitespace-nowrap truncate max-w-[120px] xl:max-w-[155px]">
                   {activeShop.shop_code}
                 </p>
               )}
@@ -482,14 +482,14 @@ export default function AppShell({ children }) {
           </div>
 
           {/* Shop Switcher */}
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="hidden lg:flex items-center gap-1 shrink-0">
             <Store className="w-3.5 h-3.5 text-slate-500 shrink-0" />
             <select
               aria-label={locale.common.shopSwitcher}
               disabled={switchingShop}
               value={selectedShopId}
               onChange={(e) => handleShopSwitch(e.target.value)}
-              className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-800 focus:border-[#0F3D91] focus:outline-none disabled:opacity-60 max-w-[145px] 2xl:max-w-[165px]"
+              className="rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-medium text-slate-800 focus:border-[#0F3D91] focus:outline-none disabled:opacity-60 max-w-[110px] xl:max-w-[135px]"
             >
               {(profile?.shops || []).map((shop) => (
                 <option key={shop.id} value={shop.id}>
@@ -500,14 +500,14 @@ export default function AppShell({ children }) {
           </div>
 
           {/* Active Firm Switcher */}
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="hidden md:flex items-center gap-1 shrink-0">
             <Building2 className="w-3.5 h-3.5 text-[#0F3D91] shrink-0" />
             <select
               aria-label={locale.common.firmSwitcher}
               disabled={switchingFirm}
               value={activeFirmId}
               onChange={(e) => handleFirmSwitch(e.target.value)}
-              className="rounded-lg border border-blue-200 bg-blue-50/60 px-2 py-1 text-[11px] font-semibold text-[#0F3D91] focus:border-[#0F3D91] focus:outline-none disabled:opacity-60 max-w-[145px] 2xl:max-w-[165px]"
+              className="rounded-lg border border-blue-200 bg-blue-50/60 px-1.5 py-1 text-[11px] font-semibold text-[#0F3D91] focus:border-[#0F3D91] focus:outline-none disabled:opacity-60 max-w-[110px] xl:max-w-[135px]"
             >
               {(profile?.firms || []).map((firm) => (
                 <option key={firm.id} value={firm.id}>
@@ -518,7 +518,7 @@ export default function AppShell({ children }) {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-end gap-1.5 min-w-0">
+        <div className="flex flex-nowrap items-center justify-end gap-1.5 shrink-0">
 
           {/* Live Sync Status Pill */}
           <div
@@ -756,8 +756,10 @@ export default function AppShell({ children }) {
                 {(myUserProfile?.name || profile?.user?.full_name || 'U').slice(0, 2).toUpperCase()}
               </span>
             )}
-            <span className="font-semibold text-slate-800 max-w-[90px] truncate">
-              {myUserProfile?.name || profile?.user?.full_name || 'User'}
+            <span className="font-semibold text-slate-800 max-w-[85px] truncate">
+              {profile?.user?.role === 'OWNER'
+                ? (activeShop?.owner_name || profile?.user?.full_name || myUserProfile?.name || 'Owner')
+                : (myUserProfile?.name || profile?.user?.full_name || 'User')}
             </span>
             <span className="rounded-full bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-[#0F3D91]">
               {profile?.user?.role === 'OWNER' ? 'Owner' : 'Staff'}

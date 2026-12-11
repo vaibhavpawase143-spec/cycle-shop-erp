@@ -33,7 +33,7 @@ const PLAN_CARDS = [
   { plan: 'MULTI_YEAR', title: 'Multi-Year', duration: '3 Years', users: 15, devices: 8, price: '₹22,999' },
 ];
 
-function LicenseContent() {
+function LicenseContent({ reloadProfile }) {
   const { language } = useLanguage();
   const s = REMAINING_STRINGS[language].license;
   const tr = (value, replacements) => remainingText(s, value, replacements);
@@ -521,12 +521,16 @@ function LicenseContent() {
               setConverting(true);
               setConvertOtpFeedback({ type: '', text: '' });
               try {
-                await apiClient.post('/auth/convert-trial-to-registered', {
+                const { data } = await apiClient.post('/auth/convert-trial-to-registered', {
                   ...convertForm,
                   email_verification_token: emailVerificationToken,
                 });
+                if (data?.token) {
+                  localStorage.setItem('token', data.token);
+                }
                 setConvertModalOpen(false);
                 await loadLicense();
+                if (typeof reloadProfile === 'function') await reloadProfile();
                 notify('success', tr("Your shop has been verified and converted to an Actual Registered Shop!"));
               } catch (err) {
                 setConvertOtpFeedback({ type: 'error', text: err.response?.data?.error || 'Failed to register shop' });
@@ -784,7 +788,7 @@ function LicenseContent() {
 export default function LicensePage() {
   return (
     <AppShell>
-      {() => <LicenseContent />}
+      {({ reloadProfile }) => <LicenseContent reloadProfile={reloadProfile} />}
     </AppShell>
   );
 }
