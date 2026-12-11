@@ -141,7 +141,7 @@ async function main() {
           body: {
             shop_name: `QA Test Cycles ${qaSuffix}`,
             owner_name: 'QA Owner',
-            phone: '9876543219',
+            phone: `98${String(qaSuffix).padStart(6, '0')}19`.slice(0, 10),
             owner_email: qaEmail,
             email_verification_token: otpVer.data.email_verification_token,
             city: 'Pune',

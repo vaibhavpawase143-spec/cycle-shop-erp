@@ -7,6 +7,7 @@ import {
   BookOpen,
   Boxes,
   Building2,
+  CheckCheck,
   Clock,
   FileSpreadsheet,
   HelpCircle,
@@ -26,6 +27,7 @@ import {
   ShoppingBag,
   Store,
   Sun,
+  Trash2,
   Truck,
   User,
   UserCheck,
@@ -117,7 +119,16 @@ export default function AppShell({ children }) {
   const { shopProfile, shopSettings, refreshSettings } = useSettings();
   const { language, locale, toggleLanguage } = useLanguage();
   const { mode, toggleMode } = useTheme();
-  const { bellAlerts, unreadCount, refreshBellAlerts, markAllAlertsRead } = useNotifications();
+  const {
+    bellAlerts,
+    readIds,
+    unreadCount,
+    refreshBellAlerts,
+    markAlertRead,
+    markAllAlertsRead,
+    deleteAlert,
+    clearAllAlerts,
+  } = useNotifications();
   const [bellOpen, setBellOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
@@ -670,7 +681,6 @@ export default function AppShell({ children }) {
                 setBellOpen(next);
                 if (next) {
                   refreshBellAlerts();
-                  markAllAlertsRead();
                 }
               }}
               aria-label={language === 'mr' ? 'नोटिफिकेशन्स' : 'Notifications'}
@@ -686,7 +696,7 @@ export default function AppShell({ children }) {
             </button>
 
             {bellOpen && (
-              <div className="absolute right-0 mt-2 w-80 max-w-[90vw] rounded-xl border border-slate-200 bg-white shadow-xl z-50 overflow-hidden">
+              <div className="absolute right-0 mt-2 w-80 sm:w-96 max-w-[92vw] rounded-xl border border-slate-200 bg-white shadow-xl z-50 overflow-hidden">
                 <div className="px-3.5 py-2.5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
                   <span className="text-xs font-bold text-slate-900">
                     {language === 'mr' ? 'दुकान अलर्ट्स व नोटिफिकेशन्स' : 'Shop Alerts & Notifications'}
@@ -694,46 +704,102 @@ export default function AppShell({ children }) {
                   <button
                     type="button"
                     onClick={() => setBellOpen(false)}
+                    aria-label={language === 'mr' ? 'बंद करा' : 'Close'}
                     className="text-slate-400 hover:text-slate-700 cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
                 </div>
+
+                {bellAlerts.length > 0 && (
+                  <div className="px-3.5 py-1.5 border-b border-slate-100 bg-slate-50/70 flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={markAllAlertsRead}
+                      disabled={unreadCount === 0}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0F3D91] hover:underline disabled:opacity-40 disabled:no-underline cursor-pointer"
+                    >
+                      <CheckCheck className="w-3.5 h-3.5" />
+                      {language === 'mr' ? 'सर्व वाचले' : 'Mark All Read'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={clearAllAlerts}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-600 hover:underline cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      {language === 'mr' ? 'सर्व हटवा' : 'Clear All'}
+                    </button>
+                  </div>
+                )}
+
                 <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
                   {bellAlerts.length === 0 ? (
                     <div className="px-4 py-6 text-center text-xs text-slate-500">
                       {language === 'mr' ? 'सध्या कोणतेही नवीन अलर्ट नाहीत.' : 'No active shop alerts right now.'}
                     </div>
                   ) : (
-                    bellAlerts.map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => {
-                          setBellOpen(false);
-                          if (item.route) navigate(item.route);
-                        }}
-                        className="w-full text-left px-3.5 py-2.5 hover:bg-blue-50/70 transition cursor-pointer block"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span
-                            className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded ${
-                              item.severity === 'error'
-                                ? 'bg-rose-100 text-rose-700'
-                                : item.severity === 'warning'
-                                ? 'bg-amber-100 text-amber-800'
-                                : item.severity === 'success'
-                                ? 'bg-emerald-100 text-emerald-700'
-                                : 'bg-blue-100 text-[#0F3D91]'
-                            }`}
+                    bellAlerts.map((item) => {
+                      const isRead = readIds?.has(String(item.id));
+                      return (
+                        <div
+                          key={item.id}
+                          className={`flex items-start gap-2 px-3.5 py-2.5 transition ${
+                            isRead
+                              ? 'opacity-65 bg-slate-50/40 hover:bg-slate-100/70'
+                              : 'bg-blue-50/35 border-l-2 border-l-[#0F3D91] hover:bg-blue-50/70'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              markAlertRead(item.id);
+                              setBellOpen(false);
+                              if (item.route) navigate(item.route);
+                            }}
+                            className="flex-1 min-w-0 text-left cursor-pointer"
                           >
-                            {item.category}
-                          </span>
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded ${
+                                  item.severity === 'error'
+                                    ? 'bg-rose-100 text-rose-700'
+                                    : item.severity === 'warning'
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : item.severity === 'success'
+                                    ? 'bg-emerald-100 text-emerald-700'
+                                    : 'bg-blue-100 text-[#0F3D91]'
+                                }`}
+                              >
+                                {item.category}
+                              </span>
+                              {!isRead && (
+                                <span
+                                  className="w-1.5 h-1.5 rounded-full bg-[#0F3D91]"
+                                  title={language === 'mr' ? 'न वाचलेले' : 'Unread'}
+                                />
+                              )}
+                            </div>
+                            <p className="text-xs font-bold text-slate-900 mt-1">{item.title}</p>
+                            {item.message && (
+                              <p className="text-[11px] text-slate-600 mt-0.5">{item.message}</p>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              deleteAlert(item.id);
+                            }}
+                            aria-label={language === 'mr' ? 'नोटिफिकेशन हटवा' : 'Delete notification'}
+                            title={language === 'mr' ? 'हटवा' : 'Delete'}
+                            className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer shrink-0 mt-0.5"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </div>
-                        <p className="text-xs font-bold text-slate-900 mt-1">{item.title}</p>
-                        {item.message && <p className="text-[11px] text-slate-600 mt-0.5">{item.message}</p>}
-                      </button>
-                    ))
+                      );
+                    })
                   )}
                 </div>
               </div>

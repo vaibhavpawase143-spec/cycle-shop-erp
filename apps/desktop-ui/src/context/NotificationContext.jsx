@@ -5,13 +5,53 @@ import apiClient from '../api/client';
 const NotificationContext = createContext({
   toasts: [],
   bellAlerts: [],
+  readIds: new Set(),
   unreadCount: 0,
   pushToast: () => {},
   dismissToast: () => {},
   refreshBellAlerts: async () => {},
   sendTestNotification: () => {},
+  markAlertRead: () => {},
   markAllAlertsRead: () => {},
+  deleteAlert: () => {},
+  clearAllAlerts: () => {},
 });
+
+function getShopStorageSuffix() {
+  try {
+    const token = localStorage.getItem('token');
+    if (token) {
+      const parts = token.split('.');
+      if (parts.length === 3) {
+        const payload = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')));
+        if (payload?.shop_id) return String(payload.shop_id);
+      }
+    }
+  } catch {
+    // ignore decode errors
+  }
+  return 'default';
+}
+
+function loadIdSet(prefix) {
+  try {
+    const raw = localStorage.getItem(`${prefix}_${getShopStorageSuffix()}`);
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? new Set(arr.map(String)) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function saveIdSet(prefix, setObj) {
+  try {
+    const arr = Array.from(setObj).slice(-200);
+    localStorage.setItem(`${prefix}_${getShopStorageSuffix()}`, JSON.stringify(arr));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function playNotificationChime() {
   try {
@@ -37,7 +77,8 @@ function playNotificationChime() {
 export function NotificationProvider({ children }) {
   const [toasts, setToasts] = useState([]);
   const [bellAlerts, setBellAlerts] = useState([]);
-  const [readIds, setReadIds] = useState(() => new Set());
+  const [readIds, setReadIds] = useState(() => loadIdSet('cyclepro_notif_read'));
+  const [dismissedIds, setDismissedIds] = useState(() => loadIdSet('cyclepro_notif_dismissed'));
 
   const dismissToast = useCallback((id) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -68,20 +109,63 @@ export function NotificationProvider({ children }) {
       setBellAlerts([]);
       return;
     }
+    const currentRead = loadIdSet('cyclepro_notif_read');
+    const currentDismissed = loadIdSet('cyclepro_notif_dismissed');
+    setReadIds(currentRead);
+    setDismissedIds(currentDismissed);
     try {
       const { data } = await apiClient.get('/dashboard/notifications');
       const serverAlerts = Array.isArray(data?.notifications) ? data.notifications : [];
+      const visibleServer = serverAlerts.filter((a) => !currentDismissed.has(String(a.id)));
       setBellAlerts((prev) => {
-        const localTestAlerts = prev.filter((a) => String(a.id).startsWith('local-test-'));
-        return [...localTestAlerts, ...serverAlerts];
+        const localTestAlerts = prev.filter(
+          (a) => String(a.id).startsWith('local-test-') && !currentDismissed.has(String(a.id))
+        );
+        return [...localTestAlerts, ...visibleServer];
       });
     } catch {
       // ignore background fetch errors
     }
   }, []);
 
+  const markAlertRead = useCallback((id) => {
+    const key = String(id);
+    setReadIds((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      saveIdSet('cyclepro_notif_read', next);
+      return next;
+    });
+  }, []);
+
   const markAllAlertsRead = useCallback(() => {
-    setReadIds(new Set(bellAlerts.map((a) => a.id)));
+    setReadIds((prev) => {
+      const next = new Set(prev);
+      bellAlerts.forEach((a) => next.add(String(a.id)));
+      saveIdSet('cyclepro_notif_read', next);
+      return next;
+    });
+  }, [bellAlerts]);
+
+  const deleteAlert = useCallback((id) => {
+    const key = String(id);
+    setDismissedIds((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      saveIdSet('cyclepro_notif_dismissed', next);
+      return next;
+    });
+    setBellAlerts((prev) => prev.filter((a) => String(a.id) !== key));
+  }, []);
+
+  const clearAllAlerts = useCallback(() => {
+    setDismissedIds((prev) => {
+      const next = new Set(prev);
+      bellAlerts.forEach((a) => next.add(String(a.id)));
+      saveIdSet('cyclepro_notif_dismissed', next);
+      return next;
+    });
+    setBellAlerts([]);
   }, [bellAlerts]);
 
   const sendTestNotification = useCallback(
@@ -110,19 +194,23 @@ export function NotificationProvider({ children }) {
     [pushToast]
   );
 
-  const unreadCount = bellAlerts.filter((a) => !readIds.has(a.id)).length;
+  const unreadCount = bellAlerts.filter((a) => !readIds.has(String(a.id)) && !dismissedIds.has(String(a.id))).length;
 
   return (
     <NotificationContext.Provider
       value={{
         toasts,
         bellAlerts,
+        readIds,
         unreadCount,
         pushToast,
         dismissToast,
         refreshBellAlerts,
         sendTestNotification,
+        markAlertRead,
         markAllAlertsRead,
+        deleteAlert,
+        clearAllAlerts,
       }}
     >
       {children}

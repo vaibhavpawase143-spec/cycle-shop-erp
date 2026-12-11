@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
-  Bell,
   Bike,
   Building2,
   Calendar,
@@ -54,7 +53,6 @@ function DashboardContent({ profile, activeShop, activeFirm }) {
   const [showProfitValue, setShowProfitValue] = useState(true);
   const [searchOpen, setSearchOpen] = useState(false);
   const [supportOpen, setSupportOpen] = useState(false);
-  const [notifOpen, setNotifOpen] = useState(false);
   const [toast, setToast] = useState('');
   const [setupDismissed, setSetupDismissed] = useState(false);
   const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
@@ -87,7 +85,6 @@ function DashboardContent({ profile, activeShop, activeFirm }) {
         setSearchOpen(true);
       } else if (e.key === 'Escape') {
         setSearchOpen(false);
-        setNotifOpen(false);
       }
     }
     window.addEventListener('keydown', handleKeyDown);
@@ -195,55 +192,6 @@ function DashboardContent({ profile, activeShop, activeFirm }) {
               <span className="text-[11px] font-normal opacity-80">
                 &bull; {health?.sync?.pending_count || 0} pending
               </span>
-            </div>
-
-            {/* Notification Bell */}
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setNotifOpen((o) => !o)}
-                className="relative p-2 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 cursor-pointer"
-                aria-label="Notifications"
-              >
-                <Bell className="w-4 h-4" />
-                {alertCount > 0 && (
-                  <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-red-600 text-white text-[10px] font-bold flex items-center justify-center">
-                    {alertCount > 9 ? '9+' : alertCount}
-                  </span>
-                )}
-              </button>
-
-              {notifOpen && (
-                <div className="absolute right-0 mt-2 w-80 bg-white rounded-xl border border-slate-200 shadow-xl z-40 p-3 space-y-2.5 text-xs">
-                  <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                    <span className="font-bold text-slate-900">Shop Alerts ({alertCount})</span>
-                    <button type="button" onClick={() => setNotifOpen(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
-                      Close
-                    </button>
-                  </div>
-                  {alertCount === 0 ? (
-                    <p className="text-slate-500 py-3 text-center">All caught up! No urgent alerts.</p>
-                  ) : (
-                    <div className="max-h-64 overflow-y-auto space-y-2">
-                      {(health?.alerts?.low_stock_items || []).slice(0, 3).map((item) => (
-                        <div key={item.variant_id} className="rounded-lg bg-amber-50 p-2 text-amber-900">
-                          Low stock: <strong>{item.model_name}</strong> ({item.available_count} PCS left)
-                        </div>
-                      ))}
-                      {(health?.alerts?.expiring_documents || []).slice(0, 3).map((doc) => (
-                        <div key={doc.id} className="rounded-lg bg-red-50 p-2 text-red-900">
-                          Document expiring: <strong>{doc.file_name}</strong>
-                        </div>
-                      ))}
-                      {(health?.alerts?.upcoming_reminders || []).slice(0, 3).map((ev) => (
-                        <div key={ev.id} className="rounded-lg bg-blue-50 p-2 text-blue-900">
-                          Reminder: <strong>{ev.title}</strong>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
             </div>
 
             {/* Support & Updates */}
