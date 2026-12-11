@@ -632,15 +632,17 @@ function PosBillingContent({ activeShop }) {
     const q = parseScannedUnitCode(trimmed);
     if (!q) return;
 
-    let exact = availableUnits.find((u) => u.frame_number.toUpperCase() === q);
-    if (!exact) {
-      try {
-        const { data } = await apiClient.get('/sales/available-units', { params: { q } });
-        const units = data.units || [];
-        exact = units.find((u) => u.frame_number.toUpperCase() === q) || (units.length === 1 ? units[0] : null);
-      } catch {
-        // ignore
-      }
+    let exact = null;
+    try {
+      const { data } = await apiClient.get('/sales/available-units', { params: { q } });
+      exact = (data.units || []).find(
+        (unit) => String(unit.frame_number || '').trim().toUpperCase() === q
+      ) || null;
+    } catch (err) {
+      const message = err.response?.data?.error || 'Could not look up the scanned cycle unit.';
+      setError(message);
+      pushToast({ type: 'error', title: 'Cycle Scan Failed', message });
+      return;
     }
 
     if (exact) {

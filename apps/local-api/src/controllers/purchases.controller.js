@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const { withShopRls } = require('../middleware/authRls');
+const { generateSequentialFrames } = require('../utils/frameNumbers');
 
 function getIndianFy(dateStr) {
   const d = dateStr ? new Date(dateStr) : new Date();
@@ -320,9 +321,25 @@ async function createPurchase(req, res) {
       }
 
       const preparedItems = [];
+      const reservedFrameNumbers = new Set();
       for (const item of items) {
-        const invoicedQty = Number(item.invoiced_qty) || 0;
-        const receivedQty = Number(item.received_qty) || 0;
+        const rawFrameNumbers = Array.isArray(item.frame_numbers)
+          ? item.frame_numbers
+          : typeof item.frame_numbers === 'string'
+            ? item.frame_numbers.split(/[\r\n,;]+/)
+            : [];
+        const rawUnits = Array.isArray(item.units)
+          ? item.units
+          : rawFrameNumbers.length > 0
+            ? rawFrameNumbers.map((frame_number) => ({ frame_number }))
+            : [];
+        const autoQuantity =
+          item.quantity !== undefined &&
+          Number(item.quantity) > 0 &&
+          (item.received_qty === undefined || Number(item.received_qty) > 0) &&
+          rawUnits.length === 0;
+        const invoicedQty = Number(item.invoiced_qty ?? item.quantity) || 0;
+        const receivedQty = Number(item.received_qty ?? item.quantity ?? rawUnits.length) || 0;
         const rate = Number(item.unit_price) || 0;
         const discountPct = Number(item.discount_percent) || 0;
         const gstRate = Number(item.gst_rate) || 0;
@@ -335,7 +352,35 @@ async function createPurchase(req, res) {
           err.statusCode = 400;
           throw err;
         }
-        const units = Array.isArray(item.units) ? item.units : [];
+        let units = rawUnits;
+        if (autoQuantity) {
+          if (!Number.isInteger(receivedQty) || receivedQty > 200) {
+            const err = new Error('Auto-generated purchase quantity must be a whole number between 1 and 200');
+            err.statusCode = 400;
+            throw err;
+          }
+          const variantRes = await client.query(
+            `SELECT COALESCE(v.sku_code, v.sku) AS sku_code, m.name AS model_name
+             FROM cycle_variants v
+             JOIN cycle_models m ON m.id = v.model_id
+             WHERE v.id = $1 AND v.shop_id = $2
+             LIMIT 1`,
+            [item.variant_id, shopId]
+          );
+          if (!variantRes.rows.length) {
+            const err = new Error('Selected purchase variant not found');
+            err.statusCode = 404;
+            throw err;
+          }
+          const frameNumbers = await generateSequentialFrames(
+            client,
+            shopId,
+            item.frame_prefix || variantRes.rows[0].sku_code || variantRes.rows[0].model_name,
+            receivedQty,
+            reservedFrameNumbers
+          );
+          units = frameNumbers.map((frame_number) => ({ frame_number }));
+        }
         if (units.length !== receivedQty) {
           const err = new Error(
             `Expected ${receivedQty} frame number entries for received cycles, got ${units.length}`
@@ -344,9 +389,33 @@ async function createPurchase(req, res) {
           throw err;
         }
         for (const u of units) {
-          if (!String(u.frame_number || '').trim()) {
+          const frameNumber = String(u.frame_number || '').trim().toUpperCase();
+          if (!frameNumber) {
             const err = new Error('Every received cycle unit must have a frame_number');
             err.statusCode = 400;
+            throw err;
+          }
+          if (reservedFrameNumbers.has(frameNumber)) {
+            const err = new Error(`Duplicate frame number in purchase: ${frameNumber}`);
+            err.statusCode = 409;
+            err.duplicate_frames = [frameNumber];
+            throw err;
+          }
+          reservedFrameNumbers.add(frameNumber);
+          u.frame_number = frameNumber;
+        }
+        if (units.length > 0) {
+          const existingFramesRes = await client.query(
+            `SELECT UPPER(frame_number) AS frame_number
+             FROM cycle_units
+             WHERE shop_id = $1 AND UPPER(frame_number) = ANY($2::text[])`,
+            [shopId, units.map((unit) => unit.frame_number)]
+          );
+          if (existingFramesRes.rows.length > 0) {
+            const duplicateFrames = existingFramesRes.rows.map((row) => row.frame_number);
+            const err = new Error(`Frame number(s) already exist in stock: ${duplicateFrames.join(', ')}`);
+            err.statusCode = 409;
+            err.duplicate_frames = duplicateFrames;
             throw err;
           }
         }
@@ -445,12 +514,22 @@ async function createPurchase(req, res) {
 
       // 2. Insert Purchase Items & Cycle Units
       const createdUnits = [];
+      const shopRes = await client.query(
+        'SELECT code AS shop_code, name AS shop_name FROM shops WHERE id = $1',
+        [shopId]
+      );
+      const shopCode = shopRes.rows[0]?.shop_code || '';
+      const shopName = shopRes.rows[0]?.shop_name || '';
       for (const line of preparedItems) {
         const itemId = crypto.randomUUID();
         const variantRes = await client.query(
-          `SELECT v.mrp, COALESCE(v.default_selling_price, v.mrp) AS selling_price, m.hsn_code
+          `SELECT v.mrp, COALESCE(v.default_selling_price, v.mrp) AS selling_price, m.hsn_code,
+                  COALESCE(v.sku_code, v.sku) AS sku_code, m.name AS model_name,
+                  COALESCE(v.size, v.wheel_size, m.variant_size) AS size, v.color,
+                  COALESCE(b.name, '') AS brand_name
            FROM cycle_variants v
            JOIN cycle_models m ON m.id = v.model_id
+           LEFT JOIN brands b ON b.id = m.brand_id
            WHERE v.id = $1 AND v.shop_id = $2
            LIMIT 1`,
           [line.variant_id, shopId]
@@ -534,7 +613,18 @@ async function createPurchase(req, res) {
               Number(u.selling_price) || Number(vInfo.selling_price) || 0,
             ]
           );
-          createdUnits.push(unitRes.rows[0]);
+          const unit = {
+            ...unitRes.rows[0],
+            qr_payload: `CP|${shopCode}|${unitRes.rows[0].frame_number}`,
+            shop_code: shopCode,
+            shop_name: shopName,
+            model_name: vInfo.model_name,
+            brand_name: vInfo.brand_name,
+            size: vInfo.size,
+            color: vInfo.color,
+          };
+          await enqueueSync(client, shopId, 'cycle_units', unitId, 'INSERT', unitRes.rows[0]);
+          createdUnits.push(unit);
         }
       }
 
@@ -653,16 +743,30 @@ async function createPurchase(req, res) {
         transport: transportRow,
       });
 
-      return { purchase, cycle_units: createdUnits, transport: transportRow };
+      return {
+        purchase,
+        cycle_units: createdUnits,
+        inserted_count: createdUnits.length,
+        skipped_duplicates: [],
+        transport: transportRow,
+      };
     });
 
     return res.status(201).json(result);
   } catch (err) {
     if (err.code === '23505') {
-      return res.status(409).json({ error: 'Duplicate invoice number or frame number detected' });
+      return res.status(409).json({
+        error: 'Duplicate invoice number or frame number detected',
+        inserted_count: 0,
+        skipped_duplicates: [],
+      });
     }
     if (err.statusCode) {
-      return res.status(err.statusCode).json({ error: err.message });
+      return res.status(err.statusCode).json({
+        error: err.message,
+        inserted_count: 0,
+        skipped_duplicates: err.duplicate_frames || [],
+      });
     }
     console.error('createPurchase error:', err);
     return res.status(500).json({ error: 'Failed to save purchase invoice' });

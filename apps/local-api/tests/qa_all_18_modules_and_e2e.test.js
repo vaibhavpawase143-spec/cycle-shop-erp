@@ -555,6 +555,8 @@ async function main() {
         });
         assert.strictEqual(bulkAlias.status, 201);
         assert.strictEqual(bulkAlias.data.created_count, 2);
+        assert.strictEqual(bulkAlias.data.inserted_count, 2);
+        assert.deepStrictEqual(bulkAlias.data.skipped_duplicates, []);
         assert.ok(
           bulkAlias.data.units.every((u) => u.qr_payload === `CP|${bulkAlias.data.shop_code}|${u.frame_number}` && u.status === 'AVAILABLE')
         );
@@ -568,7 +570,50 @@ async function main() {
         });
         assert.strictEqual(dupAlias.status, 409);
         assert.ok(String(dupAlias.data.error || '').includes(`${bulkPrefix}03`));
-        return `BulkAlias=201 (2 units), ValuationQty=${qtyBefore}->${qtyBefore + 2}, Dup=409`;
+
+        const autoPrefix = `QAT-${qaSuffix}-AUTO-`;
+        const valBeforeAuto = await apiReq('GET', '/reports/run/STOCK/stock-valuation', { token: ownerAToken });
+        const autoBulk = await apiReq('POST', '/stock/bulk', {
+          token: ownerAToken,
+          body: {
+            model_id: modelA.id,
+            quantity: 50,
+            frame_prefix: autoPrefix,
+            purchase_price: 7777,
+            selling_price: 9999,
+          },
+        });
+        assert.strictEqual(autoBulk.status, 201);
+        assert.strictEqual(autoBulk.data.inserted_count, 50);
+        assert.strictEqual(autoBulk.data.created_count, 50);
+        assert.strictEqual(autoBulk.data.units.length, 50);
+        assert.strictEqual(new Set(autoBulk.data.units.map((unit) => unit.frame_number)).size, 50);
+        assert.strictEqual(autoBulk.data.units[0].frame_number, `${autoPrefix}001`);
+        assert.strictEqual(autoBulk.data.units[49].frame_number, `${autoPrefix}050`);
+        assert.ok(autoBulk.data.units.every((unit) => unit.status === 'AVAILABLE'));
+        assert.ok(autoBulk.data.units.every(
+          (unit) => unit.qr_payload === `CP|${autoBulk.data.shop_code}|${unit.frame_number}`
+        ));
+        const persistedAutoUnits = await apiReq(
+          'GET',
+          `/stock/units?search=${encodeURIComponent(autoPrefix)}&status=AVAILABLE`,
+          { token: ownerAToken }
+        );
+        assert.strictEqual(persistedAutoUnits.data.units.length, 50);
+        assert.ok(persistedAutoUnits.data.units.every(
+          (unit) => unit.qr_payload === `CP|${autoBulk.data.shop_code}|${unit.frame_number}`
+        ));
+        const valAfterAuto = await apiReq('GET', '/reports/run/STOCK/stock-valuation', { token: ownerAToken });
+        assert.strictEqual(
+          Number(valAfterAuto.data.summary_kpis.available_pcs),
+          Number(valBeforeAuto.data.summary_kpis.available_pcs) + 50
+        );
+        assert.strictEqual(
+          Number(valAfterAuto.data.summary_kpis.stock_valuation) -
+            Number(valBeforeAuto.data.summary_kpis.stock_valuation),
+          50 * 7777
+        );
+        return `BulkAlias=201 (2 units), Qty50=50 unique AVAILABLE, valuation += ₹${50 * 7777}, Dup=409`;
       }
     );
 

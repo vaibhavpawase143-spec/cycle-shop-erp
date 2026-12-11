@@ -238,6 +238,7 @@ CREATE TABLE cycle_units (
     purchase_id UUID REFERENCES purchases(id) ON DELETE SET NULL,
     purchase_item_id UUID REFERENCES purchase_items(id) ON DELETE SET NULL,
     frame_number VARCHAR(120) NOT NULL,
+    qr_payload TEXT,
     battery_no VARCHAR(120),
     charger_no VARCHAR(120),
     motor_no VARCHAR(120),

@@ -19,7 +19,6 @@ import apiClient from '../api/client';
 import { sanitizeNumericInput } from '../utils/numericInput';
 import { useLanguage } from '../i18n/LanguageContext';
 import { STOCK_STRINGS } from '../i18n/stockStrings';
-import BarcodeLabelModal from '../components/stock/BarcodeLabelModal';
 import BulkStockModal from '../components/stock/BulkStockModal';
 import BulkQrPrintModal from '../components/stock/BulkQrPrintModal';
 
@@ -37,7 +36,6 @@ function StockContent({ activeShop }) {
   const t = STOCK_STRINGS[language] || STOCK_STRINGS.en;
   const [activeTab, setActiveTab] = useState(searchParams.get('tab') || 'available');
   const [feedback, setFeedback] = useState({ type: '', text: '' });
-  const [labelUnit, setLabelUnit] = useState(null);
   const [bulkStockOpen, setBulkStockOpen] = useState(false);
   const [bulkQrUnits, setBulkQrUnits] = useState([]);
   const [selectedUnitIds, setSelectedUnitIds] = useState([]);
@@ -87,7 +85,11 @@ function StockContent({ activeShop }) {
   const [openingModalOpen, setOpeningModalOpen] = useState(false);
   const [openingForm, setOpeningForm] = useState({
     variant_id: '',
+    entry_mode: 'manual',
     frame_number: '',
+    frame_numbers_text: '',
+    frame_prefix: '',
+    quantity: '1',
     hsn_code: '87120010',
     battery_no: '',
     charger_no: '',
@@ -238,17 +240,36 @@ function StockContent({ activeShop }) {
   async function handleAddOpeningStock(e) {
     e.preventDefault();
     try {
-      const { data } = await apiClient.post('/stock/opening', openingForm);
+      const { entry_mode: entryMode, frame_numbers_text: frameText, ...formValues } = openingForm;
+      const payload = entryMode === 'auto'
+        ? {
+            ...formValues,
+            frame_number: '',
+            quantity: Number(openingForm.quantity),
+            frame_prefix: openingForm.frame_prefix,
+          }
+        : {
+            ...formValues,
+            quantity: 1,
+            frame_numbers: frameText.split(/[\r\n,;]+/).map((frame) => frame.trim()).filter(Boolean),
+          };
+      const { data } = await apiClient.post('/stock/opening', payload);
       setOpeningModalOpen(false);
       setOpeningForm((prev) => ({
         ...prev,
         frame_number: '',
+        frame_numbers_text: '',
+        quantity: '1',
         battery_no: '',
         charger_no: '',
         motor_no: '',
       }));
       await loadStockData();
-      notify('success', `Opening stock unit ${data.unit.frame_number} added.`);
+      const duplicates = data.skipped_duplicates || [];
+      notify(
+        'success',
+        `Added ${data.inserted_count} opening stock unit(s).${duplicates.length ? ` Skipped duplicates: ${duplicates.join(', ')}` : ''}`
+      );
     } catch (err) {
       notify('error', err.response?.data?.error || (language === 'mr' ? 'प्रारंभिक साठा जोडता आला नाही' : 'Failed to add opening stock'));
     }
@@ -286,9 +307,10 @@ function StockContent({ activeShop }) {
 
   function handleDownloadSampleCsv() {
     const firstVarId = variantSummary[0]?.variant_id || 'VARIANT_UUID_HERE';
+    const firstSku = variantSummary[0]?.sku_code || 'SKU_HERE';
     const csv = [
-      'variant_id,frame_number,battery_no,charger_no,motor_no,purchase_price,gst_amount,transport_cost,fitting_cost,accessories_cost,selling_price',
-      `${firstVarId},OPEN-BULK-001,,,,12000,600,200,150,150,16500`,
+      'variant_id,sku,model_name,quantity,frame_prefix,frame_number,battery_no,charger_no,motor_no,purchase_price,gst_amount,transport_cost,fitting_cost,accessories_cost,selling_price',
+      `${firstVarId},${firstSku},,50,OPEN-BULK-,,,,,12000,600,200,150,150,16500`,
     ].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -305,11 +327,11 @@ function StockContent({ activeShop }) {
     const reader = new FileReader();
     reader.onload = (ev) => {
       const text = String(ev.target?.result || '');
-      const lines = text.split(/\r?\n/).filter((l) => l.trim());
+      const lines = text.split(/\r?\n/).map((line) => line.replace(/,+\s*$/, '')).filter((l) => l.trim());
       if (lines.length < 2) return;
-      const headers = lines[0].split(',').map((h) => h.trim());
+      const headers = lines[0].split(',').map((h) => h.trim().replace(/,+$/, ''));
       const parsed = lines.slice(1).map((line) => {
-        const cols = line.split(',').map((c) => c.trim());
+        const cols = line.split(',').map((c) => c.trim().replace(/,+$/, ''));
         const obj = {};
         headers.forEach((h, idx) => {
           obj[h] = cols[idx] || '';
@@ -474,6 +496,7 @@ function StockContent({ activeShop }) {
                   <th className="px-4 py-3">{t.availableQty}</th>
                   <th className="px-4 py-3">{t.ageingColumns}</th>
                   {canViewCost && <th className="px-4 py-3">{t.valuation}</th>}
+                  <th className="px-4 py-3 text-right">Labels</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -507,6 +530,31 @@ function StockContent({ activeShop }) {
                         ₹{Number(v.variant_valuation || 0).toLocaleString('en-IN')}
                       </td>
                     )}
+                    <td className="px-4 py-3 text-right">
+                      <button
+                        type="button"
+                        disabled={!Number(v.available_count)}
+                        onClick={async () => {
+                          try {
+                            const { data } = await apiClient.get('/stock/units', {
+                              params: { variant_id: v.variant_id, status: 'AVAILABLE' },
+                            });
+                            const available = (data.units || []).filter((unit) => unit.status === 'AVAILABLE');
+                            if (available.length === 0) {
+                              notify('error', 'No available cycle units to print.');
+                              return;
+                            }
+                            setBulkQrUnits(available);
+                          } catch (err) {
+                            notify('error', err.response?.data?.error || 'Failed to load labels for this variant.');
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-blue-50 disabled:opacity-50 cursor-pointer"
+                      >
+                        <Barcode className="w-3.5 h-3.5" />
+                        Print Labels ({v.available_count})
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -665,7 +713,7 @@ function StockContent({ activeShop }) {
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            setLabelUnit(u);
+                            setBulkQrUnits([u]);
                           }}
                           title={t.printBarcode}
                           className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-blue-50 hover:text-[#0F3D91] hover:border-blue-300 cursor-pointer"
@@ -862,10 +910,19 @@ function StockContent({ activeShop }) {
                 </button>
               </div>
               {bulkSummary && (
-                <p className="text-xs text-emerald-700 font-semibold">
-                  {t.inserted} {bulkSummary.inserted_count} | {t.skippedDuplicates}{' '}
-                  {bulkSummary.skipped_duplicates.length}
-                </p>
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs">
+                  <p className="font-semibold text-emerald-800">
+                    Added {bulkSummary.inserted_count} cycle unit(s).
+                  </p>
+                  {bulkSummary.skipped_duplicates?.length > 0 && (
+                    <p className="mt-1 text-amber-800">
+                      Skipped duplicate frame number(s): {bulkSummary.skipped_duplicates.join(', ')}
+                    </p>
+                  )}
+                  {bulkSummary.errors?.length > 0 && (
+                    <p className="mt-1 text-red-700">{bulkSummary.errors.join('; ')}</p>
+                  )}
+                </div>
               )}
             </div>
           )}
@@ -1093,20 +1150,65 @@ function StockContent({ activeShop }) {
                 ))}
               </select>
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setOpeningForm((prev) => ({ ...prev, entry_mode: 'manual' }))}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${openingForm.entry_mode === 'manual' ? 'bg-[#0F3D91] text-white' : 'border border-slate-300 bg-white text-slate-700'}`}
+              >
+                Enter Frame Numbers
+              </button>
+              <button
+                type="button"
+                onClick={() => setOpeningForm((prev) => ({ ...prev, entry_mode: 'auto' }))}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${openingForm.entry_mode === 'auto' ? 'bg-[#0F3D91] text-white' : 'border border-slate-300 bg-white text-slate-700'}`}
+              >
+                Auto-Generate by Quantity
+              </button>
+            </div>
+            {openingForm.entry_mode === 'manual' ? (
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">{t.frameRequired} *</label>
-                <input
-                  type="text"
+                <label className="block text-xs font-medium text-slate-700 mb-1">Frame Numbers (one per line) *</label>
+                <textarea
+                  rows={3}
                   required
-                  value={openingForm.frame_number}
-                  onChange={(e) =>
-                    setOpeningForm({ ...openingForm, frame_number: e.target.value.toUpperCase() })
-                  }
-                  placeholder="e.g. OPEN-MRK-101"
+                  value={openingForm.frame_numbers_text}
+                  onChange={(e) => setOpeningForm({ ...openingForm, frame_numbers_text: e.target.value.toUpperCase() })}
+                  placeholder={'OPEN-MRK-101\nOPEN-MRK-102'}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono uppercase"
                 />
               </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Quantity *</label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="200"
+                    required
+                    value={openingForm.quantity}
+                    onChange={(e) => setOpeningForm({ ...openingForm, quantity: sanitizeNumericInput(e.target.value, { allowDecimal: false }) })}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Frame Prefix *</label>
+                  <input
+                    type="text"
+                    required
+                    value={openingForm.frame_prefix}
+                    onChange={(e) => setOpeningForm({ ...openingForm, frame_prefix: e.target.value.toUpperCase() })}
+                    placeholder="HERO-26T-"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono uppercase"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    {openingForm.frame_prefix.replace(/-+$/g, '') || 'PREFIX'}-001 ... {openingForm.frame_prefix.replace(/-+$/g, '') || 'PREFIX'}-{String(Number(openingForm.quantity) || 0).padStart(3, '0')}
+                  </p>
+                </div>
+              </div>
+            )}
+            <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">{t.hsnCode}</label>
                 <input
@@ -1281,12 +1383,6 @@ function StockContent({ activeShop }) {
           </form>
         </div>
       )}
-      <BarcodeLabelModal
-        open={Boolean(labelUnit)}
-        onClose={() => setLabelUnit(null)}
-        unit={labelUnit}
-        shopName={activeShop?.name || activeShop?.shop_name || 'CyclePro Showroom'}
-      />
       <BulkStockModal
         isOpen={bulkStockOpen}
         onClose={() => setBulkStockOpen(false)}

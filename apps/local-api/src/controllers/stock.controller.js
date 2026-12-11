@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const { withShopRls } = require('../middleware/authRls');
+const { generateSequentialFrames } = require('../utils/frameNumbers');
 
 async function enqueueSync(client, shopId, entityType, entityId, operation, payload) {
   await client.query(
@@ -266,6 +267,9 @@ async function addOpeningStock(req, res) {
   const {
     variant_id,
     frame_number,
+    frame_numbers: rawFrameNumbers,
+    frame_prefix,
+    quantity = 1,
     hsn_code = '87120010',
     battery_no = null,
     charger_no = null,
@@ -281,67 +285,138 @@ async function addOpeningStock(req, res) {
     notes = '',
   } = req.body || {};
 
-  const cleanFrame = String(frame_number || '').trim().toUpperCase();
-  if (!variant_id || !cleanFrame) {
-    return res.status(400).json({ error: 'variant_id and frame_number are required' });
+  const qty = Number(quantity);
+  if (!Number.isInteger(qty) || qty < 1 || qty > 200) {
+    return res.status(400).json({ error: 'Maximum 200 units can be added at once.' });
   }
 
-  const unitId = crypto.randomUUID();
+  const cleanFrame = String(frame_number || '').trim().toUpperCase();
+  const explicitFrames = rawFrameNumbers === undefined || rawFrameNumbers === null
+    ? (cleanFrame ? [cleanFrame] : [])
+    : (Array.isArray(rawFrameNumbers) ? rawFrameNumbers : String(rawFrameNumbers).split(/[\r\n,;]+/))
+      .map((frame) => String(frame || '').trim().toUpperCase())
+      .filter(Boolean);
+  if (explicitFrames.length > 200) {
+    return res.status(400).json({ error: 'Maximum 200 units can be added at once.' });
+  }
+  if (!variant_id || (explicitFrames.length === 0 && !frame_prefix && qty === 1)) {
+    return res.status(400).json({ error: 'variant_id and frame_number or a positive quantity are required' });
+  }
+
   const accCost = Number(accessories_cost) || 0;
   const cleanBat = String(battery_no || '').trim() || null;
   const cleanChg = String(charger_no || '').trim() || null;
   const cleanMot = String(motor_no || '').trim() || null;
 
   try {
-    const unit = await withShopRls(shopId, async (client) => {
+    const result = await withShopRls(shopId, async (client) => {
       const firmId = await resolveDefaultFirmId(client, shopId, tokenFirmId);
-      const r = await client.query(
-        `INSERT INTO cycle_units (
-           id, shop_id, firm_id, variant_id, frame_number, hsn_code,
-           battery_no, charger_no, motor_no,
-           battery_serial, charger_serial, motor_serial,
-           purchase_price, gst_amount, transport_cost, fitting_cost,
-           lock_bell_cost, accessories_cost, mrp, selling_price,
-           condition, status, notes
-         )
-         VALUES (
-           $1, $2, $3, $4, $5, $6,
-           $7, $8, $9,
-           $7, $8, $9,
-           $10, $11, $12, $13,
-           $14, $14, $15, $16,
-           $17, 'AVAILABLE', $18
-         )
-         RETURNING *`,
-        [
-          unitId,
-          shopId,
-          firmId,
-          variant_id,
-          cleanFrame,
-          String(hsn_code || '87120010').trim(),
-          cleanBat,
-          cleanChg,
-          cleanMot,
-          Number(purchase_price) || 0,
-          Number(gst_amount) || 0,
-          Number(transport_cost) || 0,
-          Number(fitting_cost) || 0,
-          accCost,
-          Number(mrp) || Number(selling_price) || 0,
-          Number(selling_price) || 0,
-          String(condition || 'NEW').trim().toUpperCase(),
-          String(notes || '').trim() || 'Opening Stock',
-        ]
+      let framesToInsert = explicitFrames;
+      if (framesToInsert.length === 0 || (qty > 1 && rawFrameNumbers == null)) {
+        let prefix = String(frame_prefix || '').trim();
+        if (!prefix) {
+          const vr = await client.query(
+            `SELECT COALESCE(cv.sku_code, cv.sku) AS sku_code, cm.name AS model_name
+             FROM cycle_variants cv
+             JOIN cycle_models cm ON cm.id = cv.model_id
+             WHERE cv.id = $1 AND cv.shop_id = $2`,
+            [variant_id, shopId]
+          );
+          prefix = vr.rows[0]?.sku_code || vr.rows[0]?.model_name || 'CYC';
+        }
+        framesToInsert = await generateSequentialFrames(client, shopId, prefix, qty);
+      }
+
+      const uniqueFrames = [];
+      const seenFrames = new Set();
+      const skippedDuplicates = [];
+      for (const frame of framesToInsert) {
+        if (seenFrames.has(frame)) skippedDuplicates.push(frame);
+        else {
+          seenFrames.add(frame);
+          uniqueFrames.push(frame);
+        }
+      }
+      const existingRes = await client.query(
+        `SELECT UPPER(frame_number) AS frame_number
+         FROM cycle_units
+         WHERE shop_id = $1 AND UPPER(frame_number) = ANY($2::text[])`,
+        [shopId, uniqueFrames]
       );
-      await enqueueSync(client, shopId, 'cycle_units', unitId, 'INSERT', r.rows[0]);
-      return r.rows[0];
+      const existingFrames = new Set(existingRes.rows.map((row) => row.frame_number));
+      const framesToKeep = uniqueFrames.filter((frame) => {
+        if (!existingFrames.has(frame)) return true;
+        skippedDuplicates.push(frame);
+        return false;
+      });
+      const shopRes = await client.query('SELECT code AS shop_code FROM shops WHERE id = $1', [shopId]);
+      const shopCode = shopRes.rows[0]?.shop_code || '';
+      const insertedUnits = [];
+      for (const frameNo of framesToKeep) {
+        const unitId = crypto.randomUUID();
+        const r = await client.query(
+          `INSERT INTO cycle_units (
+             id, shop_id, firm_id, variant_id, frame_number, hsn_code,
+             battery_no, charger_no, motor_no,
+             battery_serial, charger_serial, motor_serial,
+             purchase_price, gst_amount, transport_cost, fitting_cost,
+             lock_bell_cost, accessories_cost, mrp, selling_price,
+             condition, status, notes
+           )
+           VALUES (
+             $1, $2, $3, $4, $5, $6,
+             $7, $8, $9,
+             $7, $8, $9,
+             $10, $11, $12, $13,
+             $14, $14, $15, $16,
+             $17, 'AVAILABLE', $18
+           )
+           RETURNING *`,
+          [
+            unitId,
+            shopId,
+            firmId,
+            variant_id,
+            frameNo,
+            String(hsn_code || '87120010').trim(),
+            cleanBat,
+            cleanChg,
+            cleanMot,
+            Number(purchase_price) || 0,
+            Number(gst_amount) || 0,
+            Number(transport_cost) || 0,
+            Number(fitting_cost) || 0,
+            accCost,
+            Number(mrp) || Number(selling_price) || 0,
+            Number(selling_price) || 0,
+            String(condition || 'NEW').trim().toUpperCase(),
+            String(notes || '').trim() || 'Opening Stock',
+          ]
+        );
+        await enqueueSync(client, shopId, 'cycle_units', unitId, 'INSERT', r.rows[0]);
+        insertedUnits.push({
+          ...r.rows[0],
+          qr_payload: `CP|${shopCode}|${r.rows[0].frame_number}`,
+        });
+      }
+      return {
+        units: insertedUnits,
+        inserted_count: insertedUnits.length,
+        skipped_duplicates: [...new Set(skippedDuplicates)],
+      };
     });
 
-    return res.status(201).json({ unit });
+    return res.status(201).json({
+      unit: result.units[0] || null,
+      ...result,
+    });
   } catch (err) {
     if (err.code === '23505') {
-      return res.status(409).json({ error: `Frame number "${cleanFrame}" already exists` });
+      return res.status(409).json({
+        error: `Frame number "${cleanFrame}" already exists`,
+        inserted_count: 0,
+        skipped_duplicates: cleanFrame ? [cleanFrame] : [],
+      });
     }
     console.error('addOpeningStock error:', err);
     return res.status(500).json({ error: 'Failed to add opening stock' });
@@ -538,68 +613,139 @@ async function importBulkStock(req, res) {
     return res.status(400).json({ error: 'No rows provided for import' });
   }
 
+  const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
   try {
     const summary = await withShopRls(shopId, async (client) => {
       const firmId = await resolveDefaultFirmId(client, shopId, tokenFirmId);
       let insertedCount = 0;
       const skippedDuplicates = [];
       const errors = [];
+      const batchSeenFrames = new Set();
+
+      async function resolveVariantForRow(row) {
+        const rawVariantId = String(row.variant_id || '').trim();
+        if (uuidRegex.test(rawVariantId)) {
+          const r = await client.query(
+            `SELECT id, sku_code FROM cycle_variants WHERE id = $1 AND shop_id = $2 LIMIT 1`,
+            [rawVariantId, shopId]
+          );
+          if (r.rows.length > 0) return r.rows[0];
+        }
+
+        const rawSku = String(row.sku || row.sku_code || '').trim();
+        if (rawSku) {
+          const r = await client.query(
+            `SELECT id, sku_code FROM cycle_variants
+             WHERE shop_id = $1 AND (LOWER(COALESCE(sku_code, '')) = LOWER($2) OR LOWER(COALESCE(sku, '')) = LOWER($2))
+             LIMIT 1`,
+            [shopId, rawSku]
+          );
+          if (r.rows.length > 0) return r.rows[0];
+        }
+
+        const rawModel = String(row.model_name || row.model || '').trim();
+        if (rawModel) {
+          const r = await client.query(
+            `SELECT cv.id, cv.sku_code
+             FROM cycle_variants cv
+             JOIN cycle_models cm ON cm.id = cv.model_id
+             WHERE cv.shop_id = $1 AND LOWER(cm.name) = LOWER($2)
+             ORDER BY cv.created_at ASC LIMIT 1`,
+            [shopId, rawModel]
+          );
+          if (r.rows.length > 0) return r.rows[0];
+        }
+        return null;
+      }
 
       for (let i = 0; i < rows.length; i += 1) {
-        const row = rows[i];
-        const frame = String(row.frame_number || '').trim().toUpperCase();
-        if (!row.variant_id || !frame) {
-          errors.push(`Row ${i + 1}: missing variant_id or frame_number`);
+        const row = rows[i] || {};
+        const variant = await resolveVariantForRow(row);
+        if (!variant) {
+          errors.push(`Row ${i + 1}: could not match variant_id, sku, or model_name`);
           continue;
         }
 
-        const dupCheck = await client.query(
-          `SELECT id FROM cycle_units WHERE shop_id = $1 AND frame_number = $2 LIMIT 1`,
-          [shopId, frame]
-        );
-        if (dupCheck.rows.length > 0) {
-          skippedDuplicates.push(frame);
+        const qty = String(row.quantity || '').trim() ? Number(row.quantity) : 1;
+        if (!Number.isInteger(qty) || qty < 1 || qty > 200) {
+          errors.push(`Row ${i + 1}: quantity must be a whole number between 1 and 200`);
           continue;
         }
+        const rawFrame = String(row.frame_number || '').trim().toUpperCase();
 
-        const unitId = crypto.randomUUID();
-        const accCost = Number(row.accessories_cost) || 0;
-        const unitRes = await client.query(
-          `INSERT INTO cycle_units (
-             id, shop_id, firm_id, variant_id, frame_number,
-             battery_no, charger_no, motor_no,
-             purchase_price, gst_amount, transport_cost, fitting_cost,
-             lock_bell_cost, accessories_cost, mrp, selling_price,
-             condition, status, notes
-           )
-           VALUES (
-             $1, $2, $3, $4, $5,
-             $6, $7, $8,
-             $9, $10, $11, $12,
-             $13, $13, $14, $15,
-             'NEW', 'AVAILABLE', 'Bulk Opening Import'
-           )
-           RETURNING *`,
-          [
-            unitId,
-            shopId,
-            firmId,
-            row.variant_id,
-            frame,
-            String(row.battery_no || '').trim() || null,
-            String(row.charger_no || '').trim() || null,
-            String(row.motor_no || '').trim() || null,
-            Number(row.purchase_price) || 0,
-            Number(row.gst_amount) || 0,
-            Number(row.transport_cost) || 0,
-            Number(row.fitting_cost) || 0,
-            accCost,
-            Number(row.mrp) || Number(row.selling_price) || 0,
-            Number(row.selling_price) || 0,
-          ]
-        );
-        await enqueueSync(client, shopId, 'cycle_units', unitId, 'INSERT', unitRes.rows[0]);
-        insertedCount += 1;
+        let framesForRow = [];
+        if (qty > 1 || !rawFrame) {
+          const prefix = String(
+            row.frame_prefix || variant.sku_code || row.sku || row.sku_code || row.model_name || row.model || 'CYC'
+          ).trim();
+          framesForRow = await generateSequentialFrames(client, shopId, prefix, qty, batchSeenFrames);
+        } else {
+          framesForRow = [rawFrame];
+        }
+
+        for (const frame of framesForRow) {
+          if (batchSeenFrames.has(frame)) {
+            skippedDuplicates.push(frame);
+            continue;
+          }
+          const dupCheck = await client.query(
+            `SELECT id FROM cycle_units WHERE shop_id = $1 AND UPPER(frame_number) = $2 LIMIT 1`,
+            [shopId, frame]
+          );
+          if (dupCheck.rows.length > 0) {
+            skippedDuplicates.push(frame);
+            continue;
+          }
+          batchSeenFrames.add(frame);
+
+          const unitId = crypto.randomUUID();
+          const accCost = Number(row.accessories_cost) || 0;
+          const bat = String(row.battery_no || row.battery_serial || '').trim() || null;
+          const chg = String(row.charger_no || row.charger_serial || '').trim() || null;
+          const mot = String(row.motor_no || row.motor_serial || '').trim() || null;
+          const hsn = String(row.hsn_code || '87120010').trim();
+
+          const unitRes = await client.query(
+            `INSERT INTO cycle_units (
+               id, shop_id, firm_id, variant_id, frame_number, hsn_code,
+               battery_no, charger_no, motor_no,
+               battery_serial, charger_serial, motor_serial,
+               purchase_price, gst_amount, transport_cost, fitting_cost,
+               lock_bell_cost, accessories_cost, mrp, selling_price,
+               condition, status, notes
+             )
+             VALUES (
+               $1, $2, $3, $4, $5, $6,
+               $7, $8, $9,
+               $7, $8, $9,
+               $10, $11, $12, $13,
+               $14, $14, $15, $16,
+               'NEW', 'AVAILABLE', 'Bulk Opening Import'
+             )
+             RETURNING *`,
+            [
+              unitId,
+              shopId,
+              firmId,
+              variant.id,
+              frame,
+              hsn,
+              bat,
+              chg,
+              mot,
+              Number(row.purchase_price) || 0,
+              Number(row.gst_amount) || 0,
+              Number(row.transport_cost) || 0,
+              Number(row.fitting_cost) || 0,
+              accCost,
+              Number(row.mrp) || Number(row.selling_price) || 0,
+              Number(row.selling_price) || 0,
+            ]
+          );
+          await enqueueSync(client, shopId, 'cycle_units', unitId, 'INSERT', unitRes.rows[0]);
+          insertedCount += 1;
+        }
       }
 
       return {
@@ -746,9 +892,12 @@ async function bulkAddStock(req, res) {
     units: rawUnitsInput,
     items: rawItemsInput,
     frame_numbers: rawFrameNumbers,
+    quantity: rawQuantity,
+    frame_prefix: rawFramePrefix,
+    skip_duplicates: skipDuplicatesFlag = false,
   } = req.body || {};
 
-  // Support structured units/items array OR frame_numbers (array or newline/comma-separated string)
+  // Support structured units/items array OR frame_numbers (array or newline/comma-separated string) OR quantity + frame_prefix
   let rawUnits = Array.isArray(rawUnitsInput)
     ? rawUnitsInput
     : Array.isArray(rawItemsInput)
@@ -765,17 +914,19 @@ async function bulkAddStock(req, res) {
       .map((frame_number) => ({ frame_number }));
   }
 
-  if (!Array.isArray(rawUnits) || rawUnits.length === 0) {
-    return res.status(400).json({ error: 'At least 1 cycle unit is required for bulk entry.' });
+  const autoQty = rawUnits.length === 0 ? Number(rawQuantity) : 0;
+
+  if (rawUnits.length === 0 && (!Number.isInteger(autoQty) || autoQty <= 0)) {
+    return res.status(400).json({ error: 'At least 1 cycle unit or positive quantity is required for bulk entry.' });
   }
-  if (rawUnits.length > 200) {
+  if (rawUnits.length > 200 || autoQty > 200) {
     return res.status(400).json({ error: 'Maximum 200 cycle units can be added per batch.' });
   }
   if (!rawModelId && !rawVariantId) {
     return res.status(400).json({ error: 'model_id or variant_id is required.' });
   }
 
-  const normalizedUnits = rawUnits
+  let normalizedUnits = rawUnits
     .map((u, idx) => ({
       index: idx,
       frame_number: String(u?.frame_number || '').trim().toUpperCase(),
@@ -786,25 +937,30 @@ async function bulkAddStock(req, res) {
     }))
     .filter((u) => u.frame_number.length > 0);
 
-  if (normalizedUnits.length === 0) {
+  if (autoQty === 0 && normalizedUnits.length === 0) {
     return res.status(400).json({ error: 'At least 1 valid non-empty Frame Number is required.' });
   }
 
   const seenFrames = new Set();
   const payloadDuplicates = [];
+  const dedupedUnits = [];
   for (const u of normalizedUnits) {
     if (seenFrames.has(u.frame_number)) {
       if (!payloadDuplicates.includes(u.frame_number)) payloadDuplicates.push(u.frame_number);
     } else {
       seenFrames.add(u.frame_number);
+      dedupedUnits.push(u);
     }
   }
-  if (payloadDuplicates.length > 0) {
+  if (payloadDuplicates.length > 0 && !skipDuplicatesFlag) {
     return res.status(409).json({
       error: `Duplicate frame number(s) in batch: ${payloadDuplicates.join(', ')}`,
       duplicate_frames: payloadDuplicates,
+      inserted_count: 0,
+      skipped_duplicates: payloadDuplicates,
     });
   }
+  normalizedUnits = dedupedUnits;
 
   const purPrice = Number(purchase_price) || 0;
   const sellPrice = Number(selling_price) || 0;
@@ -851,6 +1007,19 @@ async function bulkAddStock(req, res) {
       const model = modelRes.rows[0];
       const finalHsn = String(hsn_code || model.hsn_code || '87120010').trim();
 
+      if (autoQty > 0) {
+        const prefix = String(rawFramePrefix || model.name || 'CYC').trim();
+        const generatedFrames = await generateSequentialFrames(client, shopId, prefix, autoQty);
+        normalizedUnits = generatedFrames.map((frame_number) => ({
+          index: 0,
+          frame_number,
+          battery_serial: null,
+          motor_serial: null,
+          charger_serial: null,
+          color: null,
+        }));
+      }
+
       const allFrames = normalizedUnits.map((u) => u.frame_number);
       const existingRes = await client.query(
         `SELECT UPPER(frame_number) AS frame_number
@@ -863,6 +1032,7 @@ async function bulkAddStock(req, res) {
         const err = new Error(`Frame number(s) already exist in stock: ${existingFrames.join(', ')}`);
         err.statusCode = 409;
         err.duplicate_frames = existingFrames;
+        err.skipped_duplicates = existingFrames;
         throw err;
       }
 
@@ -992,6 +1162,8 @@ async function bulkAddStock(req, res) {
       const showCost = await canViewCost(client, req.user);
       return {
         created_count: insertedUnits.length,
+        inserted_count: insertedUnits.length,
+        skipped_duplicates: payloadDuplicates,
         shop_code: shopRow.shop_code || '',
         units: showCost ? insertedUnits : insertedUnits.map(maskUnitCosts),
       };
@@ -1003,11 +1175,15 @@ async function bulkAddStock(req, res) {
       return res.status(err.statusCode).json({
         error: err.message,
         ...(err.duplicate_frames ? { duplicate_frames: err.duplicate_frames } : {}),
+        inserted_count: 0,
+        skipped_duplicates: err.skipped_duplicates || err.duplicate_frames || [],
       });
     }
     if (err.code === '23505') {
       return res.status(409).json({
         error: `Duplicate frame number already exists in stock (${err.detail || 'unique constraint'})`,
+        inserted_count: 0,
+        skipped_duplicates: [],
       });
     }
     console.error('bulkAddStock error:', err);

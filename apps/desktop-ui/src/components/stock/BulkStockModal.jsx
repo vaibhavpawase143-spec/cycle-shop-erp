@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Layers,
-  Plus,
   Printer,
   QrCode,
   ScanLine,
@@ -28,12 +27,8 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
   const [sellingPrice, setSellingPrice] = useState('');
   const [mrp, setMrp] = useState('');
 
-  const [entryMode, setEntryMode] = useState('series'); // 'series' | 'scanner'
-
-  // Auto-Series Generator state
-  const [prefix, setPrefix] = useState('HERO-26-');
-  const [startNumber, setStartNumber] = useState('101');
-  const [digits, setDigits] = useState('3');
+  const [entryMode, setEntryMode] = useState('auto');
+  const [prefix, setPrefix] = useState('HERO-26T-');
   const [quantity, setQuantity] = useState('5');
 
   // Rapid Scanner / Paste Mode state
@@ -75,7 +70,7 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
   }, [isOpen]);
 
   useEffect(() => {
-    if (isOpen && entryMode === 'scanner') {
+    if (isOpen && entryMode === 'manual') {
       setTimeout(() => scanInputRef.current?.focus(), 60);
     }
   }, [isOpen, entryMode]);
@@ -107,34 +102,6 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
     });
     return dups;
   }, [rows]);
-
-  function handleGenerateSeries() {
-    setError('');
-    setScanWarning('');
-    const qty = Math.max(1, Math.min(200, Number(quantity) || 1));
-    const start = Math.max(0, Number(startNumber) || 1);
-    const padLen = Math.max(1, Math.min(10, Number(digits) || 3));
-    const cleanPrefix = String(prefix || '').trim().toUpperCase();
-
-    const existingSet = new Set(rows.map((r) => String(r.frame_number || '').trim().toUpperCase()));
-    const generated = [];
-    for (let i = 0; i < qty; i += 1) {
-      const numStr = String(start + i).padStart(padLen, '0');
-      const frame = `${cleanPrefix}${numStr}`;
-      if (!existingSet.has(frame)) {
-        existingSet.add(frame);
-        generated.push({
-          key: `${frame}-${Date.now()}-${i}`,
-          frame_number: frame,
-          color: selectedModel?.variant_color || '',
-          battery_serial: '',
-          motor_serial: '',
-          charger_serial: '',
-        });
-      }
-    }
-    setRows((prev) => [...prev, ...generated].slice(0, 200));
-  }
 
   function appendScannedFrames(rawLines) {
     setScanWarning('');
@@ -201,11 +168,20 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
       setError(mr ? 'सायकल मॉडेल निवडा.' : 'Please select a Cycle Model.');
       return;
     }
-    if (rows.length === 0) {
+    const autoQty = Number(quantity);
+    if (entryMode === 'auto' && (!Number.isInteger(autoQty) || autoQty < 1 || autoQty > 200)) {
+      setError(mr ? '१ ते २०० दरम्यान पूर्ण संख्या द्या.' : 'Enter a whole-number quantity between 1 and 200.');
+      return;
+    }
+    if (entryMode === 'auto' && !cleanPrefix) {
+      setError(mr ? 'फ्रेम उपसर्ग द्या.' : 'Enter a frame prefix.');
+      return;
+    }
+    if (entryMode === 'manual' && rows.length === 0) {
       setError(mr ? 'किमान १ सायकल फ्रेम क्रमांक तयार करा किंवा स्कॅन करा.' : 'Please generate or scan at least 1 cycle frame number.');
       return;
     }
-    if (duplicateFrameSet.size > 0) {
+    if (entryMode === 'manual' && duplicateFrameSet.size > 0) {
       setError(
         `Please resolve duplicate frame numbers in the list: ${Array.from(duplicateFrameSet).join(', ')}`
       );
@@ -229,13 +205,20 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
         purchase_price: Number(purchasePrice) || 0,
         selling_price: Number(sellingPrice) || 0,
         mrp: Number(mrp) || Number(sellingPrice) || 0,
-        units: rows.map((r) => ({
-          frame_number: String(r.frame_number || '').trim().toUpperCase(),
-          color: String(r.color || '').trim() || undefined,
-          battery_serial: String(r.battery_serial || '').trim() || undefined,
-          motor_serial: String(r.motor_serial || '').trim() || undefined,
-          charger_serial: String(r.charger_serial || '').trim() || undefined,
-        })),
+        ...(entryMode === 'auto'
+          ? {
+              quantity: autoQty,
+              frame_prefix: prefix.trim(),
+            }
+          : {
+              units: rows.map((r) => ({
+                frame_number: String(r.frame_number || '').trim().toUpperCase(),
+                color: String(r.color || '').trim() || undefined,
+                battery_serial: String(r.battery_serial || '').trim() || undefined,
+                motor_serial: String(r.motor_serial || '').trim() || undefined,
+                charger_serial: String(r.charger_serial || '').trim() || undefined,
+              })),
+            }),
       };
 
       const { data } = await apiClient.post('/stock/bulk-add', payload);
@@ -249,6 +232,10 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
   }
 
   if (!isOpen) return null;
+
+  const cleanPrefix = String(prefix || '').trim().toUpperCase().replace(/-+$/g, '');
+  const previewQuantity = Number(quantity);
+  const previewFrame = (number) => `${cleanPrefix}-${String(number).padStart(3, '0')}`;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
@@ -388,26 +375,26 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setEntryMode('series')}
+                  onClick={() => setEntryMode('auto')}
                   className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                    entryMode === 'series'
+                    entryMode === 'auto'
                       ? 'bg-[#0F3D91] text-white'
                       : 'bg-white text-slate-700 border border-slate-300'
                   }`}
                 >
-                  {mr ? 'स्वयं-मालिका निर्मिती' : 'Auto-Series Generator'}
+                  {mr ? 'प्रमाणानुसार क्रमांक तयार करा' : 'Auto-Generate by Quantity'}
                 </button>
                 <button
                   type="button"
-                  onClick={() => setEntryMode('scanner')}
+                  onClick={() => setEntryMode('manual')}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                    entryMode === 'scanner'
+                    entryMode === 'manual'
                       ? 'bg-[#0F3D91] text-white'
                       : 'bg-white text-slate-700 border border-slate-300'
                   }`}
                 >
                   <ScanLine className="w-3.5 h-3.5" />
-                  {mr ? 'जलद स्कॅनर / पेस्ट मोड' : 'Rapid Scanner / Paste Mode'}
+                  {mr ? 'फ्रेम क्रमांक भरा' : 'Enter Frame Numbers'}
                 </button>
               </div>
               {rows.length > 0 && (
@@ -421,45 +408,19 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
               )}
             </div>
 
-            {entryMode === 'series' ? (
-              <div className="grid grid-cols-2 md:grid-cols-5 gap-3 items-end">
-                <div className="col-span-2 md:col-span-1">
+            {entryMode === 'auto' ? (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+                <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     {mr ? 'फ्रेम उपसर्ग' : 'Frame Prefix'}
                   </label>
                   <input
                     type="text"
+                    required
                     value={prefix}
                     onChange={(e) => setPrefix(e.target.value)}
-                    placeholder="HERO-26-"
+                    placeholder="HERO-26T-"
                     className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono uppercase"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    {mr ? 'सुरुवात क्रमांक' : 'Start Number'}
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    placeholder="1"
-                    value={startNumber}
-                    onChange={(e) => setStartNumber(sanitizeNumericInput(e.target.value, { allowDecimal: false }))}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    {mr ? 'अंक / पॅडिंग' : 'Digits / Padding'}
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
-                    max="10"
-                    placeholder="3"
-                    value={digits}
-                    onChange={(e) => setDigits(sanitizeNumericInput(e.target.value, { allowDecimal: false }))}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
                   />
                 </div>
                 <div>
@@ -476,14 +437,11 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
                     className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
                   />
                 </div>
-                <button
-                  type="button"
-                  onClick={handleGenerateSeries}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" />
-                  {mr ? 'ओळी तयार करा' : 'Generate Rows'}
-                </button>
+                <p className="md:col-span-3 rounded-lg bg-white px-3 py-2 text-xs text-slate-600 border border-slate-200">
+                  {Number.isInteger(previewQuantity) && previewQuantity > 0 && previewQuantity <= 200 && cleanPrefix
+                    ? `${previewFrame(1)} ... ${previewFrame(previewQuantity)}`
+                    : (mr ? 'उपसर्ग आणि १ ते २०० प्रमाण द्या.' : 'Enter a prefix and quantity from 1 to 200.')}
+                </p>
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -532,6 +490,8 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
             )}
           </div>
 
+          {entryMode === 'manual' && (
+          <>
           {/* Preview Table */}
           <div>
             <div className="flex items-center justify-between mb-2">
@@ -547,7 +507,7 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
 
             {rows.length === 0 ? (
               <div className="rounded-xl border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500">
-                {mr ? <>वरील 'स्वयं-मालिका निर्मिती' किंवा 'जलद स्कॅनर' वापरून सायकल नग भरा.</> : <>Use <strong>Auto-Series Generator</strong> or <strong>Rapid Scanner</strong> above to populate cycle units.</>}
+                {mr ? <>वरील फ्रेम क्रमांक भरा किंवा प्रमाणानुसार क्रमांक तयार करा.</> : <>Enter frame numbers above or use quantity-based auto-generation.</>}
               </div>
             ) : (
               <div className="border border-slate-200 rounded-xl overflow-x-auto max-h-64">
@@ -639,6 +599,8 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
               </div>
             )}
           </div>
+          </>
+          )}
         </div>
 
         {/* Footer */}
@@ -652,16 +614,16 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
           </button>
           <button
             type="button"
-            disabled={submitting || rows.length === 0}
+            disabled={submitting || (entryMode === 'auto' ? !Number.isInteger(previewQuantity) || previewQuantity < 1 || previewQuantity > 200 || !cleanPrefix : rows.length === 0)}
             onClick={() => handleSubmit(false)}
             className="inline-flex items-center gap-1.5 rounded-lg border border-[#0F3D91] bg-white px-4 py-2 text-sm font-semibold text-[#0F3D91] hover:bg-blue-50 disabled:opacity-50 cursor-pointer"
           >
             <QrCode className="w-4 h-4" />
-            {mr ? 'साठा जतन करा' : 'Save Stock'} ({rows.length})
+            {mr ? 'साठा जतन करा' : 'Save Stock'} ({entryMode === 'auto' ? (Number(quantity) || 0) : rows.length})
           </button>
           <button
             type="button"
-            disabled={submitting || rows.length === 0}
+            disabled={submitting || (entryMode === 'auto' ? !Number.isInteger(previewQuantity) || previewQuantity < 1 || previewQuantity > 200 || !cleanPrefix : rows.length === 0)}
             onClick={() => handleSubmit(true)}
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0c3176] disabled:opacity-50 cursor-pointer"
           >

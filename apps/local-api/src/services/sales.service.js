@@ -263,9 +263,11 @@ async function searchAvailableUnits({ shopId, userId, q = '' }) {
     }
     const params = [shopId];
     let filterClause = '';
+    let exactFrame = '';
 
     if (cleanQ) {
       params.push(`%${cleanQ}%`);
+      params.push(cleanQ.toUpperCase());
       filterClause = `AND (
         cu.frame_number ILIKE $2
         OR COALESCE(cu.battery_no, '') ILIKE $2
@@ -274,6 +276,10 @@ async function searchAvailableUnits({ shopId, userId, q = '' }) {
         OR b.name ILIKE $2
         OR COALESCE(cv.sku_code, cv.sku, '') ILIKE $2
       )`;
+      exactFrame = '$3';
+    } else {
+      params.push('', '');
+      exactFrame = '$3';
     }
 
     const res = await client.query(
@@ -297,7 +303,8 @@ async function searchAvailableUnits({ shopId, userId, q = '' }) {
        JOIN brands b ON b.id = cm.brand_id
        JOIN categories c ON c.id = cm.category_id
        WHERE cu.shop_id = $1 AND cu.status = 'AVAILABLE' ${filterClause}
-       ORDER BY cu.created_at DESC
+       ORDER BY CASE WHEN UPPER(cu.frame_number) = ${exactFrame} THEN 0 ELSE 1 END,
+                cu.created_at DESC
        LIMIT 40`,
       params
     );

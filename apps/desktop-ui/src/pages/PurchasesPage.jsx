@@ -36,6 +36,8 @@ function createEmptyLine(variants) {
     transport_cost_per_unit: 0,
     fitting_cost_per_unit: 0,
     accessories_cost_per_unit: 0,
+    frame_entry_mode: 'manual',
+    frame_prefix: '',
     units: [{ frame_number: '', battery_no: '', charger_no: '', motor_no: '' }],
   };
 }
@@ -254,7 +256,15 @@ function PurchasesContent({ activeFirm }) {
     try {
       const { data } = await apiClient.post('/purchases', {
         ...header,
-        items: lines,
+        items: lines.map((line) => (
+          line.frame_entry_mode === 'auto'
+            ? {
+                ...line,
+                quantity: Number(line.received_qty) || 0,
+                units: [],
+              }
+            : line
+        )),
         transport,
       });
       notify(
@@ -622,8 +632,47 @@ function PurchasesContent({ activeFirm }) {
                   </div>
 
                   {/* Received Units Frame & E-Cycle Serials */}
-                  {line.units.length > 0 && (
-                    <div className="space-y-2 pt-2 border-t border-slate-200">
+                  <div className="space-y-2 pt-2 border-t border-slate-200">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-semibold text-slate-700">
+                        {tr("Received Unit Serials (")}{Number(line.received_qty) || 0} PCS)
+                      </p>
+                      <div className="flex gap-1">
+                        <button
+                          type="button"
+                          onClick={() => updateLine(lIdx, { frame_entry_mode: 'manual' })}
+                          className={`rounded px-2.5 py-1 text-[11px] font-semibold ${line.frame_entry_mode !== 'auto' ? 'bg-[#0F3D91] text-white' : 'border border-slate-300 bg-white text-slate-700'}`}
+                        >
+                          Enter Frame Numbers
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => updateLine(lIdx, { frame_entry_mode: 'auto' })}
+                          className={`rounded px-2.5 py-1 text-[11px] font-semibold ${line.frame_entry_mode === 'auto' ? 'bg-[#0F3D91] text-white' : 'border border-slate-300 bg-white text-slate-700'}`}
+                        >
+                          Auto-Generate by Quantity
+                        </button>
+                      </div>
+                    </div>
+                    {line.frame_entry_mode === 'auto' ? (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[11px] text-slate-500 mb-0.5">Frame Prefix</label>
+                          <input
+                            type="text"
+                            required
+                            value={line.frame_prefix}
+                            onChange={(e) => updateLine(lIdx, { frame_prefix: e.target.value.toUpperCase() })}
+                            placeholder="HERO-26T-"
+                            className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white font-mono uppercase"
+                          />
+                        </div>
+                        <p className="self-end rounded-lg bg-white px-3 py-2 text-xs text-slate-600 border border-slate-200">
+                          {line.frame_prefix.replace(/-+$/g, '') || 'PREFIX'}-001 ... {line.frame_prefix.replace(/-+$/g, '') || 'PREFIX'}-{String(Number(line.received_qty) || 0).padStart(3, '0')}
+                        </p>
+                      </div>
+                    ) : line.units.length > 0 && (
+                    <>
                       <p className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">{tr("Received Unit Serials (")}{line.units.length} PCS)
                         {variant?.is_electric && (
                           <span className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-2 py-0.5 text-[10px] text-amber-800">
@@ -669,8 +718,9 @@ function PurchasesContent({ activeFirm }) {
                           )}
                         </div>
                       ))}
-                    </div>
+                    </>
                   )}
+                  </div>
                 </div>
               );
             })}
