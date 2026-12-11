@@ -1,0 +1,5 @@
+{
+  "watch": ["src"],
+  "ext": "js,json",
+  "ignore": ["backups/*", "updates/*", "uploads/*", "tests/*", "vps-backup-state.json"]
+}

@@ -2737,12 +2737,14 @@ async function getEstimationById({ shopId, estimationId }) {
     const itemsRes = await client.query(
       `SELECT ei.*,
               COALESCE(ei.frame_number, cu.frame_number) AS frame_number,
-              cu.color AS color,
-              cm.brand AS brand_name,
-              cm.model_name AS model_name
+              COALESCE(cv.color, cm.variant_color) AS color,
+              COALESCE(b.name, '') AS brand_name,
+              COALESCE(cm.name, '') AS model_name
        FROM estimation_items ei
        LEFT JOIN cycle_units cu ON cu.id = ei.unit_id
-       LEFT JOIN cycle_models cm ON cm.id = COALESCE(ei.model_id, cu.model_id)
+       LEFT JOIN cycle_variants cv ON cv.id = cu.variant_id
+       LEFT JOIN cycle_models cm ON cm.id = COALESCE(ei.model_id, cv.model_id)
+       LEFT JOIN brands b ON b.id = cm.brand_id
        WHERE ei.estimation_id = $1 AND ei.shop_id = $2
        ORDER BY ei.id ASC`,
       [estimationId, shopId]
