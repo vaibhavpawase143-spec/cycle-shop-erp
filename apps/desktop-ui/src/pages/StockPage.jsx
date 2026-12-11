@@ -5,15 +5,18 @@ import {
   Barcode,
   CheckCircle2,
   Download,
+  FileSpreadsheet,
   Layers,
   Plus,
   QrCode,
   Search,
   SlidersHorizontal,
   Upload,
+  Table2,
   X,
   Zap,
 } from 'lucide-react';
+import * as XLSX from 'xlsx';
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
 import { sanitizeNumericInput } from '../utils/numericInput';
@@ -117,7 +120,12 @@ function StockContent({ activeShop }) {
 
   // Bulk Import
   const [bulkRows, setBulkRows] = useState([]);
+  const [bulkHeaders, setBulkHeaders] = useState([]);
   const [bulkSummary, setBulkSummary] = useState(null);
+  const [bulkFileName, setBulkFileName] = useState('');
+  const [bulkFileError, setBulkFileError] = useState('');
+  const [bulkDragActive, setBulkDragActive] = useState(false);
+  const [bulkImporting, setBulkImporting] = useState(false);
 
   function notify(type, text) {
     setFeedback({ type, text });
@@ -305,53 +313,151 @@ function StockContent({ activeShop }) {
     }
   }
 
-  function handleDownloadSampleCsv() {
-    const firstVarId = variantSummary[0]?.variant_id || 'VARIANT_UUID_HERE';
-    const firstSku = variantSummary[0]?.sku_code || 'SKU_HERE';
-    const csv = [
-      'variant_id,sku,model_name,quantity,frame_prefix,frame_number,battery_no,charger_no,motor_no,purchase_price,gst_amount,transport_cost,fitting_cost,accessories_cost,selling_price',
-      `${firstVarId},${firstSku},,50,OPEN-BULK-,,,,,12000,600,200,150,150,16500`,
-    ].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  function csvCell(value) {
+    const text = String(value ?? '');
+    return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  }
+
+  function downloadBulkTemplate(isEcycle) {
+    const headers = isEcycle
+      ? [
+          'Cycle_Model_or_SKU',
+          'Frame_Number',
+          'Quantity',
+          'Buy_Price_Total',
+          'Customer_Selling_Price',
+          'E_Cycle_Battery_No',
+          'E_Cycle_Motor_No',
+          'E_Cycle_Charger_No',
+        ]
+      : [
+          'Cycle_Model_or_SKU',
+          'Frame_Number',
+          'Quantity',
+          'Buy_Price_Total',
+          'Customer_Selling_Price',
+        ];
+
+    const firstSku = variantSummary[0]?.sku_code || variantSummary[0]?.model_name || 'SKU_HERE';
+    const secondSku = variantSummary[1]?.sku_code || variantSummary[1]?.model_name || firstSku;
+    const prefix = String(firstSku).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 12) || 'CYCLE';
+    const rows = [
+      [firstSku, `${prefix}-FR-001`, '1', '12000', '16500', ...(isEcycle ? ['BAT-001', 'MOT-001', 'CHG-001'] : [])],
+      [secondSku, `${prefix}-FR-002`, '1', '12500', '17000', ...(isEcycle ? ['BAT-002', 'MOT-002', 'CHG-002'] : [])],
+      [firstSku, '', '10', '12000', '16500', ...(isEcycle ? ['', '', ''] : [])],
+    ];
+    const csv = [headers.join(','), ...rows.map((row) => row.map(csvCell).join(','))].join('\r\n');
+    const blob = new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'opening_stock_sample.csv';
+    a.download = isEcycle ? 'e_cycle_stock_template.csv' : 'standard_cycle_stock_template.csv';
+    document.body.appendChild(a);
     a.click();
+    a.remove();
     URL.revokeObjectURL(url);
   }
 
-  function handleCsvFileUpload(e) {
-    const file = e.target.files?.[0];
+  async function handleBulkFile(file) {
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      const text = String(ev.target?.result || '');
-      const lines = text.split(/\r?\n/).map((line) => line.replace(/,+\s*$/, '')).filter((l) => l.trim());
-      if (lines.length < 2) return;
-      const headers = lines[0].split(',').map((h) => h.trim().replace(/,+$/, ''));
-      const parsed = lines.slice(1).map((line) => {
-        const cols = line.split(',').map((c) => c.trim().replace(/,+$/, ''));
-        const obj = {};
-        headers.forEach((h, idx) => {
-          obj[h] = cols[idx] || '';
-        });
-        return obj;
-      });
-      setBulkRows(parsed);
+    const extension = file.name.split('.').pop()?.toLowerCase();
+    if (!['csv', 'xlsx', 'xls'].includes(extension)) {
+      setBulkFileName('');
+      setBulkRows([]);
+      setBulkHeaders([]);
       setBulkSummary(null);
-    };
-    reader.readAsText(file);
+      setBulkFileError('Unsupported file. Choose a .csv, .xlsx, or .xls stock file.');
+      return;
+    }
+
+    setBulkFileError('');
+    setBulkSummary(null);
+    setBulkRows([]);
+    setBulkHeaders([]);
+    setBulkFileName(file.name);
+
+    try {
+      const buffer = await file.arrayBuffer();
+      const workbook = XLSX.read(buffer, { type: 'array', cellDates: false });
+      if (!workbook.SheetNames?.length) {
+        throw new Error('The workbook contains no sheets.');
+      }
+      const sheet = workbook.Sheets[workbook.SheetNames[0]];
+      const matrix = XLSX.utils.sheet_to_json(sheet, {
+        header: 1,
+        raw: true,
+        defval: '',
+        blankrows: false,
+      });
+      if (!Array.isArray(matrix) || matrix.length < 2) {
+        throw new Error('No data rows found. Add at least one stock row below the column headings.');
+      }
+
+      const rawHeaders = matrix[0].map((header) =>
+        String(header ?? '').replace(/^\ufeff/, '').trim()
+      );
+      let lastHeaderIndex = rawHeaders.length - 1;
+      while (lastHeaderIndex >= 0 && !rawHeaders[lastHeaderIndex]) lastHeaderIndex -= 1;
+      const headers = rawHeaders.slice(0, lastHeaderIndex + 1);
+      if (headers.length === 0 || headers.some((header) => !header)) {
+        throw new Error('The first row must contain a label for every non-empty column.');
+      }
+
+      const parsed = matrix.slice(1).map((cells) => {
+        const row = {};
+        headers.forEach((header, index) => {
+          row[header] = String(cells[index] ?? '').trim();
+        });
+
+        // Keep the original spreadsheet labels while adding compatibility keys
+        // for the existing stock import API.
+        if (Object.hasOwn(row, 'Cycle_Model_or_SKU')) {
+          row.sku = row.Cycle_Model_or_SKU;
+        }
+        if (Object.hasOwn(row, 'Frame_Number')) row.frame_number = row.Frame_Number;
+        if (Object.hasOwn(row, 'Quantity')) row.quantity = row.Quantity;
+        if (Object.hasOwn(row, 'Buy_Price_Total')) row.purchase_price = row.Buy_Price_Total;
+        if (Object.hasOwn(row, 'Customer_Selling_Price')) row.selling_price = row.Customer_Selling_Price;
+        if (Object.hasOwn(row, 'E_Cycle_Battery_No')) row.battery_no = row.E_Cycle_Battery_No;
+        if (Object.hasOwn(row, 'E_Cycle_Motor_No')) row.motor_no = row.E_Cycle_Motor_No;
+        if (Object.hasOwn(row, 'E_Cycle_Charger_No')) row.charger_no = row.E_Cycle_Charger_No;
+        return row;
+      }).filter((row) => Object.values(row).some((value) => String(value).trim()));
+
+      if (parsed.length === 0) {
+        throw new Error('No stock rows found below the column headings.');
+      }
+      setBulkHeaders(headers);
+      setBulkRows(parsed);
+    } catch (err) {
+      setBulkRows([]);
+      setBulkFileError(err?.message || 'Could not read this stock file. Check that the file is a valid CSV or Excel workbook.');
+    }
+  }
+
+  function handleBulkFileUpload(e) {
+    handleBulkFile(e.target.files?.[0]);
+    e.target.value = '';
   }
 
   async function handleBulkImport() {
+    if (bulkRows.length === 0) {
+      setBulkFileError('Select a valid file and wait for the preview before importing.');
+      return;
+    }
+    setBulkImporting(true);
+    setBulkFileError('');
     try {
       const { data } = await apiClient.post('/stock/import-bulk', { rows: bulkRows });
       setBulkSummary(data);
       await loadStockData();
       notify('success', `Imported ${data.inserted_count} opening stock unit(s).`);
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Bulk import failed');
+      const message = err.response?.data?.error || 'Bulk import failed';
+      setBulkFileError(message);
+      notify('error', message);
+    } finally {
+      setBulkImporting(false);
     }
   }
 
@@ -873,59 +979,245 @@ function StockContent({ activeShop }) {
 
       {/* TAB 5: Bulk Import */}
       {activeTab === 'bulk' && (
-        <div className="bg-white rounded-xl border border-slate-200 p-6 space-y-4">
+        <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
-              <h3 className="text-sm font-bold text-slate-900">{t.bulkImport}</h3>
-              <p className="text-xs text-slate-500">
-                {t.bulkHint}
+              <h3 className="text-base font-bold text-slate-900">{t.bulkImport}</h3>
+              <p className="mt-1 max-w-2xl text-xs leading-5 text-slate-600">
+                Add many cycle units at once. Each imported row creates cycle stock units.
+                Use a blank Frame Number with Quantity 10 to let the system create 10 serial numbers.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={handleDownloadSampleCsv}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-            >
-              <Download className="w-4 h-4" />
-              {t.downloadSample}
-            </button>
           </div>
 
-          <label className="flex items-center justify-center gap-2 rounded-xl border-2 border-dashed border-slate-300 p-6 text-xs font-medium text-slate-600 hover:border-[#0F3D91] cursor-pointer">
-            <Upload className="w-4 h-4 text-[#0F3D91]" />
-            <span>{t.selectCsv}</span>
-            <input type="file" accept=".csv" onChange={handleCsvFileUpload} className="hidden" />
-          </label>
-
-          {bulkRows.length > 0 && (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <p className="text-xs font-semibold text-slate-700">{bulkRows.length} {t.rowsReady}</p>
-                <button
-                  type="button"
-                  onClick={handleBulkImport}
-                  className="rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white cursor-pointer"
-                >
-                  {t.importOpening}
-                </button>
+          <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(260px,0.42fr)]">
+            <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-wide text-slate-500">1. Download a template</p>
+                <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    onClick={() => downloadBulkTemplate(false)}
+                    className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-800 hover:border-[#0F3D91] hover:bg-blue-50 hover:text-[#0F3D91] cursor-pointer"
+                  >
+                    <Download className="w-4 h-4 shrink-0" />
+                    Download Standard Cycle Excel/CSV (5 Columns)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => downloadBulkTemplate(true)}
+                    className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-800 hover:border-[#0F3D91] hover:bg-blue-50 hover:text-[#0F3D91] cursor-pointer"
+                  >
+                    <Zap className="w-4 h-4 shrink-0 text-amber-600" />
+                    Download E-Cycle Excel/CSV (8 Columns)
+                  </button>
+                </div>
               </div>
-              {bulkSummary && (
-                <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs">
-                  <p className="font-semibold text-emerald-800">
-                    Added {bulkSummary.inserted_count} cycle unit(s).
-                  </p>
-                  {bulkSummary.skipped_duplicates?.length > 0 && (
-                    <p className="mt-1 text-amber-800">
-                      Skipped duplicate frame number(s): {bulkSummary.skipped_duplicates.join(', ')}
-                    </p>
-                  )}
-                  {bulkSummary.errors?.length > 0 && (
-                    <p className="mt-1 text-red-700">{bulkSummary.errors.join('; ')}</p>
+
+              <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5">
+                <p className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
+                  Before upload / अपलोडपूर्वी
+                </p>
+                <ol className="mt-1.5 grid gap-1 text-[11px] leading-4 text-slate-700 sm:grid-cols-3 sm:gap-3">
+                  <li><span className="font-bold text-[#0F3D91]">1.</span> Download a template / नमुना डाउनलोड करा</li>
+                  <li><span className="font-bold text-[#0F3D91]">2.</span> Fill one row per cycle / सायकलनुसार एक ओळ भरा</li>
+                  <li><span className="font-bold text-[#0F3D91]">3.</span> Upload and preview / अपलोड करून तपासा</li>
+                </ol>
+              </div>
+
+              <div>
+                <p className="text-xs font-bold uppercase tracking-wide text-slate-500">2. Upload and preview</p>
+                <label
+                  onDragEnter={(e) => { e.preventDefault(); setBulkDragActive(true); }}
+                  onDragOver={(e) => { e.preventDefault(); setBulkDragActive(true); }}
+                  onDragLeave={(e) => { e.preventDefault(); setBulkDragActive(false); }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setBulkDragActive(false);
+                    handleBulkFile(e.dataTransfer.files?.[0]);
+                  }}
+                  className={`mt-3 flex min-h-28 items-center justify-center rounded-xl border-2 border-dashed px-5 py-6 text-center cursor-pointer transition ${
+                    bulkDragActive
+                      ? 'border-[#0F3D91] bg-blue-50'
+                      : 'border-slate-300 bg-slate-50/60 hover:border-[#0F3D91] hover:bg-blue-50/40'
+                  }`}
+                >
+                  <input type="file" accept=".csv,.xlsx,.xls" onChange={handleBulkFileUpload} className="hidden" />
+                  <div className="flex flex-col items-center">
+                    <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-white border border-slate-200 text-[#0F3D91] shadow-sm">
+                      {bulkFileName ? <FileSpreadsheet className="w-5 h-5" /> : <Upload className="w-5 h-5" />}
+                    </span>
+                    {bulkFileName ? (
+                      <>
+                        <span className="mt-2 text-xs font-bold text-slate-800">{bulkFileName}</span>
+                        <span className="mt-1 text-[11px] text-slate-500">
+                          {bulkRows.length > 0 ? `${bulkRows.length} row(s) ready to preview` : 'Choose a different file'}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="mt-2 text-xs font-bold text-slate-800">Drop CSV or Excel file here</span>
+                        <span className="mt-1 text-[11px] text-slate-500">or click to browse · .csv, .xlsx, .xls</span>
+                      </>
+                    )}
+                  </div>
+                </label>
+              </div>
+
+              {bulkFileError && (
+                <div role="alert" className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-800">
+                  <AlertCircle className="mt-0.5 w-4 h-4 shrink-0" />
+                  <span>{bulkFileError}</span>
+                </div>
+              )}
+
+              {bulkRows.length > 0 && (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-emerald-800">
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>{bulkRows.length} {t.rowsReady}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleBulkImport}
+                      disabled={bulkImporting}
+                      className="rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white hover:bg-[#12377e] disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
+                    >
+                      {bulkImporting ? 'Importing…' : t.importOpening}
+                    </button>
+                  </div>
+
+                  <div className="overflow-x-auto rounded-lg border border-slate-200">
+                    <table className="min-w-full text-left text-xs">
+                      <thead className="bg-slate-50 text-slate-600">
+                        <tr>
+                          {bulkHeaders.map((header) => (
+                            <th
+                              key={header}
+                              className={`whitespace-nowrap border-b border-slate-200 px-3 py-2 font-bold ${
+                                header === 'Buy_Price_Total'
+                                  ? 'border-t-2 border-t-amber-500 bg-amber-50 text-amber-900'
+                                  : header === 'Customer_Selling_Price'
+                                    ? 'border-t-2 border-t-emerald-600 bg-emerald-50 text-emerald-900'
+                                    : 'text-slate-600'
+                              }`}
+                            >
+                              {header}
+                              {header === 'Buy_Price_Total' && (
+                                <span className="mt-0.5 block text-[9px] font-semibold uppercase text-amber-700">Buy cost / खरेदी</span>
+                              )}
+                              {header === 'Customer_Selling_Price' && (
+                                <span className="mt-0.5 block text-[9px] font-semibold uppercase text-emerald-700">Selling / विक्री</span>
+                              )}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody className="bg-white text-slate-700">
+                        {bulkRows.slice(0, 5).map((row, rowIndex) => (
+                          <tr key={rowIndex} className="border-b border-slate-100 last:border-b-0">
+                            {bulkHeaders.map((header) => (
+                              <td
+                                key={header}
+                                className={`max-w-52 whitespace-nowrap px-3 py-2 ${
+                                  header === 'Buy_Price_Total'
+                                    ? 'bg-amber-50/70 font-semibold text-amber-950'
+                                    : header === 'Customer_Selling_Price'
+                                      ? 'bg-emerald-50/70 font-semibold text-emerald-950'
+                                      : ''
+                                }`}
+                              >
+                                {row[header] || '—'}
+                              </td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  {bulkRows.length > 5 && (
+                    <p className="text-[11px] text-slate-500">Showing the first 5 of {bulkRows.length} rows.</p>
                   )}
                 </div>
               )}
-            </div>
-          )}
+
+              {bulkSummary && (
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
+                  <p className="font-bold text-slate-900">
+                    <span className="text-emerald-700">Inserted:</span> {bulkSummary.inserted_count}
+                  </p>
+                  <p className="mt-1 font-semibold text-amber-800">
+                    Skipped duplicates: {bulkSummary.skipped_duplicates?.length || 0}
+                  </p>
+                  <p className={`mt-1 font-semibold ${
+                    (bulkSummary.errors?.length || 0) > 0 ? 'text-red-700' : 'text-slate-700'
+                  }`}>
+                    Import errors: {bulkSummary.errors?.length || 0}
+                  </p>
+                  {bulkSummary.skipped_duplicates?.length > 0 && (
+                    <p className="mt-1 text-amber-800">{bulkSummary.skipped_duplicates.join(', ')}</p>
+                  )}
+                  {bulkSummary.errors?.length > 0 && (
+                    <div className="mt-2 rounded border border-red-200 bg-red-50 px-2.5 py-2 text-red-700">
+                      <p className="font-bold">Import errors</p>
+                      <p className="mt-1">{bulkSummary.errors.join('; ')}</p>
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
+
+            <aside className="rounded-xl border border-slate-200 bg-slate-50 p-5">
+              <div className="flex items-center gap-2">
+                <Table2 className="w-4 h-4 text-[#0F3D91]" />
+                <h4 className="text-xs font-bold text-slate-900">Column guide / कॉलम मार्गदर्शक</h4>
+              </div>
+              <dl className="mt-3 space-y-3">
+                {[
+                  ['Cycle_Model_or_SKU', 'Cycle model or shop SKU', 'सायकल मॉडेल किंवा दुकान SKU'],
+                  ['Frame_Number', 'Frame number for one cycle; leave blank for Quantity to create auto serials', 'एक सायकलचा फ्रेम क्रमांक; Quantity असल्यास ऑटो सीरियलसाठी रिकामा ठेवा'],
+                  ['Quantity', 'Number of cycles to create', 'तयार करायच्या सायकलची संख्या'],
+                  ['Buy_Price_Total', 'Total amount paid for the cycle', 'प्रत्येक सायकलसाठी दिलेली एकूण खरेदी रक्कम'],
+                  ['Customer_Selling_Price', 'Price charged to the customer', 'ग्राहकाला आकारायची विक्री किंमत'],
+                  ['E_Cycle_Battery_No', 'E-cycle battery serial', 'ई-सायकल बॅटरी क्रमांक'],
+                  ['E_Cycle_Motor_No', 'E-cycle motor serial', 'ई-सायकल मोटर क्रमांक'],
+                  ['E_Cycle_Charger_No', 'E-cycle charger serial', 'ई-सायकल चार्जर क्रमांक'],
+                ].map(([field, english, marathi]) => (
+                  <div
+                    key={field}
+                    className={
+                      field === 'Buy_Price_Total'
+                        ? 'rounded-lg border-l-4 border-amber-500 bg-amber-50 px-2.5 py-2'
+                        : field === 'Customer_Selling_Price'
+                          ? 'rounded-lg border-l-4 border-emerald-600 bg-emerald-50 px-2.5 py-2'
+                          : ''
+                    }
+                  >
+                    <dt className={`font-mono text-[11px] font-bold ${
+                      field === 'Buy_Price_Total'
+                        ? 'text-amber-900'
+                        : field === 'Customer_Selling_Price'
+                          ? 'text-emerald-900'
+                          : 'text-[#0F3D91]'
+                    }`}>
+                      {field}
+                      {field === 'Buy_Price_Total' && <span className="sr-only"> — shop buy cost</span>}
+                      {field === 'Customer_Selling_Price' && <span className="sr-only"> — customer selling price</span>}
+                    </dt>
+                    <dd className="mt-0.5 text-[11px] leading-4 text-slate-700">{english}</dd>
+                    <dd className="mt-0.5 text-[11px] leading-4 text-slate-500">{marathi}</dd>
+                  </div>
+                ))}
+              </dl>
+              <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-[11px] leading-4 text-amber-900">
+                <span className="font-bold text-amber-900">Buy_Price_Total:</span> total amount paid to buy the cycle.
+                <span className="mt-1 block font-bold text-emerald-800">Customer_Selling_Price:</span>
+                <span className="block text-emerald-900">Price charged to the customer.</span>
+                <span className="mt-1 block">Buy_Price_Total म्हणजे सायकल खरेदीसाठी दिलेली रक्कम. Customer_Selling_Price म्हणजे ग्राहकाकडून आकारायची विक्री किंमत.</span>
+              </div>
+            </aside>
+          </div>
         </div>
       )}
 

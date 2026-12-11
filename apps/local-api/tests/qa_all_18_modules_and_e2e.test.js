@@ -571,6 +571,41 @@ async function main() {
         assert.strictEqual(dupAlias.status, 409);
         assert.ok(String(dupAlias.data.error || '').includes(`${bulkPrefix}03`));
 
+        const variantsRes = await apiReq('GET', '/masters/variants', { token: ownerAToken });
+        assert.strictEqual(variantsRes.status, 200);
+        const importVariant = variantsRes.data.variants.find(
+          (variant) => variant.model_id === modelA.id && (variant.sku_code || variant.sku)
+        );
+        assert.ok(importVariant, 'Expected a shop SKU for the bulk import header test');
+        const importFrame = `QAT-${qaSuffix}-CSV-001`;
+        const clearHeaderImport = await apiReq('POST', '/stock/import-bulk', {
+          token: ownerAToken,
+          body: {
+            rows: [{
+              Cycle_Model_or_SKU: ` ${importVariant.sku_code || importVariant.sku} `,
+              Frame_Number: importFrame,
+              Quantity: '1',
+              Buy_Price_Total: '12345.67',
+              Customer_Selling_Price: '18999.00',
+              '': '',
+            }],
+          },
+        });
+        assert.strictEqual(clearHeaderImport.status, 201);
+        assert.strictEqual(clearHeaderImport.data.inserted_count, 1);
+        assert.deepStrictEqual(clearHeaderImport.data.skipped_duplicates, []);
+        assert.deepStrictEqual(clearHeaderImport.data.errors, []);
+        const importedUnitRes = await apiReq(
+          'GET',
+          `/stock/units?search=${encodeURIComponent(importFrame)}`,
+          { token: ownerAToken }
+        );
+        assert.strictEqual(importedUnitRes.status, 200);
+        const importedUnit = importedUnitRes.data.units.find((unit) => unit.frame_number === importFrame);
+        assert.ok(importedUnit, 'Expected the imported cycle unit to be listed');
+        assert.strictEqual(Number(importedUnit.landing_cost), 12345.67);
+        assert.strictEqual(Number(importedUnit.selling_price), 18999);
+
         const autoPrefix = `QAT-${qaSuffix}-AUTO-`;
         const valBeforeAuto = await apiReq('GET', '/reports/run/STOCK/stock-valuation', { token: ownerAToken });
         const autoBulk = await apiReq('POST', '/stock/bulk', {
@@ -613,7 +648,7 @@ async function main() {
             Number(valBeforeAuto.data.summary_kpis.stock_valuation),
           50 * 7777
         );
-        return `BulkAlias=201 (2 units), Qty50=50 unique AVAILABLE, valuation += ₹${50 * 7777}, Dup=409`;
+        return `BulkAlias=201 (2 units), clearHeaders=1 (buy=₹${importedUnit.landing_cost}, sell=₹${importedUnit.selling_price}), Qty50=50 unique AVAILABLE, valuation += ₹${50 * 7777}, Dup=409`;
       }
     );
 

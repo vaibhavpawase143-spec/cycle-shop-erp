@@ -605,6 +605,71 @@ async function reconcileStock(req, res) {
 // 6. Bulk Import Opening Stock
 // ----------------------------------------------------------------------------
 
+function normalizeBulkImportRow(sourceRow) {
+  const aliases = {
+    cycle_model_or_sku: 'cycle_model_or_sku',
+    variant_id: 'variant_id',
+    sku: 'sku',
+    sku_code: 'sku_code',
+    model_name: 'model_name',
+    model: 'model',
+    frame_number: 'frame_number',
+    frame_no: 'frame_number',
+    quantity: 'quantity',
+    frame_prefix: 'frame_prefix',
+    buy_price_total: 'buy_price_total',
+    purchase_price: 'purchase_price',
+    gst_amount: 'gst_amount',
+    transport_cost: 'transport_cost',
+    fitting_cost: 'fitting_cost',
+    accessories_cost: 'accessories_cost',
+    lock_bell_cost: 'lock_bell_cost',
+    customer_selling_price: 'selling_price',
+    selling_price: 'selling_price',
+    mrp: 'mrp',
+    e_cycle_battery_no: 'battery_no',
+    battery_no: 'battery_no',
+    battery_serial: 'battery_serial',
+    e_cycle_motor_no: 'motor_no',
+    motor_no: 'motor_no',
+    motor_serial: 'motor_serial',
+    e_cycle_charger_no: 'charger_no',
+    charger_no: 'charger_no',
+    charger_serial: 'charger_serial',
+    hsn_code: 'hsn_code',
+  };
+  const normalized = {};
+
+  for (const [rawHeader, rawValue] of Object.entries(sourceRow || {})) {
+    const header = String(rawHeader || '')
+      .replace(/^\uFEFF/, '')
+      .trim()
+      .toLowerCase()
+      .replace(/[\s-]+/g, '_')
+      .replace(/_+/g, '_');
+    const field = Object.prototype.hasOwnProperty.call(aliases, header) ? aliases[header] : null;
+    if (!field) continue;
+
+    const value = typeof rawValue === 'string' ? rawValue.trim() : rawValue;
+    if (value !== undefined && value !== null && String(value).trim() !== '') {
+      normalized[field] = value;
+    }
+  }
+
+  return normalized;
+}
+
+function parseBulkImportAmount(value, fieldName, rowNumber, errors) {
+  if (value === undefined || value === null || String(value).trim() === '') return 0;
+  const normalized = String(value).replace(/[₹,\s]/g, '');
+  const amount = Number(normalized);
+  if (!Number.isFinite(amount) || amount < 0) {
+    errors.push(`Row ${rowNumber}: ${fieldName} must be a non-negative number`);
+    return null;
+  }
+  return amount;
+}
+
 async function importBulkStock(req, res) {
   const { shop_id: shopId, firm_id: tokenFirmId } = req.user;
   const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
@@ -624,7 +689,8 @@ async function importBulkStock(req, res) {
       const batchSeenFrames = new Set();
 
       async function resolveVariantForRow(row) {
-        const rawVariantId = String(row.variant_id || '').trim();
+        const cycleModelOrSku = String(row.cycle_model_or_sku || '').trim();
+        const rawVariantId = String(row.variant_id || (uuidRegex.test(cycleModelOrSku) ? cycleModelOrSku : '')).trim();
         if (uuidRegex.test(rawVariantId)) {
           const r = await client.query(
             `SELECT id, sku_code FROM cycle_variants WHERE id = $1 AND shop_id = $2 LIMIT 1`,
@@ -633,7 +699,7 @@ async function importBulkStock(req, res) {
           if (r.rows.length > 0) return r.rows[0];
         }
 
-        const rawSku = String(row.sku || row.sku_code || '').trim();
+        const rawSku = String(row.sku || row.sku_code || (!uuidRegex.test(cycleModelOrSku) ? cycleModelOrSku : '')).trim();
         if (rawSku) {
           const r = await client.query(
             `SELECT id, sku_code FROM cycle_variants
@@ -644,7 +710,7 @@ async function importBulkStock(req, res) {
           if (r.rows.length > 0) return r.rows[0];
         }
 
-        const rawModel = String(row.model_name || row.model || '').trim();
+        const rawModel = String(row.model_name || row.model || (!uuidRegex.test(cycleModelOrSku) ? cycleModelOrSku : '')).trim();
         if (rawModel) {
           const r = await client.query(
             `SELECT cv.id, cv.sku_code
@@ -660,28 +726,54 @@ async function importBulkStock(req, res) {
       }
 
       for (let i = 0; i < rows.length; i += 1) {
-        const row = rows[i] || {};
+        const row = normalizeBulkImportRow(rows[i]);
         const variant = await resolveVariantForRow(row);
         if (!variant) {
-          errors.push(`Row ${i + 1}: could not match variant_id, sku, or model_name`);
+          errors.push(`Row ${i + 1}: could not match Cycle_Model_or_SKU, variant_id, sku, or model_name`);
           continue;
         }
 
-        const qty = String(row.quantity || '').trim() ? Number(row.quantity) : 1;
+        const qty = String(row.quantity ?? '').trim() ? Number(row.quantity) : 1;
         if (!Number.isInteger(qty) || qty < 1 || qty > 200) {
           errors.push(`Row ${i + 1}: quantity must be a whole number between 1 and 200`);
           continue;
         }
         const rawFrame = String(row.frame_number || '').trim().toUpperCase();
+        if (qty > 1 && rawFrame) {
+          errors.push(`Row ${i + 1}: leave Frame_Number blank when Quantity is greater than 1 to generate serial numbers`);
+          continue;
+        }
 
         let framesForRow = [];
-        if (qty > 1 || !rawFrame) {
+        if (!rawFrame) {
           const prefix = String(
-            row.frame_prefix || variant.sku_code || row.sku || row.sku_code || row.model_name || row.model || 'CYC'
+            row.frame_prefix || variant.sku_code || row.sku || row.sku_code || row.cycle_model_or_sku || row.model_name || row.model || 'CYC'
           ).trim();
           framesForRow = await generateSequentialFrames(client, shopId, prefix, qty, batchSeenFrames);
         } else {
           framesForRow = [rawFrame];
+        }
+
+        const hasBuyPriceTotal = row.buy_price_total !== undefined;
+        const purchasePrice = parseBulkImportAmount(
+          hasBuyPriceTotal ? row.buy_price_total : row.purchase_price,
+          hasBuyPriceTotal ? 'Buy_Price_Total' : 'purchase_price',
+          i + 1,
+          errors
+        );
+        const gstAmount = hasBuyPriceTotal ? 0 : parseBulkImportAmount(row.gst_amount, 'gst_amount', i + 1, errors);
+        const transportCost = hasBuyPriceTotal ? 0 : parseBulkImportAmount(row.transport_cost, 'transport_cost', i + 1, errors);
+        const fittingCost = hasBuyPriceTotal ? 0 : parseBulkImportAmount(row.fitting_cost, 'fitting_cost', i + 1, errors);
+        const accessoriesCost = hasBuyPriceTotal ? 0 : parseBulkImportAmount(
+          row.accessories_cost ?? row.lock_bell_cost,
+          'accessories_cost',
+          i + 1,
+          errors
+        );
+        const sellingPrice = parseBulkImportAmount(row.selling_price, 'Customer_Selling_Price', i + 1, errors);
+        const mrp = parseBulkImportAmount(row.mrp, 'mrp', i + 1, errors);
+        if ([purchasePrice, gstAmount, transportCost, fittingCost, accessoriesCost, sellingPrice, mrp].includes(null)) {
+          continue;
         }
 
         for (const frame of framesForRow) {
@@ -700,7 +792,6 @@ async function importBulkStock(req, res) {
           batchSeenFrames.add(frame);
 
           const unitId = crypto.randomUUID();
-          const accCost = Number(row.accessories_cost) || 0;
           const bat = String(row.battery_no || row.battery_serial || '').trim() || null;
           const chg = String(row.charger_no || row.charger_serial || '').trim() || null;
           const mot = String(row.motor_no || row.motor_serial || '').trim() || null;
@@ -734,13 +825,13 @@ async function importBulkStock(req, res) {
               bat,
               chg,
               mot,
-              Number(row.purchase_price) || 0,
-              Number(row.gst_amount) || 0,
-              Number(row.transport_cost) || 0,
-              Number(row.fitting_cost) || 0,
-              accCost,
-              Number(row.mrp) || Number(row.selling_price) || 0,
-              Number(row.selling_price) || 0,
+              purchasePrice,
+              gstAmount,
+              transportCost,
+              fittingCost,
+              accessoriesCost,
+              mrp || sellingPrice,
+              sellingPrice,
             ]
           );
           await enqueueSync(client, shopId, 'cycle_units', unitId, 'INSERT', unitRes.rows[0]);
@@ -1192,6 +1283,7 @@ async function bulkAddStock(req, res) {
 }
 
 module.exports = {
+  generateSequentialFrames,
   getAvailableStock,
   listUnits,
   updateUnit,
