@@ -54,6 +54,20 @@ function SuperAdminRoute({ children }) {
   return children;
 }
 
+function CatchAllRoute() {
+  const { token, authLoading } = useAuth();
+  const activeToken = token || getStoredToken();
+  if (authLoading) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center bg-slate-50 gap-3 text-slate-600">
+        <div className="w-8 h-8 border-2 border-[#0F3D91] border-t-transparent rounded-full animate-spin" />
+        <p className="text-sm font-medium">Restoring CyclePro ERP session...</p>
+      </div>
+    );
+  }
+  return <Navigate to={activeToken ? '/dashboard' : '/login'} replace />;
+}
+
 export default function App() {
   return (
     <Routes>
@@ -157,6 +171,14 @@ export default function App() {
         }
       />
       <Route
+        path="/sales/edit/:id"
+        element={
+          <ProtectedRoute>
+            <PosBillingPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
         path="/sales/quotations"
         element={
           <ProtectedRoute>
@@ -244,7 +266,7 @@ export default function App() {
           </ProtectedRoute>
         }
       />
-      <Route path="*" element={<Navigate to="/dashboard" replace />} />
+      <Route path="*" element={<CatchAllRoute />} />
     </Routes>
   );
 }

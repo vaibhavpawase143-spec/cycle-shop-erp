@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ArrowLeft, ArrowRight, FileText, Plus, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Eye, FileText, Plus, Printer, X } from 'lucide-react';
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
 import { formatINR, formatIndianDate } from '../utils/formatters';
 import { sanitizeNumericInput } from '../utils/numericInput';
 import { useLanguage } from '../i18n/LanguageContext';
 import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
+import QuotationPrintModal from '../components/sales/QuotationPrintModal';
 
 function QuotationsContent({ activeShop }) {
   const { language } = useLanguage();
@@ -32,6 +33,8 @@ function QuotationsContent({ activeShop }) {
   const [convertModal, setConvertModal] = useState(null); // quotation object
   const [selectedUnits, setSelectedUnits] = useState({});
   const [converting, setConverting] = useState(false);
+  const [previewQuotation, setPreviewQuotation] = useState(null);
+  const [autoPrintQuotation, setAutoPrintQuotation] = useState(false);
 
   const loadAll = useCallback(async () => {
     if (!shopId) return;
@@ -191,7 +194,27 @@ function QuotationsContent({ activeShop }) {
                         {tr(q.status)}
                       </span>
                     </td>
-                    <td className="py-3 px-4 text-right">
+                    <td className="py-3 px-4 text-right space-x-1.5 whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAutoPrintQuotation(false);
+                          setPreviewQuotation(q);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      >
+                        <Eye className="w-3 h-3" /> {tr("Preview")}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAutoPrintQuotation(true);
+                          setPreviewQuotation(q);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-[#0F3D91] hover:bg-blue-100 cursor-pointer"
+                      >
+                        <Printer className="w-3 h-3" /> {tr("Print")}
+                      </button>
                       {q.status === 'OPEN' && (
                         <button
                           type="button"
@@ -387,6 +410,17 @@ function QuotationsContent({ activeShop }) {
           </form>
         </div>
       )}
+
+      <QuotationPrintModal
+        open={Boolean(previewQuotation)}
+        onClose={() => {
+          setPreviewQuotation(null);
+          setAutoPrintQuotation(false);
+        }}
+        data={previewQuotation}
+        activeShop={activeShop}
+        autoPrint={autoPrintQuotation}
+      />
     </div>
   );
 }
