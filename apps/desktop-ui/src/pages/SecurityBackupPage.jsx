@@ -46,9 +46,11 @@ function SecurityBackupContent() {
   const [feedback, setFeedback] = useState({ type: '', text: '' });
   const [runningBackup, setRunningBackup] = useState(false);
 
-  // Google Drive local link modal
+  // Google Drive connect & validation state
   const [linkModalOpen, setLinkModalOpen] = useState(false);
   const [linkEmail, setLinkEmail] = useState('');
+  const [backupEmail, setBackupEmail] = useState('');
+  const [driveConnecting, setDriveConnecting] = useState(false);
 
   // Restore Wizard state
   const [restoreForm, setRestoreForm] = useState({
@@ -97,6 +99,19 @@ function SecurityBackupContent() {
 
   useEffect(() => {
     loadAll();
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('drive_connected') === '1' || params.get('gdrive') === 'connected') {
+      notify('success', tr('Google Drive verified and connected! Backups will sync automatically.'));
+      window.history.replaceState({}, '', window.location.pathname);
+    } else if (params.get('drive_error')) {
+      const errCode = params.get('drive_error');
+      const msg =
+        errCode === 'email_mismatch'
+          ? tr('Selected Google account email did not match the entered backup email. Please try again.')
+          : tr('Google Drive connection failed ({{code}}). Please try again.', { code: errCode });
+      notify('error', msg);
+      window.history.replaceState({}, '', window.location.pathname);
+    }
   }, []);
 
   async function handleBackupNow() {
@@ -121,16 +136,30 @@ function SecurityBackupContent() {
     }
   }
 
-  async function handleLinkGoogleDrive() {
+  async function handleLinkGoogleDrive(e) {
+    if (e?.preventDefault) e.preventDefault();
+    const email = backupEmail.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      notify('error', tr('Please enter a valid Google/Gmail address'));
+      return;
+    }
+    setDriveConnecting(true);
     try {
-      const { data } = await apiClient.get('/security/gdrive/auth-url');
+      const { data } = await apiClient.get('/security/google-drive/auth-url', {
+        params: { backup_email: email },
+      });
       if (data.oauth_configured && data.auth_url) {
         window.location.href = data.auth_url;
         return;
       }
-      setLinkModalOpen(true);
+      notify('error', tr('Google Drive OAuth is not configured on this server.'));
     } catch (err) {
-      setLinkModalOpen(true);
+      notify(
+        'error',
+        err.response?.data?.error || tr('Failed to start Google Drive OAuth verification')
+      );
+    } finally {
+      setDriveConnecting(false);
     }
   }
 
@@ -381,66 +410,122 @@ function SecurityBackupContent() {
           )}
 
           {/* Google Drive Cloud Backup Card */}
-          <div className="bg-white rounded-xl border border-blue-200 p-5 flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-start gap-3">
-              <div
-                className={`w-10 h-10 rounded-lg flex items-center justify-center ${
-                  gdrive.is_connected ? 'bg-emerald-50 text-emerald-700' : 'bg-blue-50 text-[#0F3D91]'
-                }`}
-              >
-                {gdrive.is_connected ? <Cloud className="w-5 h-5" /> : <CloudOff className="w-5 h-5" />}
-              </div>
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">{tr("Google Drive Cloud Backup")}{' '}
+          <div className="bg-white rounded-xl border border-blue-200 p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div
+                  className={`w-10 h-10 rounded-lg flex items-center justify-center ${
+                    gdrive.is_connected ? 'bg-emerald-50 text-emerald-700' : 'bg-blue-50 text-[#0F3D91]'
+                  }`}
+                >
+                  {gdrive.is_connected ? <Cloud className="w-5 h-5" /> : <CloudOff className="w-5 h-5" />}
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    {tr('Google Drive Cloud Backup')}{' '}
+                    {gdrive.is_connected ? (
+                      <span className="ml-1 rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] text-emerald-700">
+                        {tr('Connected')}
+                      </span>
+                    ) : (
+                      <span className="ml-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-600">
+                        {tr('Not Linked')}
+                      </span>
+                    )}
+                  </h3>
                   {gdrive.is_connected ? (
-                    <span className="ml-1 rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] text-emerald-700">{tr("Connected")}</span>
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      {tr('Account:')} <strong>{gdrive.linked_email}</strong> &bull; Folder:{' '}
+                      <span className="font-mono font-semibold">{gdrive.drive_folder_name}</span>
+                      {gdrive.last_cloud_sync_at && (
+                        <>
+                          {' '}
+                          &bull; {tr('Last Sync:')}{' '}
+                          {new Date(gdrive.last_cloud_sync_at).toLocaleString()}
+                        </>
+                      )}
+                    </p>
                   ) : (
-                    <span className="ml-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-600">{tr("Not Linked")}</span>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      {tr('Verify your Google account via OAuth to automatically mirror AES-256 encrypted backups into your Drive folder.')}
+                    </p>
                   )}
-                </h3>
-                {gdrive.is_connected ? (
-                  <p className="text-xs text-slate-600 mt-0.5">{tr("Account:")}<strong>{gdrive.linked_email}</strong> &bull; Folder:{' '}
-                    <span className="font-mono">{gdrive.drive_folder_name}</span>
-                  </p>
-                ) : (
-                  <p className="text-xs text-slate-500 mt-0.5">{tr("Link your Google Drive to automatically mirror AES-256 encrypted backups on software close.")}</p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(gdrive.auto_backup_on_close)}
+                    onChange={(e) => handleToggleAutoClose(e.target.checked)}
+                  />
+                  {tr('Auto-Backup on Software Close')}
+                </label>
+
+                {gdrive.is_connected && (
+                  <>
+                    {gdrive.pending_upload_count > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleRetryPendingUploads}
+                        className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                      >
+                        {tr('Sync Pending (')}
+                        {gdrive.pending_upload_count}
+                        {tr(') to Drive')}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleDisconnectDrive}
+                      className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 cursor-pointer"
+                    >
+                      <Unlink className="w-3.5 h-3.5" />
+                      {tr('Disconnect')}
+                    </button>
+                  </>
                 )}
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3">
-              <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={Boolean(gdrive.auto_backup_on_close)}
-                  onChange={(e) => handleToggleAutoClose(e.target.checked)}
-                />{tr("Auto-Backup on Software Close")}</label>
-
-              {gdrive.is_connected ? (
-                <>
-                  {gdrive.pending_upload_count > 0 && (
-                    <button
-                      type="button"
-                      onClick={handleRetryPendingUploads}
-                      className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
-                    >{tr("Sync Pending (")}{gdrive.pending_upload_count}{tr(") to Drive")}</button>
-                  )}
+            {!gdrive.is_connected && (
+              <div className="border-t border-slate-100 pt-3 space-y-3">
+                {!(status?.google_drive_configured ?? gdrive?.google_drive_configured ?? gdrive?.oauth_configured) && (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+                    <strong>{tr('Google OAuth Not Configured:')}</strong>{' '}
+                    {tr('Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in apps/local-api/.env to enable Google Drive OAuth. Local AES-256 + Oracle VPS Vault backup continues working automatically.')}
+                  </div>
+                )}
+                <form onSubmit={handleLinkGoogleDrive} className="flex flex-wrap items-end gap-3">
+                  <div className="flex-1 min-w-[240px]">
+                    <label
+                      htmlFor="gdrive-backup-email"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      {tr('Google / Gmail Backup Address')}
+                    </label>
+                    <input
+                      id="gdrive-backup-email"
+                      type="email"
+                      required
+                      value={backupEmail}
+                      onChange={(e) => setBackupEmail(e.target.value)}
+                      placeholder="owner@gmail.com"
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-[#0F3D91] focus:outline-none"
+                    />
+                  </div>
                   <button
-                    type="button"
-                    onClick={handleDisconnectDrive}
-                    className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 cursor-pointer"
+                    type="submit"
+                    disabled={driveConnecting}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0c3176] disabled:opacity-60 cursor-pointer"
                   >
-                    <Unlink className="w-3.5 h-3.5" />{tr("Disconnect")}</button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handleLinkGoogleDrive}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
-                >
-                  <Cloud className="w-4 h-4" />{tr("Link Google Drive")}</button>
-              )}
-            </div>
+                    <Cloud className="w-4 h-4" />
+                    {driveConnecting ? tr('Verifying...') : tr('Verify & Connect Google Drive')}
+                  </button>
+                </form>
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-4 gap-4">

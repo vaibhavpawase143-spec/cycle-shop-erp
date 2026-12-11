@@ -114,13 +114,29 @@ async function assertOwnerOrBackupPermission(client, user) {
   return Boolean(perms.system?.backup || perms.system?.audit_logs);
 }
 
+function isGoogleOAuthConfigured() {
+  const id = String(process.env.GOOGLE_CLIENT_ID || '').trim();
+  const secret = String(process.env.GOOGLE_CLIENT_SECRET || '').trim();
+  return Boolean(
+    id &&
+      secret &&
+      !id.includes('REPLACE_WITH') &&
+      !secret.includes('REPLACE_WITH') &&
+      !id.startsWith('your-')
+  );
+}
+
+function isValidEmail(email) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || '').trim());
+}
+
 async function uploadToGoogleDrive(config, shopCode, fileName, fileBuffer) {
   const tokenPlain = config.encrypted_refresh_token
     ? decryptAes256Gcm(Buffer.from(config.encrypted_refresh_token, 'base64'))
     : '';
 
   // Local/Dev mode mirror when external Google OAuth credentials are not configured
-  if (tokenPlain === 'LOCAL_DEV_MODE' || !process.env.GOOGLE_CLIENT_ID) {
+  if (tokenPlain === 'LOCAL_DEV_MODE' || !isGoogleOAuthConfigured()) {
     const mirrorDir = path.join(BACKUPS_ROOT, shopCode, 'gdrive_mirror');
     fs.mkdirSync(mirrorDir, { recursive: true });
     fs.writeFileSync(path.join(mirrorDir, fileName), fileBuffer);
@@ -396,10 +412,12 @@ async function getSecurityStatus(req, res) {
         [shopId]
       );
       const cloudRes = await client.query(
-        `SELECT is_connected, auto_backup_on_close, linked_email, drive_folder_name, last_cloud_sync_at
+        `SELECT is_connected, auto_backup_on_close, linked_email, drive_folder_id, drive_folder_name, last_cloud_sync_at
          FROM cloud_backup_configs WHERE shop_id = $1 LIMIT 1`,
         [shopId]
       );
+      const cloudCfg = cloudRes.rows[0] || null;
+      const gdriveConfigured = isGoogleOAuthConfigured();
 
       return {
         latest_local_backup: latestLocal.rows[0] || null,
@@ -409,9 +427,14 @@ async function getSecurityStatus(req, res) {
         retention_days: 30,
         last_dr_test: lastDrRes.rows[0] || null,
         pending_sync_count: syncRes.rows[0]?.pending_sync_count || 0,
-        gdrive_connected: Boolean(cloudRes.rows[0]?.is_connected),
-        auto_backup_on_close: cloudRes.rows[0]?.auto_backup_on_close ?? true,
-        cloud_config: cloudRes.rows[0] || null,
+        gdrive_connected: Boolean(cloudCfg?.is_connected),
+        auto_backup_on_close: cloudCfg?.auto_backup_on_close ?? true,
+        cloud_config: cloudCfg,
+        google_drive_configured: gdriveConfigured,
+        google_drive_connected: Boolean(cloudCfg?.is_connected),
+        google_drive_email: cloudCfg?.linked_email || null,
+        google_drive_folder_id: cloudCfg?.drive_folder_id || null,
+        google_drive_folder_name: cloudCfg?.drive_folder_name || null,
       };
     });
 
@@ -553,9 +576,11 @@ async function getGdriveStatus(req, res) {
         auto_backup_on_close: true,
         last_cloud_sync_at: null,
       };
+      const gdriveConfigured = isGoogleOAuthConfigured();
       return {
         ...cfg,
-        oauth_configured: Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
+        oauth_configured: gdriveConfigured,
+        google_drive_configured: gdriveConfigured,
         pending_upload_count: pendingRes.rows[0]?.pending_upload_count || 0,
       };
     });
@@ -569,12 +594,26 @@ async function getGdriveStatus(req, res) {
 
 async function getGdriveAuthUrl(req, res) {
   const { shop_id: shopId, user_id: userId } = req.user;
-  if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) {
-    return res.json({ oauth_configured: false, auth_url: null });
+  const backupEmail = String(req.query.backup_email || req.body?.backup_email || '')
+    .trim()
+    .toLowerCase();
+
+  if (!isValidEmail(backupEmail)) {
+    return res.status(400).json({ error: 'Please enter a valid Google/Gmail address' });
   }
+
+  if (!isGoogleOAuthConfigured()) {
+    return res.status(400).json({
+      oauth_configured: false,
+      error:
+        'Google Drive OAuth is not configured on this server. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in apps/local-api/.env (Local + Oracle VPS Vault backup remains active).',
+    });
+  }
+
   const redirectUri =
-    process.env.GOOGLE_REDIRECT_URI || 'http://localhost:5000/api/security/gdrive/callback';
-  const state = signOAuthState({ shopId, userId, ts: Date.now() });
+    process.env.GOOGLE_REDIRECT_URI ||
+    'http://localhost:5000/api/security/google-drive/callback';
+  const state = signOAuthState({ shopId, userId, backupEmail, ts: Date.now() });
   const params = new URLSearchParams({
     client_id: process.env.GOOGLE_CLIENT_ID,
     redirect_uri: redirectUri,
@@ -582,6 +621,7 @@ async function getGdriveAuthUrl(req, res) {
     scope: 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email',
     access_type: 'offline',
     prompt: 'consent',
+    login_hint: backupEmail,
     state,
   });
   return res.json({
@@ -595,12 +635,13 @@ async function handleGdriveCallback(req, res) {
   const parsedState = verifyOAuthState(state);
   const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
   if (!code || !parsedState?.shopId) {
-    return res.redirect(`${frontendUrl}/security?gdrive=error`);
+    return res.redirect(`${frontendUrl}/security?drive_error=invalid_state`);
   }
 
   try {
     const redirectUri =
-      process.env.GOOGLE_REDIRECT_URI || 'http://localhost:5000/api/security/gdrive/callback';
+      process.env.GOOGLE_REDIRECT_URI ||
+      'http://localhost:5000/api/security/google-drive/callback';
     const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -613,35 +654,55 @@ async function handleGdriveCallback(req, res) {
       }),
     });
     const tokens = await tokenRes.json();
-    if (!tokens.refresh_token) {
-      return res.redirect(`${frontendUrl}/security?gdrive=no_refresh_token`);
+    if (!tokens.refresh_token || !tokens.access_token) {
+      return res.redirect(`${frontendUrl}/security?drive_error=no_refresh_token`);
     }
 
     const userRes = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
       headers: { Authorization: `Bearer ${tokens.access_token}` },
     });
     const userInfo = await userRes.json();
+    const googleEmail = String(userInfo?.email || '').trim().toLowerCase();
+
+    if (
+      parsedState.backupEmail &&
+      googleEmail &&
+      googleEmail !== String(parsedState.backupEmail).trim().toLowerCase()
+    ) {
+      return res.redirect(`${frontendUrl}/security?drive_error=email_mismatch`);
+    }
 
     await withShopRls(parsedState.shopId, async (client) => {
       const shopRes = await client.query(`SELECT code FROM shops WHERE id = $1 LIMIT 1`, [
         parsedState.shopId,
       ]);
       const shopCode = shopRes.rows[0]?.code || parsedState.shopId.slice(0, 8);
-      const folderName = `CyclePro_Backups_${shopCode}`;
+      const folderName = `CyclePro_ERP_Backups_${shopCode}`;
 
-      // Create folder in Google Drive
-      const folderRes = await fetch('https://www.googleapis.com/drive/v3/files', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${tokens.access_token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          name: folderName,
-          mimeType: 'application/vnd.google-apps.folder',
-        }),
-      });
-      const folder = await folderRes.json();
+      // Search existing folder first to prevent duplicate folders
+      const searchQ = `name='${folderName.replace(/'/g, "\\'")}' and mimeType='application/vnd.google-apps.folder' and trashed=false`;
+      const searchRes = await fetch(
+        `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(searchQ)}&fields=files(id,name)`,
+        { headers: { Authorization: `Bearer ${tokens.access_token}` } }
+      );
+      const searchData = await searchRes.json();
+      let folder = Array.isArray(searchData.files) && searchData.files[0] ? searchData.files[0] : null;
+
+      if (!folder) {
+        const folderRes = await fetch('https://www.googleapis.com/drive/v3/files', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${tokens.access_token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            name: folderName,
+            mimeType: 'application/vnd.google-apps.folder',
+          }),
+        });
+        folder = await folderRes.json();
+      }
+
       const encToken = encryptAes256Gcm(tokens.refresh_token).toString('base64');
 
       await client.query(
@@ -657,22 +718,58 @@ async function handleGdriveCallback(req, res) {
            encrypted_refresh_token = EXCLUDED.encrypted_refresh_token,
            is_connected = TRUE,
            updated_at = NOW()`,
-        [parsedState.shopId, userInfo.email, folder.id, folderName, encToken]
+        [parsedState.shopId, googleEmail || userInfo.email, folder.id, folderName, encToken]
       );
+
+      // Immediately upload latest local .enc backup into the Drive folder if present
+      const latestBackupRes = await client.query(
+        `SELECT id, file_name, file_path
+         FROM backup_logs
+         WHERE shop_id = $1 AND status IN ('SUCCESS', 'VERIFIED')
+         ORDER BY created_at DESC LIMIT 1`,
+        [parsedState.shopId]
+      );
+      const latestBackup = latestBackupRes.rows[0];
+      if (latestBackup?.file_path && fs.existsSync(latestBackup.file_path)) {
+        try {
+          const buf = fs.readFileSync(latestBackup.file_path);
+          const up = await uploadToGoogleDrive(
+            { encrypted_refresh_token: encToken, drive_folder_id: folder.id },
+            shopCode,
+            latestBackup.file_name,
+            buf
+          );
+          await client.query(
+            `UPDATE backup_logs
+             SET cloud_provider = 'GOOGLE_DRIVE',
+                 cloud_file_id = $2,
+                 cloud_web_link = $3,
+                 cloud_upload_status = 'UPLOADED'
+             WHERE id = $1`,
+            [latestBackup.id, up.cloud_file_id, up.cloud_web_link]
+          );
+          await client.query(
+            `UPDATE cloud_backup_configs SET last_cloud_sync_at = NOW() WHERE shop_id = $1`,
+            [parsedState.shopId]
+          );
+        } catch (upErr) {
+          console.warn('Initial Drive upload after OAuth warning:', upErr.message);
+        }
+      }
 
       await recordAuditLog(client, {
         shop_id: parsedState.shopId,
         user_id: parsedState.userId,
         module_name: 'BACKUP_SECURITY',
         action_type: 'GDRIVE_LINKED',
-        new_value_json: { linked_email: userInfo.email, folder_name: folderName },
+        new_value_json: { linked_email: googleEmail || userInfo.email, folder_name: folderName },
       });
     });
 
-    return res.redirect(`${frontendUrl}/security?gdrive=connected`);
+    return res.redirect(`${frontendUrl}/security?drive_connected=1`);
   } catch (err) {
     console.error('handleGdriveCallback error:', err);
-    return res.redirect(`${frontendUrl}/security?gdrive=error`);
+    return res.redirect(`${frontendUrl}/security?drive_error=oauth_failed`);
   }
 }
 

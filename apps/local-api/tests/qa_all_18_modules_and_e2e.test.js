@@ -1106,6 +1106,39 @@ async function main() {
       }
     );
 
+    await recordCase(
+      'TC-M18-N2',
+      'M18: Google Drive OAuth Validation',
+      'Negative',
+      'Verify Google Drive auth-url rejects invalid backup_email (400) and missing OAuth env (400), and status exposes google_drive_configured',
+      'InvalidEmail=400, MissingOAuthEnv=400, google_drive_configured boolean present',
+      async () => {
+        const secSt = await apiReq('GET', '/security/status', { token: ownerAToken });
+        assert.strictEqual(secSt.status, 200);
+        assert.strictEqual(typeof secSt.data.google_drive_configured, 'boolean');
+
+        const badEmail = await apiReq(
+          'GET',
+          '/security/google-drive/auth-url?backup_email=not-an-email',
+          { token: ownerAToken }
+        );
+        assert.strictEqual(badEmail.status, 400);
+
+        const noEnv = await apiReq(
+          'GET',
+          '/security/google-drive/auth-url?backup_email=owner@gmail.com',
+          { token: ownerAToken }
+        );
+        if (!secSt.data.google_drive_configured) {
+          assert.strictEqual(noEnv.status, 400);
+          assert.ok(String(noEnv.data.error || '').includes('GOOGLE_CLIENT_ID'));
+        } else {
+          assert.strictEqual(noEnv.status, 200);
+        }
+        return `StatusHasFlag=true, InvalidEmail=${badEmail.status}, MissingOAuth=${noEnv.status}`;
+      }
+    );
+
     // =========================================================================
     // PART B: E2E-01 & E2E-02 WHOLE-SOFTWARE RECONCILIATION
     // =========================================================================
