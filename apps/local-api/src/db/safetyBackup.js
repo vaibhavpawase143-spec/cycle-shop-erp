@@ -6,6 +6,7 @@ const { getBackupsDir } = require('../config/paths');
 function getEncryptionKey() {
   const secret =
     process.env.BACKUP_ENCRYPTION_KEY ||
+    process.env.BACKUP_ENCRYPTION_SECRET ||
     process.env.JWT_SECRET ||
     'cyclepro_local_backup_aes256_key_2026';
   return crypto.createHash('sha256').update(secret).digest();

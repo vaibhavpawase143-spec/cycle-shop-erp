@@ -20,3 +20,7 @@ qa-artifacts/
 
 # OS files
 .DS_Store
+
+# Bundled portable PostgreSQL binaries (populated by scripts/prepare-portable-pg.ps1)
+resources/postgres/*
+!resources/postgres/README.md

@@ -384,7 +384,7 @@ export default function AppShell({ children }) {
     function onPageHide() {
       const token = getStoredToken();
       if (token && autoBackupOnClose && profile?.user?.role === 'OWNER') {
-        fetch('http://localhost:5000/api/security/backup/auto-close', {
+        fetch(`${(apiClient.defaults.baseURL || 'http://localhost:5000/api').replace(/\/api\/?$/, '')}/api/security/backup/auto-close`, {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${token}`,

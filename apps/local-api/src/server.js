@@ -1,5 +1,6 @@
-const { loadAppEnv, getAvatarsDir, getHelpVideosDir } = require('./config/paths');
+const { loadAppEnv } = require('./config/env');
 loadAppEnv();
+const { getAvatarsDir, getHelpVideosDir } = require('./config/paths');
 const fs = require('fs');
 const path = require('path');
 const express = require('express');

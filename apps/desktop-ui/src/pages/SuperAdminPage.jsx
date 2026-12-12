@@ -25,8 +25,9 @@ import {
 } from 'lucide-react';
 import { useLanguage } from '../i18n/LanguageContext';
 import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
+import { API_BASE_URL } from '../api/client';
 
-const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
+const API_BASE = API_BASE_URL;
 
 function createSuperAdminClient() {
   const client = axios.create({ baseURL: API_BASE });

@@ -23,6 +23,9 @@
     "directories": {
       "output": "dist-electron"
     },
+    "asarUnpack": [
+      "apps/local-api/**/*"
+    ],
     "files": [
       "electron/**/*",
       "apps/desktop-ui/dist/**/*",
@@ -30,8 +33,13 @@
       "apps/local-api/package.json",
       "apps/local-api/.env.example",
       "apps/local-api/node_modules/**/*",
+      "!apps/local-api/node_modules/.cache/**/*",
+      "!apps/local-api/tests/**/*",
       "!apps/local-api/.env",
-      "!apps/local-api/backups/**/*"
+      "!apps/local-api/*.log",
+      "!apps/local-api/backups/**/*",
+      "!apps/local-api/uploads/**/*",
+      "!apps/local-api/updates/**/*"
     ],
     "extraResources": [
       {
@@ -42,6 +50,10 @@
       {
         "from": "docs/CyclePro_ERP_User_Manual.pdf",
         "to": "docs/CyclePro_ERP_User_Manual.pdf"
+      },
+      {
+        "from": "resources/postgres",
+        "to": "postgres"
       }
     ],
     "win": {

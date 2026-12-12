@@ -9,6 +9,7 @@ const BACKUPS_ROOT = getBackupsDir();
 function getEncryptionKey() {
   const secret =
     process.env.BACKUP_ENCRYPTION_KEY ||
+    process.env.BACKUP_ENCRYPTION_SECRET ||
     process.env.JWT_SECRET ||
     'cyclepro-india-aes256-backup-key';
   return crypto.createHash('sha256').update(secret).digest();

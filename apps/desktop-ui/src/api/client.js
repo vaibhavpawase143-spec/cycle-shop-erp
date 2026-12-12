@@ -1,8 +1,17 @@
 import axios from 'axios';
 import { getStoredToken } from '../utils/authStorage';
 
+export const API_BASE_URL =
+  (typeof window !== 'undefined' && window.cycleproDesktop?.apiBaseUrl) ||
+  import.meta.env.VITE_API_URL ||
+  (typeof window !== 'undefined' && window.location?.protocol === 'file:'
+    ? 'http://127.0.0.1:5055/api'
+    : 'http://localhost:5000/api');
+
+export const API_ORIGIN = API_BASE_URL.replace(/\/api\/?$/, '');
+
 const apiClient = axios.create({
-  baseURL: 'http://localhost:5000/api',
+  baseURL: API_BASE_URL,
   timeout: 20000,
   headers: {
     'Content-Type': 'application/json',
@@ -25,7 +34,7 @@ apiClient.interceptors.response.use(
   (response) => response,
   (error) => {
     if (!error.response && (error.code === 'ERR_NETWORK' || error.message === 'Network Error')) {
-      error.friendlyMessage = 'Cannot reach CyclePro local API (http://localhost:5000). Please ensure the backend server is running.';
+      error.friendlyMessage = `Cannot reach CyclePro local API (${API_ORIGIN}). Please ensure the backend server is running.`;
     }
     return Promise.reject(error);
   }
