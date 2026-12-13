@@ -311,8 +311,8 @@ async function searchAvailableUnits({ shopId, userId, q = '' }) {
       )`;
       exactFrame = '$3';
     } else {
-      params.push('', '');
-      exactFrame = '$3';
+      params.push('');
+      exactFrame = '$2';
     }
 
     const res = await client.query(

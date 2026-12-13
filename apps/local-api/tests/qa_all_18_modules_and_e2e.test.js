@@ -1458,6 +1458,10 @@ async function main() {
       'Verify QR payload CP|<shop_code>|<frame> resolves AVAILABLE Cycle #2, excludes SOLD Cycle #1, and GET /dashboard/notifications returns scoped alerts',
       'AVAILABLE QR matched, SOLD QR excluded, notifications=200 scoped to Shop A',
       async () => {
+        const allAvail = await apiReq('GET', '/sales/available-units?q=', { token: ownerAToken });
+        assert.strictEqual(allAvail.status, 200, `Expected 200 on empty q available-units, got ${allAvail.status}`);
+        assert.ok((allAvail.data.units || []).some((u) => u.frame_number === e2eFrame2), 'Expected available unit on empty q');
+
         const qrAvail = await apiReq(
           'GET',
           `/sales/available-units?q=${encodeURIComponent(`CP|${shopA.shop_code}|${e2eFrame2}`)}`,
