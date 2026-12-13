@@ -331,11 +331,11 @@ async function searchAvailableUnits({ shopId, userId, q = '' }) {
               b.name AS brand_name,
               c.name AS category_name
        FROM cycle_units cu
-       JOIN cycle_variants cv ON cv.id = cu.variant_id
-       JOIN cycle_models cm ON cm.id = cv.model_id
+       LEFT JOIN cycle_variants cv ON cv.id = cu.variant_id
+       LEFT JOIN cycle_models cm ON cm.id = cv.model_id
        LEFT JOIN brands b ON b.id = cm.brand_id
        LEFT JOIN categories c ON c.id = cm.category_id
-       WHERE cu.shop_id = $1 AND cu.status = 'AVAILABLE' ${filterClause}
+       WHERE cu.shop_id = $1 AND UPPER(COALESCE(cu.status, 'AVAILABLE')) IN ('AVAILABLE', 'IN_STOCK') ${filterClause}
        ORDER BY CASE WHEN UPPER(cu.frame_number) = ${exactFrame} THEN 0 ELSE 1 END,
                 cu.created_at DESC
        LIMIT 200`,

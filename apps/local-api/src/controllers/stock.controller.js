@@ -79,7 +79,7 @@ async function getAvailableStock(req, res) {
          JOIN cycle_models m ON m.id = v.model_id
          LEFT JOIN brands b ON b.id = m.brand_id
          LEFT JOIN categories c ON c.id = m.category_id
-         LEFT JOIN cycle_units cu ON cu.variant_id = v.id AND cu.shop_id = $1 AND cu.status = 'AVAILABLE'
+         LEFT JOIN cycle_units cu ON cu.variant_id = v.id AND cu.shop_id = $1 AND UPPER(COALESCE(cu.status, 'AVAILABLE')) IN ('AVAILABLE', 'IN_STOCK')
          WHERE v.shop_id = $1 AND v.is_active = TRUE
          GROUP BY v.id, m.id, b.name, c.name
          ORDER BY available_count DESC, m.name ASC`,
@@ -128,11 +128,11 @@ async function getAvailableStock(req, res) {
                 b.name AS brand_name,
                 c.name AS category_name
          FROM cycle_units cu
-         JOIN cycle_variants cv ON cv.id = cu.variant_id
-         JOIN cycle_models cm ON cm.id = cv.model_id
+         LEFT JOIN cycle_variants cv ON cv.id = cu.variant_id
+         LEFT JOIN cycle_models cm ON cm.id = cv.model_id
          LEFT JOIN brands b ON b.id = cm.brand_id
          LEFT JOIN categories c ON c.id = cm.category_id
-         WHERE cu.shop_id = $1 AND cu.status = 'AVAILABLE'
+         WHERE cu.shop_id = $1 AND UPPER(COALESCE(cu.status, 'AVAILABLE')) IN ('AVAILABLE', 'IN_STOCK')
          ORDER BY cu.created_at DESC
          LIMIT 500`,
         [shopId]

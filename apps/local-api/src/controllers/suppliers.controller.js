@@ -597,6 +597,19 @@ async function getSupplierLedger(req, res) {
         histRunning = Number((histRunning + item.billed_amount - item.paid_amount).toFixed(2));
         return { ...item, running_balance: histRunning };
       });
+      if (openingBalance !== 0) {
+        history.unshift({
+          id: `opening-${supplierRow.id}`,
+          entry_type: 'OPENING_BALANCE',
+          date: null,
+          reference_no: 'OPENING',
+          payment_mode: 'OPENING',
+          billed_amount: openingBalance > 0 ? openingBalance : 0,
+          paid_amount: openingBalance < 0 ? Math.abs(openingBalance) : 0,
+          remarks: 'Opening Balance',
+          running_balance: openingBalance,
+        });
+      }
 
       return {
         supplier: supplierRow,

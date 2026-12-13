@@ -329,24 +329,32 @@ export default function PaymentEntryModal({
           {mode === 'PAYMENT' && partyId && (
             <div className="sm:col-span-2 rounded-xl border border-blue-200 bg-blue-50/60 p-3 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="grid grid-cols-3 gap-4 text-xs">
-                  <div>
-                    <p className="text-[10px] font-bold uppercase text-slate-600">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 flex-1 min-w-0 text-xs">
+                  <div className="rounded-lg bg-white border border-blue-100 px-2.5 py-1.5">
+                    <p className="text-[10px] font-bold uppercase text-slate-500">
+                      {mr ? 'प्रारंभिक बाकी' : 'Opening Balance'}
+                    </p>
+                    <p className="font-bold text-slate-900">
+                      {loadingSupplier ? '...' : formatINR(supplierSummary?.opening_balance || 0)}
+                    </p>
+                  </div>
+                  <div className="rounded-lg bg-white border border-blue-100 px-2.5 py-1.5">
+                    <p className="text-[10px] font-bold uppercase text-slate-500">
                       {mr ? 'एकूण खरेदी बिल' : 'Total Billed'}
                     </p>
                     <p className="font-bold text-slate-900">
                       {loadingSupplier ? '...' : formatINR(supplierSummary?.total_billed || 0)}
                     </p>
                   </div>
-                  <div>
-                    <p className="text-[10px] font-bold uppercase text-slate-600">
+                  <div className="rounded-lg bg-white border border-blue-100 px-2.5 py-1.5">
+                    <p className="text-[10px] font-bold uppercase text-slate-500">
                       {mr ? 'आधी दिलेले' : 'Already Paid'}
                     </p>
                     <p className="font-bold text-emerald-700">
                       {loadingSupplier ? '...' : formatINR(supplierSummary?.total_paid || 0)}
                     </p>
                   </div>
-                  <div>
+                  <div className="rounded-lg bg-white border border-rose-200 px-2.5 py-1.5">
                     <p className="text-[10px] font-bold uppercase text-rose-700">
                       {mr ? 'आधीची बाकी (देणे)' : 'Current Pending Due'}
                     </p>
@@ -363,7 +371,7 @@ export default function PaymentEntryModal({
                   <button
                     type="button"
                     onClick={() => updateSplit(0, { amount: String(supplierSummary.current_due) })}
-                    className="inline-flex items-center gap-1 rounded-lg bg-[#0F3D91] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#0F3D91] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#0c3176] cursor-pointer shrink-0"
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" />
                     {mr ? 'पूर्ण बाकी भरा' : 'Pay Full Due'} ({formatINR(supplierSummary.current_due)})
@@ -390,9 +398,14 @@ export default function PaymentEntryModal({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {[...supplierSummary.history].reverse().map((h) => (
-                          <tr key={`${h.entry_type}-${h.id}`}>
-                            <td className="px-2 py-1 whitespace-nowrap text-slate-600">{formatIndianDate(h.date)}</td>
+                        {supplierSummary.history.map((h) => (
+                          <tr
+                            key={`${h.entry_type}-${h.id}`}
+                            className={h.entry_type === 'OPENING_BALANCE' ? 'bg-amber-50/70 font-medium' : ''}
+                          >
+                            <td className="px-2 py-1 whitespace-nowrap text-slate-600">
+                              {h.date ? formatIndianDate(h.date) : '—'}
+                            </td>
                             <td className="px-2 py-1 font-mono font-semibold text-[#0F3D91]">{h.reference_no}</td>
                             <td className="px-2 py-1 text-slate-600">{h.payment_mode}</td>
                             <td className="px-2 py-1 text-right">{h.billed_amount > 0 ? formatINR(h.billed_amount) : '—'}</td>
@@ -476,6 +489,53 @@ export default function PaymentEntryModal({
               </select>
             </div>
           )}
+        </div>
+
+        {/* Prominent Paying / Receiving Amount Input */}
+        <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <label htmlFor="modal-primary-paying-amount" className="block text-xs font-bold text-slate-800">
+              {mode === 'RECEIPT'
+                ? (mr ? 'जमा होणारी रक्कम (₹) *' : 'Receiving Amount (₹) *')
+                : mode === 'PAYMENT'
+                  ? (mr ? 'देय रक्कम / Paying Amount (₹) *' : 'Paying Amount (₹) *')
+                  : (mr ? 'हस्तांतरण रक्कम (₹) *' : 'Transfer Amount (₹) *')}
+            </label>
+            <p className="text-[11px] text-slate-500">
+              {splitMode
+                ? (mr ? 'विभागलेल्या रकमेची एकूण बेरीज खालील खात्यांतून घेतली आहे' : 'Auto-summed from split payment rows below')
+                : (mr ? 'खालील देयक खात्याशी थेट जोडलेले' : 'Synced directly with the payment account below')}
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="relative">
+              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm font-bold text-slate-500">₹</span>
+              <input
+                id="modal-primary-paying-amount"
+                type="number"
+                min={0.01}
+                step="0.01"
+                readOnly={splitMode}
+                value={splitMode ? (totalSplitAmount > 0 ? String(totalSplitAmount) : '') : splits[0]?.amount ?? ''}
+                onChange={(e) => {
+                  if (!splitMode) {
+                    updateSplit(0, { amount: e.target.value.replace(/^0+(?=\d)/, '') });
+                  }
+                }}
+                placeholder="0.00"
+                className="w-44 rounded-lg border-2 border-[#0F3D91]/40 bg-white pl-7 pr-3 py-2 text-base font-extrabold text-right text-[#0F3D91] focus:border-[#0F3D91] focus:outline-none"
+              />
+            </div>
+            {mode === 'PAYMENT' && Number(supplierSummary?.current_due || 0) > 0 && (
+              <button
+                type="button"
+                onClick={() => updateSplit(0, { amount: String(supplierSummary.current_due) })}
+                className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-2 text-[11px] font-bold text-[#0F3D91] hover:bg-blue-100 cursor-pointer whitespace-nowrap"
+              >
+                {mr ? 'पूर्ण बाकी' : 'Full Due'}
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Payment Splits */}
@@ -603,72 +663,78 @@ export default function PaymentEntryModal({
           />
         </div>
 
-        {mode === 'RECEIPT' && partyId && udharSummary && (
-          <div
-            className={`rounded-xl border px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 ${
-              isOverpayingUdhar
-                ? 'border-rose-300 bg-rose-50 text-rose-900'
-                : 'border-emerald-200 bg-emerald-50/70 text-emerald-950'
-            }`}
-          >
-            <span className="font-semibold">
-              {mr ? 'पायरी २: थेट उधार हिशोब' : 'Step 2: Live Udhar Calculation'}
-            </span>
-            <span className="font-mono font-bold">
-              {mr ? 'मागील उधार' : 'Previous'} ({formatINR(previousUdhar)}) − {mr ? 'आता जमा' : 'Paid Now'} ({formatINR(totalSplitAmount)}) ={' '}
-              <span className={remainingUdharLive > 0 ? 'text-rose-700' : 'text-emerald-700'}>
-                {mr ? 'उर्वरित' : 'Remaining'} ({formatINR(remainingUdharLive)})
-              </span>
-            </span>
-          </div>
-        )}
-
-        {mode === 'PAYMENT' && partyId && supplierSummary && (() => {
-          const prevDue = Number(supplierSummary.current_due || 0);
-          const remainingAfter = Number((prevDue - totalSplitAmount).toFixed(2));
-          const isAdvanceCredit = remainingAfter < 0;
-          return (
+        <div className="sticky bottom-0 bg-white border-t border-slate-200 pt-3 pb-1 -mx-5 px-5 z-10 space-y-2.5">
+          {mode === 'RECEIPT' && partyId && udharSummary && (
             <div
-              className={`rounded-xl border px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 ${
-                isAdvanceCredit
-                  ? 'border-blue-300 bg-blue-50 text-blue-950'
+              className={`rounded-xl border px-3.5 py-2 text-xs flex flex-wrap items-center justify-between gap-2 ${
+                isOverpayingUdhar
+                  ? 'border-rose-300 bg-rose-50 text-rose-900'
                   : 'border-emerald-200 bg-emerald-50/70 text-emerald-950'
               }`}
             >
               <span className="font-semibold">
-                {mr ? 'थेट पुरवठादार हिशोब' : 'Live Supplier Balance Preview'}
+                {mr ? 'पायरी २: थेट उधार हिशोब' : 'Step 2: Live Udhar Calculation'}
               </span>
               <span className="font-mono font-bold">
-                {mr ? 'आधीची बाकी' : 'Due'} ({formatINR(prevDue)}) − {mr ? 'आता पेमेंट' : 'Paying'} ({formatINR(totalSplitAmount)}) ={' '}
-                {isAdvanceCredit ? (
-                  <span className="text-[#0F3D91]">
-                    {mr ? 'पुरवठादाराकडे आगाऊ जमा:' : 'Advance Credit with Supplier:'} {formatINR(Math.abs(remainingAfter))}
-                  </span>
-                ) : (
-                  <span className={remainingAfter > 0 ? 'text-rose-700' : 'text-emerald-700'}>
-                    {mr ? 'उर्वरित बाकी:' : 'Remaining Due:'} {formatINR(remainingAfter)}
-                  </span>
-                )}
+                {mr ? 'मागील उधार' : 'Previous'} ({formatINR(previousUdhar)}) − {mr ? 'आता जमा' : 'Paid Now'} ({formatINR(totalSplitAmount)}) ={' '}
+                <span className={remainingUdharLive > 0 ? 'text-rose-700' : 'text-emerald-700'}>
+                  {mr ? 'उर्वरित' : 'Remaining'} ({formatINR(remainingUdharLive)})
+                </span>
               </span>
             </div>
-          );
-        })()}
+          )}
 
-        <div className="flex items-center justify-between pt-2 border-t border-slate-200">
-          <span className="font-bold text-slate-900">
-            {mr ? 'एकूण:' : 'Total:'} <span className="text-[#0F3D91]">{formatINR(totalSplitAmount)}</span>
-          </span>
-          <div className="flex gap-2">
-            <button type="button" onClick={onClose} className="rounded-lg border border-slate-300 px-3.5 py-1.5 font-semibold cursor-pointer">
-              {mr ? 'रद्द करा' : 'Cancel'}
-            </button>
-            <button
-              type="submit"
-              disabled={submitting}
-              className="rounded-lg bg-[#0F3D91] px-4 py-1.5 font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
-            >
-              {submitting ? (mr ? 'जतन होत आहे...' : 'Saving...') : (mr ? 'व्यवहार जतन करा' : 'Save Transaction')}
-            </button>
+          {mode === 'PAYMENT' && partyId && supplierSummary && (() => {
+            const prevDue = Number(supplierSummary.current_due || 0);
+            const remainingAfter = Number((prevDue - totalSplitAmount).toFixed(2));
+            const isAdvanceCredit = remainingAfter < 0;
+            return (
+              <div
+                className={`rounded-xl border px-3.5 py-2 text-xs flex flex-wrap items-center justify-between gap-2 ${
+                  isAdvanceCredit
+                    ? 'border-blue-300 bg-blue-50 text-blue-950'
+                    : 'border-emerald-200 bg-emerald-50/70 text-emerald-950'
+                }`}
+              >
+                <span className="font-semibold">
+                  {mr ? 'उर्वरित शिल्लक (पेमेंटनंतर)' : 'Remaining Balance After Payment'}
+                </span>
+                <span className="font-mono font-bold">
+                  {mr ? 'आधीची बाकी' : 'Due'} ({formatINR(prevDue)}) − {mr ? 'आता पेमेंट' : 'Paying'} ({formatINR(totalSplitAmount)}) ={' '}
+                  {isAdvanceCredit ? (
+                    <span className="text-[#0F3D91]">
+                      {mr ? 'पुरवठादाराकडे आगाऊ जमा:' : 'Advance Credit with Supplier:'} {formatINR(Math.abs(remainingAfter))}
+                    </span>
+                  ) : (
+                    <span className={remainingAfter > 0 ? 'text-rose-700' : 'text-emerald-700'}>
+                      {mr ? 'उर्वरित बाकी:' : 'Remaining Due:'} {formatINR(remainingAfter)}
+                    </span>
+                  )}
+                </span>
+              </div>
+            );
+          })()}
+
+          <div className="flex items-center justify-between">
+            <span className="font-bold text-slate-900">
+              {mr ? 'एकूण:' : 'Total:'} <span className="text-[#0F3D91]">{formatINR(totalSplitAmount)}</span>
+            </span>
+            <div className="flex gap-2">
+              <button type="button" onClick={onClose} className="rounded-lg border border-slate-300 px-3.5 py-1.5 font-semibold cursor-pointer">
+                {mr ? 'रद्द करा' : 'Cancel'}
+              </button>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="rounded-lg bg-[#0F3D91] px-4 py-1.5 font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
+              >
+                {submitting
+                  ? (mr ? 'जतन होत आहे...' : 'Saving...')
+                  : mode === 'PAYMENT'
+                    ? (mr ? 'पेमेंट जतन करा' : 'Save Payment')
+                    : (mr ? 'व्यवहार जतन करा' : 'Save Transaction')}
+              </button>
+            </div>
           </div>
         </div>
       </form>

@@ -312,8 +312,8 @@ function PosBillingContent({ activeShop }) {
         ]);
         const mergedMap = new Map();
         editingInvoiceUnits.forEach((u) => mergedMap.set(u.id, u));
-        (salesRes.data?.units || []).forEach((u) => mergedMap.set(u.id, u));
-        (availRes.data?.units || []).forEach((u) => mergedMap.set(u.id, u));
+        extractUnitsList(salesRes.data).forEach((u) => mergedMap.set(u.id, u));
+        extractUnitsList(availRes.data).forEach((u) => mergedMap.set(u.id, u));
         setAvailableUnits(Array.from(mergedMap.values()));
       } catch (_err) {
         setAvailableUnits(editingInvoiceUnits);
@@ -659,7 +659,7 @@ function PosBillingContent({ activeShop }) {
     let exact = null;
     try {
       const { data } = await apiClient.get('/sales/available-units', { params: { q } });
-      exact = (data.units || []).find(
+      exact = extractUnitsList(data).find(
         (unit) => String(unit.frame_number || '').trim().toUpperCase() === q
       ) || null;
     } catch (err) {
@@ -717,8 +717,8 @@ function PosBillingContent({ activeShop }) {
     apiClient
       .get('/sales/available-units', { params: { q: cleanFrame } })
       .then(({ data }) => {
-        const match = (data.units || []).find(
-          (u) => u.frame_number.toUpperCase() === cleanFrame
+        const match = extractUnitsList(data).find(
+          (u) => String(u.frame_number || '').toUpperCase() === cleanFrame
         );
         if (match) {
           addUnitToCart(match);
@@ -2335,6 +2335,15 @@ function PosBillingContent({ activeShop }) {
       />
     </div>
   );
+}
+
+function extractUnitsList(payload) {
+  if (!payload) return [];
+  if (Array.isArray(payload)) return payload;
+  if (Array.isArray(payload.units)) return payload.units;
+  if (Array.isArray(payload.data?.units)) return payload.data.units;
+  if (Array.isArray(payload.data)) return payload.data;
+  return [];
 }
 
 export default function PosBillingPage() {
