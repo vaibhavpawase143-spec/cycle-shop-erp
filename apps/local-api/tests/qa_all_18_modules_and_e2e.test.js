@@ -606,6 +606,61 @@ async function main() {
         assert.strictEqual(Number(importedUnit.landing_cost), 12345.67);
         assert.strictEqual(Number(importedUnit.selling_price), 18999);
 
+        // Tolerant case/hyphen SKU matching
+        const rawSkuStr = String(importVariant.sku_code || importVariant.sku);
+        const fuzzySku = rawSkuStr.toLowerCase().replace(/-/g, ' ');
+        const fuzzyImport = await apiReq('POST', '/stock/import-bulk', {
+          token: ownerAToken,
+          body: {
+            rows: [{
+              Cycle_Model_or_SKU: fuzzySku,
+              Frame_Number: `QAT-${qaSuffix}-FUZZY-01`,
+              Quantity: '1',
+              Buy_Price_Total: '11000',
+              Customer_Selling_Price: '15000',
+            }],
+          },
+        });
+        assert.strictEqual(fuzzyImport.status, 201);
+        assert.strictEqual(fuzzyImport.data.inserted_count, 1);
+        assert.deepStrictEqual(fuzzyImport.data.errors, []);
+
+        // Helpful SKU hint on unmatched SKU when auto_create_missing=false
+        const unmatchedImport = await apiReq('POST', '/stock/import-bulk', {
+          token: ownerAToken,
+          body: {
+            rows: [{
+              Cycle_Model_or_SKU: 'NONEXISTENT-XYZ-999',
+              Frame_Number: `QAT-${qaSuffix}-UNMATCHED-01`,
+              Quantity: '1',
+              Buy_Price_Total: '11000',
+              Customer_Selling_Price: '15000',
+            }],
+          },
+        });
+        assert.strictEqual(unmatchedImport.status, 201);
+        assert.strictEqual(unmatchedImport.data.inserted_count, 0);
+        assert.ok(String(unmatchedImport.data.errors[0] || '').includes('Available shop SKUs include:'));
+
+        // auto_create_missing=true creates Master Model & Variant automatically
+        const autoCreateImport = await apiReq('POST', '/stock/import-bulk', {
+          token: ownerAToken,
+          body: {
+            auto_create_missing: true,
+            rows: [{
+              Cycle_Model_or_SKU: `AUTO-MODEL-${qaSuffix}`,
+              Frame_Number: `QAT-${qaSuffix}-AUTOCREATE-01`,
+              Quantity: '1',
+              Buy_Price_Total: '9500',
+              Customer_Selling_Price: '13500',
+            }],
+          },
+        });
+        assert.strictEqual(autoCreateImport.status, 201);
+        assert.strictEqual(autoCreateImport.data.inserted_count, 1);
+        assert.strictEqual(autoCreateImport.data.auto_created_count, 1);
+        assert.deepStrictEqual(autoCreateImport.data.errors, []);
+
         const autoPrefix = `QAT-${qaSuffix}-AUTO-`;
         const valBeforeAuto = await apiReq('GET', '/reports/run/STOCK/stock-valuation', { token: ownerAToken });
         const autoBulk = await apiReq('POST', '/stock/bulk', {

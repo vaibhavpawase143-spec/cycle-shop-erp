@@ -119,6 +119,8 @@ function StockContent({ activeShop }) {
   const [reconcileResult, setReconcileResult] = useState(null);
 
   // Bulk Import
+  const [masterVariants, setMasterVariants] = useState([]);
+  const [autoCreateMissing, setAutoCreateMissing] = useState(false);
   const [bulkRows, setBulkRows] = useState([]);
   const [bulkHeaders, setBulkHeaders] = useState([]);
   const [bulkSummary, setBulkSummary] = useState(null);
@@ -133,7 +135,7 @@ function StockContent({ activeShop }) {
 
   async function loadStockData() {
     try {
-      const [availRes, unitsRes, adjRes] = await Promise.all([
+      const [availRes, unitsRes, adjRes, masterVarRes] = await Promise.all([
         apiClient.get('/stock/available'),
         apiClient.get('/stock/units', {
           params: {
@@ -142,10 +144,12 @@ function StockContent({ activeShop }) {
           },
         }),
         apiClient.get('/stock/adjustments'),
+        apiClient.get('/masters/variants').catch(() => ({ data: { variants: [] } })),
       ]);
       setCanViewCost(availRes.data.can_view_cost);
       setKpis(availRes.data.kpis);
       setVariantSummary(availRes.data.variants || []);
+      setMasterVariants((masterVarRes.data?.variants || []).filter((v) => v.is_active !== false));
       setUnits(unitsRes.data.units || []);
       setAdjustments(adjRes.data.adjustments || []);
 
@@ -338,13 +342,32 @@ function StockContent({ activeShop }) {
           'Customer_Selling_Price',
         ];
 
-    const firstSku = variantSummary[0]?.sku_code || variantSummary[0]?.model_name || 'SKU_HERE';
-    const secondSku = variantSummary[1]?.sku_code || variantSummary[1]?.model_name || firstSku;
+    const sourcePool = masterVariants.length > 0 ? masterVariants : variantSummary;
+    const preferredPool = isEcycle
+      ? [...sourcePool.filter((v) => v.is_electric || v.is_e_cycle), ...sourcePool.filter((v) => !v.is_electric && !v.is_e_cycle)]
+      : sourcePool;
+
+    if (preferredPool.length === 0) {
+      notify(
+        'error',
+        'No cycle models/SKUs found in Masters yet. Load presets in Masters first, or enable "Auto-create missing Model/SKU" before importing.'
+      );
+    }
+
+    const firstVariant = preferredPool[0];
+    const secondVariant = preferredPool[1] || firstVariant;
+    const firstSku = firstVariant?.sku_code || firstVariant?.sku || firstVariant?.model_name || 'DEMO-CYCLE-26T';
+    const secondSku = secondVariant?.sku_code || secondVariant?.sku || secondVariant?.model_name || firstSku;
+    const buy1 = String(Number(firstVariant?.default_purchase_price) || 12000);
+    const sell1 = String(Number(firstVariant?.default_selling_price) || 16500);
+    const buy2 = String(Number(secondVariant?.default_purchase_price) || 12500);
+    const sell2 = String(Number(secondVariant?.default_selling_price) || 17000);
     const prefix = String(firstSku).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 12) || 'CYCLE';
+    const batchTag = String(Date.now()).slice(-4);
     const rows = [
-      [firstSku, `${prefix}-FR-001`, '1', '12000', '16500', ...(isEcycle ? ['BAT-001', 'MOT-001', 'CHG-001'] : [])],
-      [secondSku, `${prefix}-FR-002`, '1', '12500', '17000', ...(isEcycle ? ['BAT-002', 'MOT-002', 'CHG-002'] : [])],
-      [firstSku, '', '10', '12000', '16500', ...(isEcycle ? ['', '', ''] : [])],
+      [firstSku, `${prefix}-FR-${batchTag}1`, '1', buy1, sell1, ...(isEcycle ? [`BAT-${batchTag}1`, `MOT-${batchTag}1`, `CHG-${batchTag}1`] : [])],
+      [secondSku, `${prefix}-FR-${batchTag}2`, '1', buy2, sell2, ...(isEcycle ? [`BAT-${batchTag}2`, `MOT-${batchTag}2`, `CHG-${batchTag}2`] : [])],
+      [firstSku, '', '10', buy1, sell1, ...(isEcycle ? ['', '', ''] : [])],
     ];
     const csv = [headers.join(','), ...rows.map((row) => row.map(csvCell).join(','))].join('\r\n');
     const blob = new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8;' });
@@ -448,7 +471,10 @@ function StockContent({ activeShop }) {
     setBulkImporting(true);
     setBulkFileError('');
     try {
-      const { data } = await apiClient.post('/stock/import-bulk', { rows: bulkRows });
+      const { data } = await apiClient.post('/stock/import-bulk', {
+        rows: bulkRows,
+        auto_create_missing: autoCreateMissing,
+      });
       setBulkSummary(data);
       await loadStockData();
       notify('success', `Imported ${data.inserted_count} opening stock unit(s).`);
@@ -1024,6 +1050,15 @@ function StockContent({ activeShop }) {
                   <li><span className="font-bold text-[#0F3D91]">3.</span> Upload and preview / अपलोड करून तपासा</li>
                 </ol>
               </div>
+
+              <label className="flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50/60 px-3 py-2 text-xs font-semibold text-slate-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoCreateMissing}
+                  onChange={(e) => setAutoCreateMissing(e.target.checked)}
+                />
+                <span>Auto-create missing Model/SKU in Masters if not found</span>
+              </label>
 
               <div>
                 <p className="text-xs font-bold uppercase tracking-wide text-slate-500">2. Upload and preview</p>

@@ -673,6 +673,7 @@ function parseBulkImportAmount(value, fieldName, rowNumber, errors) {
 async function importBulkStock(req, res) {
   const { shop_id: shopId, firm_id: tokenFirmId } = req.user;
   const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+  const autoCreateMissing = Boolean(req.body?.auto_create_missing);
 
   if (rows.length === 0) {
     return res.status(400).json({ error: 'No rows provided for import' });
@@ -684,16 +685,103 @@ async function importBulkStock(req, res) {
     const summary = await withShopRls(shopId, async (client) => {
       const firmId = await resolveDefaultFirmId(client, shopId, tokenFirmId);
       let insertedCount = 0;
+      let autoCreatedCount = 0;
       const skippedDuplicates = [];
       const errors = [];
       const batchSeenFrames = new Set();
+      let cachedSampleSkus = null;
+
+      async function getSampleSkus() {
+        if (cachedSampleSkus !== null) return cachedSampleSkus;
+        const sRes = await client.query(
+          `SELECT COALESCE(NULLIF(cv.sku_code, ''), NULLIF(cv.sku, ''), cm.name) AS label
+           FROM cycle_variants cv
+           JOIN cycle_models cm ON cm.id = cv.model_id
+           WHERE cv.shop_id = $1
+           ORDER BY cv.created_at ASC
+           LIMIT 3`,
+          [shopId]
+        );
+        cachedSampleSkus = sRes.rows.map((r) => r.label).filter(Boolean);
+        return cachedSampleSkus;
+      }
+
+      async function autoCreateVariantForRow(inputLabel, row) {
+        const cleanLabel = String(inputLabel || '').trim();
+        if (!cleanLabel) return null;
+
+        let catRes = await client.query(
+          `SELECT id FROM categories WHERE shop_id = $1 ORDER BY created_at ASC LIMIT 1`,
+          [shopId]
+        );
+        let categoryId = catRes.rows[0]?.id;
+        if (!categoryId) {
+          categoryId = crypto.randomUUID();
+          await client.query(
+            `INSERT INTO categories (id, shop_id, name) VALUES ($1, $2, 'General Cycles')`,
+            [categoryId, shopId]
+          );
+        }
+
+        let compRes = await client.query(
+          `SELECT id FROM companies WHERE shop_id = $1 ORDER BY created_at ASC LIMIT 1`,
+          [shopId]
+        );
+        let companyId = compRes.rows[0]?.id;
+        if (!companyId) {
+          companyId = crypto.randomUUID();
+          await client.query(
+            `INSERT INTO companies (id, shop_id, name) VALUES ($1, $2, 'Showroom Catalog')`,
+            [companyId, shopId]
+          );
+        }
+
+        let brandRes = await client.query(
+          `SELECT id FROM brands WHERE shop_id = $1 ORDER BY created_at ASC LIMIT 1`,
+          [shopId]
+        );
+        let brandId = brandRes.rows[0]?.id;
+        if (!brandId) {
+          brandId = crypto.randomUUID();
+          await client.query(
+            `INSERT INTO brands (id, shop_id, company_id, name) VALUES ($1, $2, $3, 'General')`,
+            [brandId, shopId, companyId]
+          );
+        }
+
+        const isElectric = Boolean(row.battery_no || row.battery_serial || row.motor_no || row.motor_serial || row.charger_no || row.charger_serial);
+        const hsn = String(row.hsn_code || (isElectric ? '87116010' : '87120010')).trim();
+        const modelId = crypto.randomUUID();
+        await client.query(
+          `INSERT INTO cycle_models (id, shop_id, brand_id, category_id, name, is_electric, is_e_cycle, hsn_code)
+           VALUES ($1, $2, $3, $4, $5, $6, $6, $7)`,
+          [modelId, shopId, brandId, categoryId, cleanLabel, isElectric, hsn]
+        );
+
+        const skuVal = cleanLabel.toUpperCase().replace(/\s+/g, '-').slice(0, 60);
+        const varId = crypto.randomUUID();
+        const sellPrice = Number(String(row.selling_price ?? 0).replace(/[₹,\s]/g, '')) || 0;
+        const mrpVal = Number(String(row.mrp ?? sellPrice).replace(/[₹,\s]/g, '')) || sellPrice;
+
+        await client.query(
+          `INSERT INTO cycle_variants (
+             id, shop_id, model_id, sku_code, sku, size, wheel_size, color,
+             default_selling_price, mrp
+           )
+           VALUES ($1, $2, $3, $4, $4, 'STD', 'STD', 'Standard', $5, $6)`,
+          [varId, shopId, modelId, skuVal, sellPrice, mrpVal]
+        );
+        autoCreatedCount += 1;
+        cachedSampleSkus = null;
+        return { id: varId, sku_code: skuVal, auto_created: true };
+      }
 
       async function resolveVariantForRow(row) {
         const cycleModelOrSku = String(row.cycle_model_or_sku || '').trim();
         const rawVariantId = String(row.variant_id || (uuidRegex.test(cycleModelOrSku) ? cycleModelOrSku : '')).trim();
         if (uuidRegex.test(rawVariantId)) {
           const r = await client.query(
-            `SELECT id, sku_code FROM cycle_variants WHERE id = $1 AND shop_id = $2 LIMIT 1`,
+            `SELECT id, COALESCE(sku_code, sku) AS sku_code FROM cycle_variants WHERE id = $1 AND shop_id = $2 LIMIT 1`,
             [rawVariantId, shopId]
           );
           if (r.rows.length > 0) return r.rows[0];
@@ -702,8 +790,13 @@ async function importBulkStock(req, res) {
         const rawSku = String(row.sku || row.sku_code || (!uuidRegex.test(cycleModelOrSku) ? cycleModelOrSku : '')).trim();
         if (rawSku) {
           const r = await client.query(
-            `SELECT id, sku_code FROM cycle_variants
-             WHERE shop_id = $1 AND (LOWER(COALESCE(sku_code, '')) = LOWER($2) OR LOWER(COALESCE(sku, '')) = LOWER($2))
+            `SELECT id, COALESCE(sku_code, sku) AS sku_code FROM cycle_variants
+             WHERE shop_id = $1 AND (
+               LOWER(TRIM(COALESCE(sku_code, ''))) = LOWER($2)
+               OR LOWER(TRIM(COALESCE(sku, ''))) = LOWER($2)
+               OR REGEXP_REPLACE(LOWER(COALESCE(sku_code, '')), '[^a-z0-9]', '', 'g') = REGEXP_REPLACE(LOWER($2), '[^a-z0-9]', '', 'g')
+               OR REGEXP_REPLACE(LOWER(COALESCE(sku, '')), '[^a-z0-9]', '', 'g') = REGEXP_REPLACE(LOWER($2), '[^a-z0-9]', '', 'g')
+             )
              LIMIT 1`,
             [shopId, rawSku]
           );
@@ -713,14 +806,24 @@ async function importBulkStock(req, res) {
         const rawModel = String(row.model_name || row.model || (!uuidRegex.test(cycleModelOrSku) ? cycleModelOrSku : '')).trim();
         if (rawModel) {
           const r = await client.query(
-            `SELECT cv.id, cv.sku_code
+            `SELECT cv.id, COALESCE(cv.sku_code, cv.sku) AS sku_code
              FROM cycle_variants cv
              JOIN cycle_models cm ON cm.id = cv.model_id
-             WHERE cv.shop_id = $1 AND LOWER(cm.name) = LOWER($2)
+             LEFT JOIN brands b ON b.id = cm.brand_id
+             WHERE cv.shop_id = $1 AND (
+               LOWER(TRIM(cm.name)) = LOWER($2)
+               OR LOWER(TRIM(CONCAT_WS(' ', b.name, cm.name))) = LOWER($2)
+               OR REGEXP_REPLACE(LOWER(cm.name), '[^a-z0-9]', '', 'g') = REGEXP_REPLACE(LOWER($2), '[^a-z0-9]', '', 'g')
+               OR REGEXP_REPLACE(LOWER(CONCAT_WS('', b.name, cm.name)), '[^a-z0-9]', '', 'g') = REGEXP_REPLACE(LOWER($2), '[^a-z0-9]', '', 'g')
+             )
              ORDER BY cv.created_at ASC LIMIT 1`,
             [shopId, rawModel]
           );
           if (r.rows.length > 0) return r.rows[0];
+        }
+
+        if (autoCreateMissing && (rawSku || rawModel)) {
+          return autoCreateVariantForRow(rawSku || rawModel, row);
         }
         return null;
       }
@@ -729,7 +832,12 @@ async function importBulkStock(req, res) {
         const row = normalizeBulkImportRow(rows[i]);
         const variant = await resolveVariantForRow(row);
         if (!variant) {
-          errors.push(`Row ${i + 1}: could not match Cycle_Model_or_SKU, variant_id, sku, or model_name`);
+          const inputVal = String(row.cycle_model_or_sku || row.sku || row.sku_code || row.model_name || row.model || row.variant_id || '').trim();
+          const samples = await getSampleSkus();
+          const hint = samples.length > 0
+            ? ` Available shop SKUs include: ${samples.join(', ')}.`
+            : ' Please add/load cycle models in Masters first, or enable "Auto-create missing Model/SKU".';
+          errors.push(`Row ${i + 1}: could not match '${inputVal || '(blank)'}'.${hint}`);
           continue;
         }
 
@@ -841,6 +949,7 @@ async function importBulkStock(req, res) {
 
       return {
         inserted_count: insertedCount,
+        auto_created_count: autoCreatedCount,
         skipped_duplicates: skippedDuplicates,
         errors,
       };
