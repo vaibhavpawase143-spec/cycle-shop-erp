@@ -138,11 +138,27 @@ export default function AppShell({ children }) {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
     try {
-      return localStorage.getItem('cyclepro_sidebar_collapsed') === 'true';
+      const saved = localStorage.getItem('cyclepro_sidebar_collapsed');
+      if (saved === 'true' || saved === 'false') return saved === 'true';
     } catch (_e) {
-      return false;
+      // ignore
     }
+    return typeof window !== 'undefined' ? window.innerWidth < 1280 : false;
   });
+
+  useEffect(() => {
+    const onResize = () => {
+      try {
+        const saved = localStorage.getItem('cyclepro_sidebar_collapsed');
+        if (saved === 'true' || saved === 'false') return;
+      } catch (_e) {
+        // ignore
+      }
+      setSidebarCollapsed(window.innerWidth < 1280);
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   function toggleSidebar() {
     setSidebarCollapsed((prev) => {
@@ -488,9 +504,9 @@ export default function AppShell({ children }) {
   const trialDays = profile?.license?.trial_days_remaining ?? 0;
 
   return (
-    <div className="app-shell-root h-screen overflow-hidden bg-slate-50 flex flex-col">
+    <div className="app-shell-root h-screen overflow-hidden overflow-x-hidden bg-slate-50 flex flex-col">
       {/* Top Header — Single Compact Horizontal Row */}
-      <header className="sticky top-0 shrink-0 z-30 w-full bg-white border-b border-slate-200 px-3 py-1.5 flex flex-nowrap items-center justify-between gap-2">
+      <header className="sticky top-0 shrink-0 z-30 w-full bg-white border-b border-slate-200 px-3 py-1.5 flex flex-wrap lg:flex-nowrap items-center justify-between gap-2">
         <div className="flex flex-nowrap items-center gap-2 min-w-0">
           <div className="flex items-center gap-1.5 shrink-0 min-w-0">
             <button
@@ -1008,7 +1024,7 @@ export default function AppShell({ children }) {
           </div>
         </aside>
 
-        <main ref={mainScrollRef} className="flex-1 min-w-0 h-full overflow-y-auto overflow-x-auto p-6">
+        <main ref={mainScrollRef} className="flex-1 min-w-0 h-full overflow-y-auto overflow-x-hidden p-3 sm:p-4 lg:p-6">
           <div className="max-w-7xl mx-auto">
             {typeof children === 'function'
               ? children({ profile, activeShop, activeFirm, reloadProfile: loadProfile, refreshSyncStatus })

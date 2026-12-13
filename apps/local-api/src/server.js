@@ -141,9 +141,10 @@ async function startServer() {
     process.exit(1);
   }
 
+  const HOST = process.env.API_HOST || '127.0.0.1';
   return new Promise((resolve) => {
-    const server = app.listen(PORT, () => {
-      console.log(`CyclePro local-api listening on port ${PORT}`);
+    const server = app.listen(PORT, HOST, () => {
+      console.log(`CyclePro local-api listening on http://${HOST}:${PORT}`);
       startAutoUpdaterScheduler();
       startVpsBackupScheduler();
       resolve(server);

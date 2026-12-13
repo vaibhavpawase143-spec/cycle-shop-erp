@@ -122,10 +122,10 @@ export default function QuickAddModelModal({ isOpen, onClose, onCreated }) {
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden"
+        className="w-full max-w-xl max-h-[90vh] flex flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-3.5">
+        <div className="shrink-0 flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-3.5">
           <div className="flex items-center gap-2">
             <Plus className="h-4 w-4 text-[#0F3D91]" />
             <h3 className="text-sm font-bold text-slate-900">Quick Add Cycle Model (7-Column Master)</h3>
@@ -139,7 +139,7 @@ export default function QuickAddModelModal({ isOpen, onClose, onCreated }) {
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-3.5 p-5">
+        <form onSubmit={handleSubmit} className="space-y-3.5 p-5 overflow-y-auto">
           {error && (
             <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
               {error}

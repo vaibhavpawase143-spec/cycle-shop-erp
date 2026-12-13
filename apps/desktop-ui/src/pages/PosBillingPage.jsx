@@ -1216,10 +1216,10 @@ function PosBillingContent({ activeShop }) {
       <form
         ref={formRef}
         onSubmit={handleSaveInvoice}
-        className="grid grid-cols-1 lg:grid-cols-12 gap-4 text-xs items-start"
+        className="grid grid-cols-1 min-[1180px]:grid-cols-12 gap-4 text-xs items-start"
       >
         {/* Left 8 Cols: Customer Bar + Inline Billing Cart */}
-        <div className="lg:col-span-8 space-y-4">
+        <div className="min-[1180px]:col-span-8 space-y-4 min-w-0">
           {/* Customer Details */}
           <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
             <div className="space-y-2 relative">
@@ -1950,7 +1950,7 @@ function PosBillingContent({ activeShop }) {
         </div>
 
         {/* Right 4 Cols: Totals & Split Payment Settlement */}
-        <div className="lg:col-span-4 space-y-4">
+        <div className="min-[1180px]:col-span-4 space-y-4 min-w-0">
           <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
             <h3 className="font-bold text-slate-900 flex items-center gap-1.5">
               <CreditCard className="w-4 h-4 text-[#0F3D91]" />

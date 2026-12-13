@@ -3,7 +3,15 @@ const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
 const { spawn, execFileSync } = require('child_process');
-const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, screen, shell } = require('electron');
+
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.cyclepro.erp');
+}
+app.commandLine.appendSwitch('disable-gpu-sandbox');
+if (process.env.CYCLEPRO_DISABLE_GPU === '1') {
+  app.disableHardwareAcceleration();
+}
 
 let mainWindow = null;
 let apiProcess = null;
@@ -358,19 +366,35 @@ async function startNormalApp(userDataDir) {
   }
 }
 
-function createWindow() {
+function createWindow(userDataDir = getUserDataDir()) {
+  const { workAreaSize } = screen.getPrimaryDisplay();
+  const winWidth = Math.min(1440, Math.max(1024, workAreaSize.width));
+  const winHeight = Math.min(900, Math.max(680, workAreaSize.height));
+
   mainWindow = new BrowserWindow({
-    width: 1366,
-    height: 840,
-    minWidth: 1100,
-    minHeight: 700,
+    width: winWidth,
+    height: winHeight,
+    minWidth: 1024,
+    minHeight: 680,
     title: 'CyclePro ERP — Tech Vision',
     autoHideMenuBar: true,
+    backgroundColor: '#f8fafc',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
     },
+  });
+
+  if (workAreaSize.width <= 1366) {
+    mainWindow.maximize();
+  }
+
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    appendLog(userDataDir, `Renderer process gone (${details?.reason || 'unknown'}); reloading window.`);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.reload();
+    }
   });
 
   if (app.isPackaged) {
@@ -399,6 +423,14 @@ ipcMain.handle('open-user-manual', async () => {
   const errMsg = await shell.openPath(manualPath);
   if (errMsg) return { ok: false, error: errMsg };
   return { ok: true, path: manualPath };
+});
+
+app.on('child-process-gone', (_event, details) => {
+  const userDataDir = getUserDataDir();
+  appendLog(userDataDir, `Child process gone: ${details?.type || 'unknown'} (${details?.reason || 'unknown'})`);
+  if (details?.type === 'GPU' && details?.reason !== 'clean-exit' && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.reload();
+  }
 });
 
 app.whenReady().then(() => {

@@ -63,6 +63,7 @@
           "arch": ["x64"]
         }
       ],
+      "requestedExecutionLevel": "asInvoker",
       "artifactName": "CyclePro-ERP.exe"
     },
     "portable": {
