@@ -1277,9 +1277,9 @@ async function getSalesInvoiceById({ shopId, invoiceId }) {
     // Single query using JOIN + correlated json_agg (zero N+1 queries)
     const res = await client.query(
       `SELECT si.*,
-              ${custNameExpr} AS customer_name,
-              ${custMobExpr} AS customer_mobile,
-              c.address AS customer_address,
+              COALESCE(NULLIF(si.delivery_details_json->>'customer_name_snapshot', ''), ${custNameExpr}) AS customer_name,
+              COALESCE(NULLIF(si.delivery_details_json->>'customer_mobile_snapshot', ''), ${custMobExpr}) AS customer_mobile,
+              COALESCE(NULLIF(si.delivery_details_json->>'customer_address_snapshot', ''), c.address) AS customer_address,
               COALESCE(c.city, c.village_city) AS customer_city,
               c.state AS customer_state,
               c.state_code AS customer_state_code,
@@ -1299,9 +1299,19 @@ async function getSalesInvoiceById({ shopId, invoiceId }) {
               sh.logo_url AS shop_logo_url,
               sh.gstin AS shop_gstin,
               sh.custom_bill_fields,
-              COALESCE(u.full_name, u.username, '') AS salesman_name,
-              f.legal_name AS firm_legal_name,
-              f.trade_name AS firm_trade_name,
+              COALESCE(NULLIF(si.delivery_details_json->>'salesman_name', ''), COALESCE(u.full_name, u.username, '')) AS salesman_name,
+              CASE
+                WHEN LOWER(TRIM(COALESCE(f.legal_name, ''))) IN ('', 'demo', 'demo cycle works', 'demo cycle mart')
+                  AND LOWER(TRIM(COALESCE(sh.name, ''))) NOT IN ('', 'demo', 'demo cycle works', 'demo cycle mart')
+                THEN COALESCE(sh.legal_name, sh.name)
+                ELSE COALESCE(f.legal_name, sh.legal_name, sh.name)
+              END AS firm_legal_name,
+              CASE
+                WHEN LOWER(TRIM(COALESCE(f.trade_name, f.legal_name, ''))) IN ('', 'demo', 'demo cycle works', 'demo cycle mart')
+                  AND LOWER(TRIM(COALESCE(sh.name, ''))) NOT IN ('', 'demo', 'demo cycle works', 'demo cycle mart')
+                THEN sh.name
+                ELSE COALESCE(f.trade_name, f.legal_name, sh.name)
+              END AS firm_trade_name,
               f.gst_registration_type AS firm_gst_type,
               f.gstin AS firm_gstin,
               f.pan AS firm_pan,
@@ -1379,7 +1389,10 @@ async function getSalesInvoiceById({ shopId, invoiceId }) {
        FROM sales_invoices si
        JOIN customers c ON c.id = si.customer_id
        JOIN shops sh ON sh.id = si.shop_id
-       JOIN firms f ON f.id = si.firm_id
+       LEFT JOIN firms f ON f.id = COALESCE(
+         si.firm_id,
+         (SELECT firm_id FROM shop_firm_map WHERE shop_id = si.shop_id ORDER BY is_default DESC LIMIT 1)
+       )
        LEFT JOIN users u ON u.id = si.created_by
        WHERE si.id = $1 AND si.shop_id = $2
        LIMIT 1`,
@@ -2031,6 +2044,128 @@ async function saveTemplate({ shopId, userId, payload, ipAddress, deviceId }) {
   });
 }
 
+async function applyCustomerEditUpdates(client, { shopId, firmId, inv, payload }) {
+  const editName = String(
+    payload.customer_name !== undefined
+      ? payload.customer_name
+      : payload.new_customer?.full_name || payload.new_customer?.name || ''
+  ).trim();
+  const editMobile = String(
+    payload.customer_mobile !== undefined
+      ? payload.customer_mobile
+      : payload.new_customer?.mobile || payload.new_customer?.phone || ''
+  ).trim();
+  const editAddress =
+    payload.customer_address !== undefined
+      ? String(payload.customer_address || '').trim()
+      : payload.new_customer?.address !== undefined
+        ? String(payload.new_customer.address || '').trim()
+        : undefined;
+  const editSalesman = payload.salesman_name !== undefined ? String(payload.salesman_name || '').trim() : undefined;
+
+  let nextCustomer = null;
+
+  if (payload.customer_id && payload.customer_id !== inv.customer_id) {
+    nextCustomer = await resolveOrCreateCustomer(client, {
+      shopId,
+      firmId,
+      customerId: payload.customer_id,
+      newCustomer: null,
+      isWalkin: false,
+    });
+  } else if (payload.is_walkin === true && !editName && !editMobile) {
+    nextCustomer = await resolveOrCreateCustomer(client, {
+      shopId,
+      firmId,
+      customerId: null,
+      newCustomer: null,
+      isWalkin: true,
+    });
+  } else if (editName || editMobile || editAddress !== undefined) {
+    const currRes = await client.query(`SELECT * FROM customers WHERE id = $1 AND shop_id = $2 LIMIT 1`, [
+      inv.customer_id,
+      shopId,
+    ]);
+    const currCust = currRes.rows[0];
+    const isCurrentWalkin = Boolean(currCust?.is_walkin) || /^walk-?in customer$/i.test(String(currCust?.full_name || currCust?.name || '').trim());
+
+    if (currCust && !isCurrentWalkin) {
+      const currentMob = String(currCust.mobile || currCust.phone || '').trim();
+      if (editMobile && editMobile !== currentMob) {
+        const otherRes = await client.query(
+          `SELECT * FROM customers WHERE shop_id = $1 AND (mobile = $2 OR phone = $2) AND id != $3 LIMIT 1`,
+          [shopId, editMobile, currCust.id]
+        );
+        if (otherRes.rows.length > 0) {
+          nextCustomer = otherRes.rows[0];
+        }
+      }
+
+      const targetId = nextCustomer ? nextCustomer.id : currCust.id;
+      const updCust = await client.query(
+        `UPDATE customers
+         SET name = COALESCE(NULLIF($1, ''), name),
+             full_name = COALESCE(NULLIF($1, ''), full_name),
+             phone = COALESCE(NULLIF($2, ''), phone),
+             mobile = COALESCE(NULLIF($2, ''), mobile),
+             address = CASE WHEN $3::text IS NOT NULL THEN NULLIF($3::text, '') ELSE address END,
+             updated_at = NOW()
+         WHERE id = $4 AND shop_id = $5
+         RETURNING *`,
+        [editName || null, editMobile || null, editAddress !== undefined ? editAddress : null, targetId, shopId]
+      );
+      nextCustomer = updCust.rows[0] || nextCustomer || currCust;
+    } else if (editName && !/^walk-?in customer$/i.test(editName)) {
+      nextCustomer = await resolveOrCreateCustomer(client, {
+        shopId,
+        firmId,
+        customerId: null,
+        newCustomer: {
+          full_name: editName,
+          mobile: editMobile || null,
+          address: editAddress || null,
+        },
+        isWalkin: false,
+      });
+    } else if (editMobile) {
+      nextCustomer = await resolveOrCreateCustomer(client, {
+        shopId,
+        firmId,
+        customerId: null,
+        newCustomer: {
+          full_name: editName || 'Customer',
+          mobile: editMobile,
+          address: editAddress || null,
+        },
+        isWalkin: false,
+      });
+    } else {
+      nextCustomer = currCust || { id: inv.customer_id };
+    }
+  } else {
+    const currRes = await client.query(`SELECT * FROM customers WHERE id = $1 AND shop_id = $2 LIMIT 1`, [
+      inv.customer_id,
+      shopId,
+    ]);
+    nextCustomer = currRes.rows[0] || { id: inv.customer_id };
+  }
+
+  const prevDelivery = inv.delivery_details_json && typeof inv.delivery_details_json === 'object' ? inv.delivery_details_json : {};
+  const nextDelivery = { ...prevDelivery };
+  if (editName) nextDelivery.customer_name_snapshot = editName;
+  else if (nextCustomer?.full_name || nextCustomer?.name) {
+    nextDelivery.customer_name_snapshot = nextCustomer.full_name || nextCustomer.name;
+  }
+  if (editMobile) nextDelivery.customer_mobile_snapshot = editMobile;
+  else if (nextCustomer?.mobile || nextCustomer?.phone) {
+    nextDelivery.customer_mobile_snapshot = nextCustomer.mobile || nextCustomer.phone;
+  }
+  if (editAddress !== undefined) nextDelivery.customer_address_snapshot = editAddress;
+  if (editSalesman !== undefined) nextDelivery.salesman_name = editSalesman;
+
+  return { nextCustomer, nextDelivery };
+}
+
 async function updateSalesInvoice({ shopId, userId, invoiceId, payload = {}, ipAddress, deviceId }) {
   const fullUpdated = await withShopRls(shopId, async (client) => {
     const invRes = await client.query(
@@ -2050,7 +2185,13 @@ async function updateSalesInvoice({ shopId, userId, invoiceId, payload = {}, ipA
 
     // Lightweight update path (backward compatible when items are omitted)
     if (!hasFullItems) {
-      const nextCustomerId = payload.customer_id || inv.customer_id;
+      const { nextCustomer, nextDelivery } = await applyCustomerEditUpdates(client, {
+        shopId,
+        firmId: inv.firm_id,
+        inv,
+        payload,
+      });
+      const nextCustomerId = nextCustomer?.id || payload.customer_id || inv.customer_id;
       const nextDiscount =
         payload.discount_amount !== undefined ? Math.max(0, toNumber(payload.discount_amount)) : toNumber(inv.discount_amount);
       const nextNotes = payload.notes !== undefined ? String(payload.notes || '').trim() || null : inv.notes;
@@ -2156,9 +2297,10 @@ async function updateSalesInvoice({ shopId, userId, invoiceId, payload = {}, ipA
              balance_amount = $5,
              payment_status = $6,
              notes = $7,
+             delivery_details_json = $8::jsonb,
              updated_at = NOW(),
              sync_status = 'PENDING'
-         WHERE id = $8 AND shop_id = $9
+         WHERE id = $9 AND shop_id = $10
          RETURNING *`,
         [
           nextCustomerId,
@@ -2168,6 +2310,7 @@ async function updateSalesInvoice({ shopId, userId, invoiceId, payload = {}, ipA
           nextBalance,
           nextPayStatus,
           nextNotes,
+          JSON.stringify(nextDelivery),
           invoiceId,
           shopId,
         ]
@@ -2278,23 +2421,13 @@ async function updateSalesInvoice({ shopId, userId, invoiceId, payload = {}, ipA
       customFieldValues[field.id] = String(value).trim();
     }
 
-    // Resolve customer (keep existing if neither customer_id, new_customer, nor is_walkin is supplied)
-    let nextCustomer;
-    if (payload.customer_id || payload.new_customer || payload.is_walkin === true) {
-      nextCustomer = await resolveOrCreateCustomer(client, {
-        shopId,
-        firmId: firm.id,
-        customerId: payload.customer_id || null,
-        newCustomer: payload.new_customer || null,
-        isWalkin: payload.is_walkin === true && !payload.customer_id && !payload.new_customer,
-      });
-    } else {
-      const custRes = await client.query(`SELECT * FROM customers WHERE id = $1 AND shop_id = $2 LIMIT 1`, [
-        inv.customer_id,
-        shopId,
-      ]);
-      nextCustomer = custRes.rows[0] || { id: inv.customer_id, state: shopRow.state };
-    }
+    // Resolve customer & snapshot overrides
+    const { nextCustomer, nextDelivery } = await applyCustomerEditUpdates(client, {
+      shopId,
+      firmId: firm.id,
+      inv,
+      payload,
+    });
 
     // 1. Restore previous stock units linked to this invoice
     const oldItemsRes = await client.query(
@@ -2537,9 +2670,10 @@ async function updateSalesInvoice({ shopId, userId, invoiceId, payload = {}, ipA
            payment_status = $20,
            custom_field_values = $21::jsonb,
            notes = $22,
+           delivery_details_json = $23::jsonb,
            updated_at = NOW(),
            sync_status = 'PENDING'
-       WHERE id = $23 AND shop_id = $24
+       WHERE id = $24 AND shop_id = $25
        RETURNING *`,
       [
         firm.id,
@@ -2564,6 +2698,7 @@ async function updateSalesInvoice({ shopId, userId, invoiceId, payload = {}, ipA
         calc.payment_status,
         JSON.stringify(customFieldValues),
         nextNotes,
+        JSON.stringify(nextDelivery),
         invoiceId,
         shopId,
       ]

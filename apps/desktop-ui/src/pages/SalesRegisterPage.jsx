@@ -72,6 +72,10 @@ function SalesRegisterContent({ activeShop }) {
   // Update Bill & Dual-Confirmation Delete Bill
   const [editInvoice, setEditInvoice] = useState(null);
   const [editForm, setEditForm] = useState({
+    customer_name: '',
+    customer_mobile: '',
+    customer_address: '',
+    salesman_name: '',
     discount_amount: '',
     cash_amount: '',
     upi_amount: '',
@@ -666,6 +670,10 @@ function SalesRegisterContent({ activeShop }) {
               e.preventDefault();
               try {
                 await apiClient.put(`/sales/invoices/${editInvoice.id}`, {
+                  customer_name: editForm.customer_name,
+                  customer_mobile: editForm.customer_mobile,
+                  customer_address: editForm.customer_address,
+                  salesman_name: editForm.salesman_name,
                   discount_amount: Number(editForm.discount_amount || 0),
                   payment_splits: {
                     cash_amount: Number(editForm.cash_amount || 0),
@@ -686,6 +694,44 @@ function SalesRegisterContent({ activeShop }) {
             <h3 className="text-base font-bold text-slate-900">
               Update Bill — {editInvoice.invoice_no || editInvoice.invoice_number}
             </h3>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Customer Name</label>
+                <input
+                  type="text"
+                  value={editForm.customer_name}
+                  onChange={(e) => setEditForm({ ...editForm, customer_name: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Mobile</label>
+                <input
+                  type="text"
+                  value={editForm.customer_mobile}
+                  onChange={(e) => setEditForm({ ...editForm, customer_mobile: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Address</label>
+                <input
+                  type="text"
+                  value={editForm.customer_address}
+                  onChange={(e) => setEditForm({ ...editForm, customer_address: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Salesman</label>
+                <input
+                  type="text"
+                  value={editForm.salesman_name}
+                  onChange={(e) => setEditForm({ ...editForm, salesman_name: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                />
+              </div>
+            </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">{t.discount}</label>

@@ -350,6 +350,23 @@ async function updateFirm(req, res) {
       );
 
       const updated = updateRes.rows[0];
+
+      const defaultMapRes = await client.query(
+        `SELECT is_default FROM shop_firm_map WHERE shop_id = $1 AND firm_id = $2 LIMIT 1`,
+        [shopId, id]
+      );
+      if (defaultMapRes.rows[0]?.is_default && updated.legal_name) {
+        await client.query(
+          `UPDATE shops
+           SET name = $1,
+               legal_name = $1,
+               updated_at = NOW()
+           WHERE id = $2
+             AND LOWER(TRIM(COALESCE(name, ''))) IN ('', 'demo', 'demo cycle works', 'demo cycle mart')`,
+          [updated.legal_name, shopId]
+        );
+      }
+
       await client.query(
         `INSERT INTO sync_queue (id, shop_id, entity_type, entity_id, operation, payload, status)
          VALUES ($1, $2, 'firms', $3, 'UPDATE', $4::jsonb, 'PENDING')`,

@@ -1020,10 +1020,22 @@ async function convertTrialToRegistered(req, res) {
                address = COALESCE(NULLIF($4, ''), address),
                gstin = COALESCE($5, gstin),
                updated_at = NOW()
-           WHERE owner_id = $6 AND legal_name IN ('Demo Cycle Works', 'Demo Cycle Mart')`,
-          [cleanName, String(state).trim(), stateCode, cleanAddress, cleanGstin, ownerId]
+           WHERE (
+             id IN (SELECT firm_id FROM shop_firm_map WHERE shop_id = $7 AND is_default = TRUE)
+             OR (owner_id = $6 AND LOWER(TRIM(COALESCE(legal_name, ''))) IN ('demo', 'demo cycle works', 'demo cycle mart'))
+           )`,
+          [cleanName, String(state).trim(), stateCode, cleanAddress, cleanGstin, ownerId, shopId]
         );
       }
+
+      const firmsRes = await client.query(
+        `SELECT f.*, sfm.is_default
+         FROM firms f
+         JOIN shop_firm_map sfm ON sfm.firm_id = f.id
+         WHERE sfm.shop_id = $1
+         ORDER BY sfm.is_default DESC, f.created_at ASC`,
+        [shopId]
+      );
 
       return {
         shop: {
@@ -1031,6 +1043,7 @@ async function convertTrialToRegistered(req, res) {
           owner_name: cleanOwnerName || updatedUser?.full_name || 'Owner',
         },
         user: updatedUser,
+        firms: firmsRes.rows,
       };
     });
     if (!result) return res.status(404).json({ error: 'Shop not found' });
@@ -1045,6 +1058,7 @@ async function convertTrialToRegistered(req, res) {
     return res.json({
       shop: result.shop,
       active_shop: result.shop,
+      firms: result.firms,
       user: result.user,
       token: refreshedToken,
     });

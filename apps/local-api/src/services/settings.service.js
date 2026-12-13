@@ -708,6 +708,48 @@ async function updateShopProfile({ shopId, userId, payload, ipAddress, deviceId 
 
     const updated = upd.rows[0];
 
+    await client.query(
+      `UPDATE firms
+       SET legal_name = $1,
+           trade_name = $2,
+           address = COALESCE(NULLIF($3, ''), address),
+           state = $4,
+           state_code = $5,
+           gstin = COALESCE($6, gstin),
+           pan = COALESCE($7, pan),
+           pan_number = COALESCE($7, pan_number),
+           aadhar_number = COALESCE($8, aadhar_number),
+           updated_at = NOW()
+       WHERE id IN (SELECT firm_id FROM shop_firm_map WHERE shop_id = $9 AND is_default = TRUE)
+         AND (
+           LOWER(TRIM(COALESCE(legal_name, ''))) IN ('', 'demo', 'demo cycle works', 'demo cycle mart')
+           OR LOWER(TRIM(COALESCE(legal_name, ''))) = LOWER(TRIM(COALESCE($10, '')))
+           OR LOWER(TRIM(COALESCE(legal_name, ''))) = LOWER(TRIM(COALESCE($11, '')))
+         )`,
+      [
+        shopName,
+        String(payload.legal_name || shopName).trim(),
+        payload.address ? String(payload.address).trim() : null,
+        state,
+        stateCode,
+        gstin,
+        panNumber,
+        aadharNumber,
+        shopId,
+        oldRow.name || '',
+        oldRow.legal_name || '',
+      ]
+    );
+
+    const firmsRes = await client.query(
+      `SELECT f.*, sfm.is_default
+       FROM firms f
+       JOIN shop_firm_map sfm ON sfm.firm_id = f.id
+       WHERE sfm.shop_id = $1
+       ORDER BY sfm.is_default DESC, f.created_at ASC`,
+      [shopId]
+    );
+
     await enqueueSync(client, {
       shopId,
       entityType: 'shops',
@@ -728,7 +770,7 @@ async function updateShopProfile({ shopId, userId, payload, ipAddress, deviceId 
       deviceId,
     });
 
-    return { shop_profile: updated };
+    return { shop_profile: updated, shop: updated, firms: firmsRes.rows };
   });
 }
 

@@ -1426,6 +1426,40 @@ async function main() {
     );
 
     await recordCase(
+      'TC-M09-SYNC-P',
+      'M9: Invoice Firm Sync & Customer Edit',
+      'Positive',
+      'Verify shop/firm name update reflects on GET /sales/invoices/:id (no demo fallback) and PUT /sales/invoices/:id updates customer_name immediately',
+      'Invoice header firm_legal_name matches updated shop name; customer_name updated on GET /sales/invoices/:id',
+      async () => {
+        const nextShopName = `Kulkarni Cycle Hub ${qaSuffix}`;
+        const shopUpd = await apiReq('PUT', '/settings/shop-profile', {
+          token: ownerAToken,
+          body: { shop_name: nextShopName, state: 'Maharashtra' },
+        });
+        assert.strictEqual(shopUpd.status, 200, `Shop update failed: ${JSON.stringify(shopUpd.data)}`);
+
+        const editedCustName = `Updated Buyer ${qaSuffix}`;
+        const custEdit = await apiReq('PUT', `/sales/invoices/${e2eInvoiceId}`, {
+          token: ownerAToken,
+          body: {
+            customer_name: editedCustName,
+            salesman_name: 'Suresh Sales',
+          },
+        });
+        assert.strictEqual(custEdit.status, 200, `Customer edit failed: ${JSON.stringify(custEdit.data)}`);
+
+        const invAfter = await apiReq('GET', `/sales/invoices/${e2eInvoiceId}`, { token: ownerAToken });
+        assert.strictEqual(invAfter.status, 200);
+        assert.strictEqual(invAfter.data.invoice.shop_name, nextShopName);
+        assert.notStrictEqual(String(invAfter.data.invoice.firm_legal_name || '').toLowerCase(), 'demo');
+        assert.strictEqual(invAfter.data.invoice.customer_name, editedCustName);
+        assert.strictEqual(invAfter.data.invoice.salesman_name, 'Suresh Sales');
+        return `Shop=${invAfter.data.invoice.shop_name}, Firm=${invAfter.data.invoice.firm_legal_name}, Customer=${invAfter.data.invoice.customer_name}`;
+      }
+    );
+
+    await recordCase(
       'TC-M09-EDIT-N',
       'M9: Full Atomic Invoice Edit',
       'Negative',

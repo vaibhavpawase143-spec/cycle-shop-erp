@@ -78,6 +78,12 @@ function PosBillingContent({ activeShop }) {
 
   // Customer selection / Walk-in / Quick Create
   const [customerMode, setCustomerMode] = useState('walkin'); // 'walkin' | 'existing' | 'new'
+  const [editCustomerDetails, setEditCustomerDetails] = useState({
+    customer_name: '',
+    customer_mobile: '',
+    customer_address: '',
+    salesman_name: '',
+  });
   const [customerQuery, setCustomerQuery] = useState('');
   const [customerOptions, setCustomerOptions] = useState([]);
   const [customerSearchLoading, setCustomerSearchLoading] = useState(false);
@@ -212,6 +218,12 @@ function PosBillingContent({ activeShop }) {
           setSelectedCustomer(null);
           setCustomerQuery('');
         }
+        setEditCustomerDetails({
+          customer_name: inv.customer_name || '',
+          customer_mobile: inv.customer_mobile || '',
+          customer_address: inv.customer_address || '',
+          salesman_name: inv.salesman_name || '',
+        });
 
         const invItems = Array.isArray(inv.items) ? inv.items : [];
         if (invItems.length > 0) {
@@ -844,7 +856,14 @@ function PosBillingContent({ activeShop }) {
       };
 
       if (isEditMode) {
-        await apiClient.put(`/sales/invoices/${editInvoiceId}`, payload);
+        const editPayload = {
+          ...payload,
+          customer_name: editCustomerDetails.customer_name?.trim() || undefined,
+          customer_mobile: editCustomerDetails.customer_mobile?.trim() || undefined,
+          customer_address: editCustomerDetails.customer_address,
+          salesman_name: editCustomerDetails.salesman_name,
+        };
+        await apiClient.put(`/sales/invoices/${editInvoiceId}`, editPayload);
         pushToast({
           type: 'success',
           title: language === 'mr' ? 'बिल अपडेट झाले!' : 'Invoice Updated!',
@@ -1357,6 +1376,59 @@ function PosBillingContent({ activeShop }) {
                     ? 'वॉक-इन ग्राहकासाठी रिकामे सोडा किंवा जुन्या ग्राहकासाठी क्लिक/टाइप करा.'
                     : 'Leave blank for a Walk-in Customer, or click/type above to pick an existing customer or add a new one.'}
                 </p>
+              )}
+
+              {isEditMode && (
+                <div className="mt-2 grid grid-cols-1 gap-2 rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 sm:grid-cols-2">
+                  <div>
+                    <label className="block text-[10px] font-semibold uppercase text-slate-600 mb-0.5">
+                      {language === 'mr' ? 'ग्राहकाचे नाव (संपादित करा)' : 'Edit Customer Name'}
+                    </label>
+                    <input
+                      type="text"
+                      value={editCustomerDetails.customer_name}
+                      onChange={(e) => setEditCustomerDetails({ ...editCustomerDetails, customer_name: e.target.value })}
+                      placeholder="Customer Name"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-semibold uppercase text-slate-600 mb-0.5">
+                      {language === 'mr' ? 'मोबाईल क्र. (संपादित करा)' : 'Edit Mobile Number'}
+                    </label>
+                    <input
+                      type="text"
+                      value={editCustomerDetails.customer_mobile}
+                      onChange={(e) => setEditCustomerDetails({ ...editCustomerDetails, customer_mobile: e.target.value })}
+                      placeholder="Mobile Number"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-semibold uppercase text-slate-600 mb-0.5">
+                      {language === 'mr' ? 'पत्ता' : 'Edit Address'}
+                    </label>
+                    <input
+                      type="text"
+                      value={editCustomerDetails.customer_address}
+                      onChange={(e) => setEditCustomerDetails({ ...editCustomerDetails, customer_address: e.target.value })}
+                      placeholder="Customer Address"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-semibold uppercase text-slate-600 mb-0.5">
+                      {language === 'mr' ? 'सेल्समन नाव' : 'Salesman Name'}
+                    </label>
+                    <input
+                      type="text"
+                      value={editCustomerDetails.salesman_name}
+                      onChange={(e) => setEditCustomerDetails({ ...editCustomerDetails, salesman_name: e.target.value })}
+                      placeholder="Salesman Name"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                </div>
               )}
             </div>
           </div>

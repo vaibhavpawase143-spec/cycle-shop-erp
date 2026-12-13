@@ -74,12 +74,6 @@ function LogoBadge({ logoUrl, firmName, accentColor, compact = false }) {
       />
     );
   }
-  const initials = String(firmName || 'CP')
-    .trim()
-    .split(/\s+/)
-    .slice(0, 2)
-    .map((w) => w[0]?.toUpperCase() || '')
-    .join('') || 'CP';
   return (
     <div
       style={{
@@ -91,13 +85,26 @@ function LogoBadge({ logoUrl, firmName, accentColor, compact = false }) {
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        fontWeight: 800,
-        fontSize: compact ? '13px' : '16px',
-        letterSpacing: '0.5px',
         flexShrink: 0,
       }}
+      title={firmName}
     >
-      {initials}
+      <svg
+        width={compact ? 22 : 28}
+        height={compact ? 22 : 28}
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-label="Cycle Showroom Emblem"
+      >
+        <circle cx="5.5" cy="17.5" r="3.5" />
+        <circle cx="18.5" cy="17.5" r="3.5" />
+        <path d="M15 6a1 1 0 1 0 0-2 1 1 0 0 0 0 2zm-3 11.5V14l-3-3 4-3 2 3h2" />
+        <path d="M5.5 17.5L9 11h5l4.5 6.5" />
+      </svg>
     </div>
   );
 }
@@ -171,15 +178,25 @@ export default function DynamicInvoiceRenderer({
   const layoutStyle = normalizedTpl.layout_style || 'CLASSIC_BOXED';
   const cfg = normalizedTpl.config_json;
   const { branding, header_fields, customer_fields, columns, footer } = cfg;
+  const isNonGstBill =
+    String(invoice?.billing_mode || invoice?.bill_type || '').toUpperCase() === 'NON_GST' ||
+    (String(invoice?.firm_gst_type || '').toUpperCase() === 'NON_GST' && Number(invoice?.gst_amount || 0) === 0);
+
   const defaultInvoiceTitles = {
     'TAX INVOICE': labels.taxInvoice,
+    'RETAIL INVOICE': isMarathi ? 'किरकोळ बिल' : 'RETAIL INVOICE',
     'CASH / CREDIT MEMO': labels.cashCreditMemo,
     'RETAIL CASH RECEIPT': labels.retailCashReceipt,
   };
-  const configuredTitle = header_fields.invoice_title || labels.taxInvoice;
+  const rawConfiguredTitle = header_fields.invoice_title || '';
+  const configuredTitle =
+    isNonGstBill && (!rawConfiguredTitle || String(rawConfiguredTitle).trim().toUpperCase() === 'TAX INVOICE')
+      ? 'RETAIL INVOICE'
+      : rawConfiguredTitle || labels.taxInvoice;
   const invoiceTitle = isMarathi
     ? defaultInvoiceTitles[String(configuredTitle).trim().toUpperCase()] || configuredTitle
     : configuredTitle;
+  const nonGstAmountLabel = isMarathi ? 'रक्कम (₹)' : 'AMOUNT (₹)';
   const columnLabels = {
     sr_no: labels.serialNumber,
     description: labels.item,
@@ -190,13 +207,14 @@ export default function DynamicInvoiceRenderer({
     qty: labels.quantity,
     rate: labels.rate,
     discount: labels.discountShort,
-    taxable_value: labels.taxable,
+    taxable_value: isNonGstBill ? nonGstAmountLabel : labels.taxable,
     gst_split: labels.gst,
     line_total: labels.amount,
   };
-  const getColumnLabel = (key, configuredLabel) => (
-    isMarathi ? columnLabels[key] || configuredLabel : configuredLabel || columnLabels[key]
-  );
+  const getColumnLabel = (key, configuredLabel) => {
+    if (isNonGstBill && key === 'taxable_value') return nonGstAmountLabel;
+    return isMarathi ? columnLabels[key] || configuredLabel : configuredLabel || columnLabels[key];
+  };
   const invoiceTypeTranslations = {
     RETAIL: labels.retailBill,
     TAX_INVOICE: labels.taxInvoice,
@@ -229,7 +247,12 @@ export default function DynamicInvoiceRenderer({
   const isA5 = paperSize === 'A5';
   const isVyapari = layoutStyle === 'TRADITIONAL_VYAPARI';
 
-  const firmName = invoice?.firm_legal_name || invoice?.shop_legal_name || invoice?.shop_name || 'CyclePro Showroom';
+  const firmName =
+    [invoice?.firm_legal_name, invoice?.firm_trade_name, invoice?.shop_legal_name, invoice?.shop_name].find(
+      (n) => n && !/^demo$/i.test(String(n).trim())
+    ) ||
+    invoice?.shop_name ||
+    'CyclePro Showroom';
   const accent = branding.accent_color || '#0F3D91';
   const effectiveUpiId = (footer.upi_id || invoice?.firm_upi_id || '').trim();
   const qrPayAmount = Number(invoice?.balance_amount) > 0 ? Number(invoice.balance_amount) : Number(invoice?.grand_total || 0);
@@ -326,7 +349,7 @@ export default function DynamicInvoiceRenderer({
 
   const sheetWidthCss = is58mm ? '58mm' : isThermal ? '80mm' : isA5 ? '148mm' : '210mm';
   const sheetMinHeightCss = isThermal ? 'auto' : isA5 ? '195mm' : '278mm';
-  const logoUrlToRender = branding.logo_url || invoice.shop_logo_url || '';
+  const logoUrlToRender = invoice.firm_logo_url || invoice.shop_logo_url || branding.logo_url || '';
 
   const pageCssRule = is58mm
     ? '@page { size: 58mm auto; margin: 2mm; }'
