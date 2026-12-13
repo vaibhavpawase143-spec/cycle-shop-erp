@@ -75,10 +75,13 @@ function StaffManagementContent({ profile, activeShop }) {
   const [payrollPayForm, setPayrollPayForm] = useState({
     user_id: '',
     payment_type: 'ADVANCE',
+    entry_type: 'ADVANCE',
     amount: '',
     payment_mode: 'CASH',
+    reason: '',
     notes: '',
   });
+  const [historyStaffFilter, setHistoryStaffFilter] = useState('ALL');
 
   async function loadPayrollAndAttendance(monthVal = payrollMonth, dateVal = payrollDate) {
     try {
@@ -1306,14 +1309,20 @@ function StaffManagementContent({ profile, activeShop }) {
                 </select>
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">{tr("Type")}</label>
+                <label className="block font-semibold text-slate-700 mb-1">{tr("Entry Type")}</label>
                 <select
-                  value={payrollPayForm.payment_type}
-                  onChange={(e) => setPayrollPayForm({ ...payrollPayForm, payment_type: e.target.value })}
+                  value={payrollPayForm.entry_type || payrollPayForm.payment_type}
+                  onChange={(e) => setPayrollPayForm({
+                    ...payrollPayForm,
+                    entry_type: e.target.value,
+                    payment_type: e.target.value === 'ADVANCE' ? 'ADVANCE' : 'SALARY',
+                  })}
                   className="rounded-lg border border-slate-300 px-2.5 py-2 bg-white"
                 >
                   <option value="ADVANCE">{tr("Advance")}</option>
-                  <option value="SALARY">{tr("Salary")}</option>
+                  <option value="SALARY_PAYOUT">{tr("Salary Payout")}</option>
+                  <option value="ADVANCE_ADJUSTMENT">{tr("Advance Adjustment")}</option>
+                  <option value="BONUS">{tr("Bonus")}</option>
                 </select>
               </div>
               <div>
@@ -1338,6 +1347,16 @@ function StaffManagementContent({ profile, activeShop }) {
                   onChange={(e) => setPayrollPayForm({ ...payrollPayForm, amount: sanitizeNumericInput(e.target.value) })}
                   placeholder="2000"
                   className="w-24 rounded-lg border border-slate-300 px-2.5 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">{tr("Reason / Notes")}</label>
+                <input
+                  type="text"
+                  value={payrollPayForm.reason || ''}
+                  onChange={(e) => setPayrollPayForm({ ...payrollPayForm, reason: e.target.value })}
+                  placeholder={tr("e.g. Festival advance")}
+                  className="w-40 rounded-lg border border-slate-300 px-2.5 py-2"
                 />
               </div>
               <button
@@ -1446,8 +1465,30 @@ function StaffManagementContent({ profile, activeShop }) {
                     <td className="px-4 py-3 text-right text-emerald-700 font-semibold">
                       ₹{Number(r.salary_paid).toLocaleString('en-IN')}
                     </td>
-                    <td className="px-4 py-3 text-right font-bold text-[#0F3D91]">
-                      ₹{Number(r.remaining_balance).toLocaleString('en-IN')}
+                    <td className="px-4 py-3 text-right">
+                      {Number(r.over_advance_amount || 0) > 0 ? (
+                        <div className="inline-flex flex-col items-end gap-1">
+                          <span className="inline-flex items-center rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-bold text-rose-800">
+                            -₹{Number(r.over_advance_amount).toLocaleString('en-IN')} (₹{Number(r.over_advance_amount).toLocaleString('en-IN')} Over-Advance)
+                          </span>
+                          {r.payout_reason && (
+                            <p className="max-w-xs text-[10px] leading-4 text-rose-700 text-right">
+                              {r.payout_reason}
+                            </p>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="inline-flex flex-col items-end gap-0.5">
+                          <span className="font-bold text-[#0F3D91]">
+                            ₹{Number(r.net_payable ?? r.remaining_balance ?? 0).toLocaleString('en-IN')}
+                          </span>
+                          {r.payout_reason && (
+                            <p className="max-w-xs text-[10px] leading-4 text-slate-500 text-right">
+                              {r.payout_reason}
+                            </p>
+                          )}
+                        </div>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -1455,24 +1496,69 @@ function StaffManagementContent({ profile, activeShop }) {
             </table>
           </div>
 
-          {payrollPayments.length > 0 && (
-            <div className="bg-white rounded-xl border border-slate-200 p-4">
-              <p className="text-xs font-bold uppercase text-slate-600 mb-2">{tr("Advances & Salary Payments (")}{payrollMonth})
+          <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-bold uppercase text-slate-700">
+                {tr("Staff Payment & Advance History (")}{payrollMonth})
               </p>
-              <div className="divide-y divide-slate-100 text-xs">
-                {payrollPayments.map((p) => (
-                  <div key={p.id} className="py-2 flex items-center justify-between">
-                    <span>
-                      <strong>{p.staff_name}</strong> &bull; {p.payment_type}{' '}{tr("via")}{' '}{p.payment_mode}
-                    </span>
-                    <span className="font-bold text-slate-900">
-                      ₹{Number(p.amount).toLocaleString('en-IN')} ({new Date(p.payment_date).toLocaleDateString()})
-                    </span>
-                  </div>
+              <select
+                value={historyStaffFilter}
+                onChange={(e) => setHistoryStaffFilter(e.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs"
+              >
+                <option value="ALL">{tr("All Staff Members")}</option>
+                {payrollRows.map((r) => (
+                  <option key={r.user_id} value={r.user_id}>{r.full_name}</option>
                 ))}
-              </div>
+              </select>
             </div>
-          )}
+            {payrollPayments.filter((p) => historyStaffFilter === 'ALL' || p.user_id === historyStaffFilter).length === 0 ? (
+              <p className="text-xs text-slate-500">{tr("No staff payments or advances recorded for this filter.")}</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase text-[10px]">
+                    <tr>
+                      <th className="px-3 py-2">{tr("Date")}</th>
+                      <th className="px-3 py-2">{tr("Staff")}</th>
+                      <th className="px-3 py-2">{tr("Entry Type")}</th>
+                      <th className="px-3 py-2">{tr("Mode")}</th>
+                      <th className="px-3 py-2 text-right">{tr("Amount (₹)")}</th>
+                      <th className="px-3 py-2">{tr("Reason / Remarks")}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {payrollPayments
+                      .filter((p) => historyStaffFilter === 'ALL' || p.user_id === historyStaffFilter)
+                      .map((p) => (
+                        <tr key={p.id}>
+                          <td className="px-3 py-2 whitespace-nowrap text-slate-600">
+                            {new Date(p.payment_date).toLocaleDateString('en-IN')}
+                          </td>
+                          <td className="px-3 py-2 font-semibold text-slate-900">{p.staff_name}</td>
+                          <td className="px-3 py-2">
+                            <span className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                              (p.entry_type || p.payment_type) === 'ADVANCE'
+                                ? 'bg-amber-100 text-amber-800'
+                                : (p.entry_type || p.payment_type) === 'BONUS'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-blue-100 text-blue-800'
+                            }`}>
+                              {p.entry_type || p.payment_type}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2 text-slate-600">{p.payment_mode}</td>
+                          <td className="px-3 py-2 text-right font-bold text-slate-900">
+                            ₹{Number(p.amount).toLocaleString('en-IN')}
+                          </td>
+                          <td className="px-3 py-2 text-slate-600">{p.reason || p.notes || '—'}</td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </div>
       )}
 

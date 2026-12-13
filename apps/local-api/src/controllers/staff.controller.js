@@ -944,7 +944,21 @@ async function getStaffPayroll(req, res) {
         const earnedSalary = Number(((baseSalary / daysInMonth) * payableDays).toFixed(2));
         const totalAdvance = Number(pay.total_advance || 0);
         const salaryPaid = Number(pay.salary_paid || 0);
-        const remainingBalance = Number((earnedSalary - totalAdvance - salaryPaid).toFixed(2));
+        const netPayable = Number((earnedSalary - totalAdvance - salaryPaid).toFixed(2));
+        const overAdvanceAmount = Number(Math.max(0, totalAdvance - earnedSalary).toFixed(2));
+
+        let statusLabel = 'SETTLED';
+        let payoutReason = 'Salary fully settled for this cycle.';
+        if (overAdvanceAmount > 0) {
+          statusLabel = 'OVER_ADVANCE';
+          payoutReason = `Advance taken (₹${totalAdvance.toLocaleString('en-IN')}) exceeds earned salary (₹${earnedSalary.toLocaleString('en-IN')}) by ₹${overAdvanceAmount.toLocaleString('en-IN')} — ₹${overAdvanceAmount.toLocaleString('en-IN')} excess advance carried forward to next cycle`;
+        } else if (netPayable > 0) {
+          statusLabel = 'PAYABLE';
+          payoutReason = `Net payable ₹${netPayable.toLocaleString('en-IN')} after deducting ₹${totalAdvance.toLocaleString('en-IN')} advance and ₹${salaryPaid.toLocaleString('en-IN')} paid`;
+        } else if (netPayable < 0) {
+          statusLabel = 'OVERPAID';
+          payoutReason = `Total paid + advance (₹${(totalAdvance + salaryPaid).toLocaleString('en-IN')}) exceeds earned salary (₹${earnedSalary.toLocaleString('en-IN')}) by ₹${Math.abs(netPayable).toLocaleString('en-IN')}`;
+        }
 
         return {
           user_id: s.id,
@@ -960,12 +974,29 @@ async function getStaffPayroll(req, res) {
           days_in_month: daysInMonth,
           earned_salary: earnedSalary,
           total_advance: totalAdvance,
+          total_advance_taken: totalAdvance,
           salary_paid: salaryPaid,
-          remaining_balance: remainingBalance,
+          net_payable: netPayable,
+          remaining_balance: netPayable,
+          over_advance_amount: overAdvanceAmount,
+          status_label: statusLabel,
+          payout_reason: payoutReason,
         };
       });
 
-      return { month, days_in_month: daysInMonth, payroll, payments: recentPaymentsRes.rows };
+      const formattedPayments = recentPaymentsRes.rows.map((p) => {
+        const rawNotes = String(p.notes || '');
+        const tagMatch = rawNotes.match(/^\[(ADVANCE|SALARY_PAYOUT|ADVANCE_ADJUSTMENT|BONUS)\]\s*(.*)$/);
+        const entryType = tagMatch ? tagMatch[1] : p.payment_type === 'ADVANCE' ? 'ADVANCE' : 'SALARY_PAYOUT';
+        const reason = tagMatch ? tagMatch[2] : rawNotes;
+        return {
+          ...p,
+          entry_type: entryType,
+          reason,
+        };
+      });
+
+      return { month, days_in_month: daysInMonth, payroll, payments: formattedPayments };
     });
 
     return res.json(data);
@@ -984,10 +1015,12 @@ async function recordStaffPayment(req, res) {
   const {
     user_id,
     payment_type = 'ADVANCE',
+    entry_type,
     amount,
     payment_mode = 'CASH',
     salary_month = new Date().toISOString().slice(0, 7),
     payment_date = new Date().toISOString().slice(0, 10),
+    reason = '',
     notes = '',
     confirm_step_1,
     confirm_step_2,
@@ -997,16 +1030,25 @@ async function recordStaffPayment(req, res) {
     return res.status(400).json({ error: 'Dual confirmation (confirm_step_1 and confirm_step_2) is required to record staff payment' });
   }
 
-  const pType = String(payment_type).trim().toUpperCase();
+  const requestedEntry = String(entry_type || payment_type || 'ADVANCE').trim().toUpperCase();
+  const normalizedEntryType = ['ADVANCE', 'SALARY_PAYOUT', 'ADVANCE_ADJUSTMENT', 'BONUS'].includes(requestedEntry)
+    ? requestedEntry
+    : requestedEntry === 'SALARY'
+      ? 'SALARY_PAYOUT'
+      : '';
+  const pType = normalizedEntryType === 'ADVANCE' ? 'ADVANCE' : normalizedEntryType ? 'SALARY' : '';
   const pMode = String(payment_mode).trim().toUpperCase();
   const numAmount = Number(amount);
 
-  if (!user_id || !['ADVANCE', 'SALARY'].includes(pType) || !['CASH', 'UPI', 'BANK'].includes(pMode)) {
-    return res.status(400).json({ error: 'Valid user_id, payment_type (ADVANCE/SALARY), and payment_mode (CASH/UPI/BANK) are required' });
+  if (!user_id || !pType || !['CASH', 'UPI', 'BANK'].includes(pMode)) {
+    return res.status(400).json({ error: 'Valid user_id, payment_type/entry_type, and payment_mode (CASH/UPI/BANK) are required' });
   }
   if (!Number.isFinite(numAmount) || numAmount <= 0) {
     return res.status(400).json({ error: 'amount must be greater than 0' });
   }
+
+  const cleanReason = String(reason || notes || '').trim();
+  const storedNotes = `[${normalizedEntryType}] ${cleanReason}`.trim();
 
   const paymentId = crypto.randomUUID();
   try {
@@ -1017,10 +1059,14 @@ async function recordStaffPayment(req, res) {
          )
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, $9, $10)
          RETURNING *`,
-        [paymentId, shopId, user_id, pType, numAmount, pMode, String(salary_month).slice(0, 7), payment_date, String(notes || '').trim() || null, paidBy]
+        [paymentId, shopId, user_id, pType, numAmount, pMode, String(salary_month).slice(0, 7), payment_date, storedNotes, paidBy]
       );
       await enqueueSync(client, shopId, 'staff_payments', paymentId, 'INSERT', r.rows[0]);
-      return r.rows[0];
+      return {
+        ...r.rows[0],
+        entry_type: normalizedEntryType,
+        reason: cleanReason,
+      };
     });
 
     return res.status(201).json({ payment });

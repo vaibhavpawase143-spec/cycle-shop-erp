@@ -491,20 +491,63 @@ async function getSupplierLedger(req, res) {
   const { id } = req.params;
   try {
     const data = await withShopRls(shopId, async (client) => {
-      const entriesRes = await client.query(
-        `SELECT le.id, le.entry_date, le.reference_type, le.reference_id,
-                le.debit_amount, le.credit_amount, le.description, le.created_at
-         FROM ledger_entries le
-         WHERE le.shop_id = $1
-           AND (
-             (le.reference_type = 'SUPPLIER_OPENING' AND le.reference_id = $2)
-             OR (le.reference_type = 'PURCHASE' AND le.reference_id IN (SELECT id FROM purchases WHERE supplier_id = $2))
-             OR (le.reference_type = 'PURCHASE_RETURN' AND le.reference_id IN (SELECT id FROM purchase_returns WHERE supplier_id = $2))
-             OR (le.reference_type = 'PAYMENT' AND le.reference_id IN (SELECT id FROM payments WHERE supplier_id = $2))
-           )
-         ORDER BY le.entry_date ASC, le.created_at ASC`,
-        [shopId, id]
+      const supRes = await client.query(
+        `SELECT id, COALESCE(supplier_name, name) AS name, COALESCE(opening_balance, 0)::numeric(14,2) AS opening_balance
+         FROM suppliers
+         WHERE id = $1 AND shop_id = $2
+         LIMIT 1`,
+        [id, shopId]
       );
+      if (supRes.rows.length === 0) {
+        return null;
+      }
+      const supplierRow = supRes.rows[0];
+      const openingBalance = Number(supplierRow.opening_balance || 0);
+
+      const [entriesRes, purRes, payRes, unpaidRes] = await Promise.all([
+        client.query(
+          `SELECT le.id, le.entry_date, le.reference_type, le.reference_id,
+                  le.debit_amount, le.credit_amount, le.description, le.created_at
+           FROM ledger_entries le
+           WHERE le.shop_id = $1
+             AND (
+               (le.reference_type = 'SUPPLIER_OPENING' AND le.reference_id = $2)
+               OR (le.reference_type = 'PURCHASE' AND le.reference_id IN (SELECT id FROM purchases WHERE supplier_id = $2))
+               OR (le.reference_type = 'PURCHASE_RETURN' AND le.reference_id IN (SELECT id FROM purchase_returns WHERE supplier_id = $2))
+               OR (le.reference_type = 'PAYMENT' AND le.reference_id IN (SELECT id FROM payments WHERE supplier_id = $2 OR party_id = $2))
+             )
+           ORDER BY le.entry_date ASC, le.created_at ASC`,
+          [shopId, id]
+        ),
+        client.query(
+          `SELECT id, COALESCE(invoice_number, internal_pur_no) AS reference_no,
+                  COALESCE(invoice_date, purchase_date::date) AS entry_date,
+                  total_amount, notes, created_at
+           FROM purchases
+           WHERE shop_id = $1 AND supplier_id = $2
+           ORDER BY COALESCE(invoice_date, purchase_date::date) ASC, created_at ASC`,
+          [shopId, id]
+        ),
+        client.query(
+          `SELECT id, COALESCE(payment_no, reference_number) AS reference_no,
+                  payment_date AS entry_date, payment_mode, amount, notes, created_at
+           FROM payments
+           WHERE shop_id = $1
+             AND (supplier_id = $2 OR (party_type = 'SUPPLIER' AND party_id = $2))
+           ORDER BY payment_date ASC, created_at ASC`,
+          [shopId, id]
+        ),
+        client.query(
+          `SELECT id, internal_pur_no, invoice_number, invoice_date, credit_days, due_date,
+                  total_amount, paid_amount, payment_status,
+                  (due_date < CURRENT_DATE) AS is_overdue,
+                  GREATEST(0, (CURRENT_DATE - due_date))::int AS days_overdue
+           FROM purchases
+           WHERE shop_id = $1 AND supplier_id = $2 AND payment_status != 'PAID'
+           ORDER BY due_date ASC`,
+          [shopId, id]
+        ),
+      ]);
 
       let running = 0;
       const entries = entriesRes.rows.map((row) => {
@@ -512,23 +555,62 @@ async function getSupplierLedger(req, res) {
         return { ...row, running_balance: Number(running.toFixed(2)) };
       });
 
-      const unpaidRes = await client.query(
-        `SELECT id, internal_pur_no, invoice_number, invoice_date, credit_days, due_date,
-                total_amount, paid_amount, payment_status,
-                (due_date < CURRENT_DATE) AS is_overdue,
-                GREATEST(0, (CURRENT_DATE - due_date))::int AS days_overdue
-         FROM purchases
-         WHERE shop_id = $1 AND supplier_id = $2 AND payment_status != 'PAID'
-         ORDER BY due_date ASC`,
-        [shopId, id]
+      const totalBilled = Number(
+        purRes.rows.reduce((sum, p) => sum + Number(p.total_amount || 0), 0).toFixed(2)
       );
+      const totalPaid = Number(
+        payRes.rows.reduce((sum, p) => sum + Number(p.amount || 0), 0).toFixed(2)
+      );
+      const currentDue = Number((openingBalance + totalBilled - totalPaid).toFixed(2));
+
+      const rawHistory = [
+        ...purRes.rows.map((p) => ({
+          id: p.id,
+          entry_type: 'PURCHASE',
+          date: p.entry_date,
+          reference_no: p.reference_no || 'PURCHASE',
+          payment_mode: 'CREDIT_BILL',
+          billed_amount: Number(p.total_amount || 0),
+          paid_amount: 0,
+          remarks: p.notes || 'Purchase Bill',
+          created_at: p.created_at,
+        })),
+        ...payRes.rows.map((p) => ({
+          id: p.id,
+          entry_type: 'PAYMENT',
+          date: p.entry_date,
+          reference_no: p.reference_no || 'PAYMENT',
+          payment_mode: p.payment_mode || 'CASH',
+          billed_amount: 0,
+          paid_amount: Number(p.amount || 0),
+          remarks: p.notes || 'Supplier Payment',
+          created_at: p.created_at,
+        })),
+      ].sort((a, b) => {
+        const dDiff = new Date(a.date || a.created_at).getTime() - new Date(b.date || b.created_at).getTime();
+        if (dDiff !== 0) return dDiff;
+        return new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
+      });
+
+      let histRunning = openingBalance;
+      const history = rawHistory.map((item) => {
+        histRunning = Number((histRunning + item.billed_amount - item.paid_amount).toFixed(2));
+        return { ...item, running_balance: histRunning };
+      });
 
       return {
+        supplier: supplierRow,
+        opening_balance: openingBalance,
+        total_billed: totalBilled,
+        total_paid: totalPaid,
+        current_due: currentDue,
+        history,
         entries,
         unpaid_invoices: unpaidRes.rows,
         overdue_count: unpaidRes.rows.filter((inv) => inv.is_overdue).length,
       };
     });
+    if (!data) return res.status(404).json({ error: 'Supplier not found' });
     return res.json(data);
   } catch (err) {
     console.error('getSupplierLedger error:', err);

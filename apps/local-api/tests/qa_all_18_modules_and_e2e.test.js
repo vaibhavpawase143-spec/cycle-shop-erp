@@ -1768,6 +1768,82 @@ async function main() {
       }
     );
 
+    await recordCase(
+      'TC-M05-SUPPLIER-LEDGER-P',
+      'M5: Supplier Due & Payment History',
+      'Positive',
+      'Fetch supplier ledger summary, record ₹5,000 supplier payment, verify current_due decreases by ₹5,000 and payment appears in history',
+      'current_due updated accurately and PAYMENT entry present in supplier history',
+      async () => {
+        const beforeLed = await apiReq('GET', `/suppliers/${qaSupplierId}/ledger`, { token: ownerAToken });
+        assert.strictEqual(beforeLed.status, 200);
+        assert.ok(Number(beforeLed.data.total_billed) >= 20000);
+        const beforeDue = Number(beforeLed.data.current_due);
+
+        const ovRes = await apiReq('GET', '/sales/next-number?type=RETAIL', { token: ownerAToken });
+        const cashAcc = (ovRes.data.accounts || []).find((a) => a.account_type === 'CASH') || ovRes.data.accounts?.[0];
+        assert.ok(cashAcc, 'Expected a CASH account for supplier payment');
+
+        const payRes = await apiReq('POST', '/ledger/payments', {
+          token: ownerAToken,
+          body: {
+            payment_type: 'PAYMENT',
+            party_type: 'SUPPLIER',
+            party_id: qaSupplierId,
+            payment_date: new Date().toISOString().slice(0, 10),
+            remarks: 'QA partial supplier payment',
+            splits: [{ account_id: cashAcc.id, payment_mode: 'CASH', amount: 5000 }],
+          },
+        });
+        assert.strictEqual(payRes.status, 201, `Supplier payment failed: ${JSON.stringify(payRes.data)}`);
+
+        const afterLed = await apiReq('GET', `/suppliers/${qaSupplierId}/ledger`, { token: ownerAToken });
+        assert.strictEqual(afterLed.status, 200);
+        const afterDue = Number(afterLed.data.current_due);
+        assert.strictEqual(Number((beforeDue - afterDue).toFixed(2)), 5000);
+        assert.ok((afterLed.data.history || []).some((h) => h.entry_type === 'PAYMENT' && Number(h.paid_amount) === 5000));
+        return `BeforeDue=${beforeDue}, AfterDue=${afterDue}, HistoryCount=${afterLed.data.history.length}`;
+      }
+    );
+
+    await recordCase(
+      'TC-M02-PAYROLL-OVERADV-P',
+      'M2: Staff Over-Advance & History',
+      'Positive',
+      'Record staff ADVANCE exceeding earned salary, verify over_advance_amount > 0, explicit payout_reason, and entry_type in history',
+      'over_advance_amount > 0, non-empty payout_reason, and history row recorded',
+      async () => {
+        const curMonth = new Date().toISOString().slice(0, 7);
+        const pr0 = await apiReq('GET', `/staff/payroll?month=${curMonth}`, { token: ownerAToken });
+        assert.strictEqual(pr0.status, 200);
+        const staffRow = pr0.data.payroll?.[0];
+        assert.ok(staffRow, 'Expected at least 1 active staff/user in payroll');
+
+        const advRes = await apiReq('POST', '/staff/payments', {
+          token: ownerAToken,
+          body: {
+            user_id: staffRow.user_id,
+            entry_type: 'ADVANCE',
+            amount: 5000,
+            payment_mode: 'CASH',
+            salary_month: curMonth,
+            reason: 'Emergency medical advance',
+            confirm_step_1: true,
+            confirm_step_2: true,
+          },
+        });
+        assert.strictEqual(advRes.status, 201, `Staff advance failed: ${JSON.stringify(advRes.data)}`);
+
+        const pr1 = await apiReq('GET', `/staff/payroll?month=${curMonth}`, { token: ownerAToken });
+        assert.strictEqual(pr1.status, 200);
+        const updatedRow = pr1.data.payroll.find((r) => r.user_id === staffRow.user_id);
+        assert.ok(updatedRow.over_advance_amount > 0, `Expected over_advance_amount > 0, got ${updatedRow.over_advance_amount}`);
+        assert.ok(String(updatedRow.payout_reason || '').includes('excess advance carried forward'));
+        assert.ok((pr1.data.payments || []).some((p) => p.entry_type === 'ADVANCE' && p.reason === 'Emergency medical advance'));
+        return `OverAdvance=₹${updatedRow.over_advance_amount}, Status=${updatedRow.status_label}`;
+      }
+    );
+
     // =========================================================================
     // MODULE 16 (Reset): Owner-Only Safe Transactional Data Clean / Reset
     // =========================================================================
