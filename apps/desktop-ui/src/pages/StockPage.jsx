@@ -42,6 +42,7 @@ function StockContent({ activeShop }) {
   const [feedback, setFeedback] = useState({ type: '', text: '' });
   const [bulkStockOpen, setBulkStockOpen] = useState(false);
   const [bulkQrUnits, setBulkQrUnits] = useState([]);
+  const [labelPrintMode, setLabelPrintMode] = useState('qr');
   const [selectedUnitIds, setSelectedUnitIds] = useState([]);
 
   useEffect(() => {
@@ -669,29 +670,56 @@ function StockContent({ activeShop }) {
                       </td>
                     )}
                     <td className="px-4 py-3 text-right">
-                      <button
-                        type="button"
-                        disabled={!Number(v.available_count)}
-                        onClick={async () => {
-                          try {
-                            const { data } = await apiClient.get('/stock/units', {
-                              params: { variant_id: v.variant_id, status: 'AVAILABLE' },
-                            });
-                            const available = (data.units || []).filter((unit) => unit.status === 'AVAILABLE');
-                            if (available.length === 0) {
-                              notify('error', 'No available cycle units to print.');
-                              return;
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          disabled={!Number(v.available_count)}
+                          onClick={async () => {
+                            try {
+                              const { data } = await apiClient.get('/stock/units', {
+                                params: { variant_id: v.variant_id, status: 'AVAILABLE' },
+                              });
+                              const available = (data.units || []).filter((unit) => unit.status === 'AVAILABLE');
+                              if (available.length === 0) {
+                                notify('error', 'No available cycle units to print.');
+                                return;
+                              }
+                              setLabelPrintMode('qr');
+                              setBulkQrUnits(available);
+                            } catch (err) {
+                              notify('error', err.response?.data?.error || 'Failed to load QR labels for this variant.');
                             }
-                            setBulkQrUnits(available);
-                          } catch (err) {
-                            notify('error', err.response?.data?.error || 'Failed to load labels for this variant.');
-                          }
-                        }}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-blue-50 disabled:opacity-50 cursor-pointer"
-                      >
-                        <Barcode className="w-3.5 h-3.5" />
-                        Print Labels ({v.available_count})
-                      </button>
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-blue-50 hover:text-[#0F3D91] hover:border-blue-300 disabled:opacity-50 cursor-pointer"
+                        >
+                          <QrCode className="w-3.5 h-3.5" />
+                          QR ({v.available_count})
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!Number(v.available_count)}
+                          onClick={async () => {
+                            try {
+                              const { data } = await apiClient.get('/stock/units', {
+                                params: { variant_id: v.variant_id, status: 'AVAILABLE' },
+                              });
+                              const available = (data.units || []).filter((unit) => unit.status === 'AVAILABLE');
+                              if (available.length === 0) {
+                                notify('error', 'No available cycle units to print.');
+                                return;
+                              }
+                              setLabelPrintMode('barcode');
+                              setBulkQrUnits(available);
+                            } catch (err) {
+                              notify('error', err.response?.data?.error || 'Failed to load barcode labels for this variant.');
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-blue-50 hover:text-[#0F3D91] hover:border-blue-300 disabled:opacity-50 cursor-pointer"
+                        >
+                          <Barcode className="w-3.5 h-3.5" />
+                          Barcode ({v.available_count})
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -737,12 +765,13 @@ function StockContent({ activeShop }) {
                 type="button"
                 onClick={() => {
                   const picked = units.filter((u) => selectedUnitIds.includes(u.id));
+                  setLabelPrintMode('qr');
                   setBulkQrUnits(picked);
                 }}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
               >
                 <QrCode className="w-4 h-4" />
-                {t.printBulkQr} ({selectedUnitIds.length})
+                {language === 'mr' ? `QR / बारकोड प्रिंट (${selectedUnitIds.length})` : `Print QR / Barcode (${selectedUnitIds.length})`}
               </button>
             )}
           </form>
@@ -847,18 +876,34 @@ function StockContent({ activeShop }) {
                     </td>
                     <td className="px-4 py-3 text-right">
                       {u.status === 'AVAILABLE' && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setBulkQrUnits([u]);
-                          }}
-                          title={t.printBarcode}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-blue-50 hover:text-[#0F3D91] hover:border-blue-300 cursor-pointer"
-                        >
-                          <Barcode className="w-3.5 h-3.5" />
-                          Label
-                        </button>
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setLabelPrintMode('qr');
+                              setBulkQrUnits([u]);
+                            }}
+                            title="Print QR Sticker"
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-blue-50 hover:text-[#0F3D91] hover:border-blue-300 cursor-pointer"
+                          >
+                            <QrCode className="w-3.5 h-3.5" />
+                            QR
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setLabelPrintMode('barcode');
+                              setBulkQrUnits([u]);
+                            }}
+                            title={t.printBarcode}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-blue-50 hover:text-[#0F3D91] hover:border-blue-300 cursor-pointer"
+                          >
+                            <Barcode className="w-3.5 h-3.5" />
+                            Barcode
+                          </button>
+                        </div>
                       )}
                     </td>
                   </tr>
@@ -1729,12 +1774,14 @@ function StockContent({ activeShop }) {
           await loadStockData();
           notify('success', `Added ${data.created_count} cycle unit(s) to stock.`);
           if (printAfterSave && Array.isArray(data.units) && data.units.length > 0) {
+            setLabelPrintMode('qr');
             setBulkQrUnits(data.units);
           }
         }}
       />
       <BulkQrPrintModal
         units={bulkQrUnits}
+        initialMode={labelPrintMode}
         activeShop={{
           shop_name: activeShop?.shop_name || activeShop?.name || 'CyclePro Showroom',
           shop_code: activeShop?.shop_code || activeShop?.code || '',
