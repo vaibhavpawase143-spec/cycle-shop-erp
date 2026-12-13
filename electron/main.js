@@ -212,6 +212,9 @@ async function ensurePortablePostgres(userDataDir) {
 function resolveApiEntryPath() {
   const candidates = [
     process.resourcesPath
+      ? path.join(process.resourcesPath, 'local-api', 'src', 'server.js')
+      : null,
+    process.resourcesPath
       ? path.join(process.resourcesPath, 'app.asar.unpacked', 'apps', 'local-api', 'src', 'server.js')
       : null,
     path.join(__dirname, '..', 'apps', 'local-api', 'src', 'server.js'),

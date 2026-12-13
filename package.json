@@ -23,25 +23,28 @@
     "directories": {
       "output": "dist-electron"
     },
-    "asarUnpack": [
-      "apps/local-api/**/*"
-    ],
     "files": [
       "electron/**/*",
-      "apps/desktop-ui/dist/**/*",
-      "apps/local-api/src/**/*",
-      "apps/local-api/package.json",
-      "apps/local-api/.env.example",
-      "apps/local-api/node_modules/**/*",
-      "!apps/local-api/node_modules/.cache/**/*",
-      "!apps/local-api/tests/**/*",
-      "!apps/local-api/.env",
-      "!apps/local-api/*.log",
-      "!apps/local-api/backups/**/*",
-      "!apps/local-api/uploads/**/*",
-      "!apps/local-api/updates/**/*"
+      "apps/desktop-ui/dist/**/*"
     ],
     "extraResources": [
+      {
+        "from": "apps/local-api",
+        "to": "local-api",
+        "filter": [
+          "src/**/*",
+          "node_modules/**/*",
+          "package.json",
+          ".env.example",
+          "!node_modules/.cache/**/*",
+          "!tests/**/*",
+          "!.env",
+          "!*.log",
+          "!backups/**/*",
+          "!uploads/**/*",
+          "!updates/**/*"
+        ]
+      },
       {
         "from": "database",
         "to": "database",
@@ -57,6 +60,7 @@
       }
     ],
     "win": {
+      "signAndEditExecutable": false,
       "target": [
         {
           "target": "portable",
