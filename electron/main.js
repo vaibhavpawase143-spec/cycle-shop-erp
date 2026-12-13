@@ -17,6 +17,19 @@ const PORTABLE_PG_PORT = 5433;
 const PORTABLE_PG_USER = 'cyclepro';
 const PORTABLE_PG_DB = 'cyclepro_erp';
 
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+}
+
 function getUserDataDir() {
   if (process.env.USER_DATA_DIR) return path.resolve(process.env.USER_DATA_DIR);
   if (process.env.CYCLEPRO_DATA_DIR) return path.resolve(process.env.CYCLEPRO_DATA_DIR);
@@ -389,10 +402,14 @@ ipcMain.handle('open-user-manual', async () => {
 });
 
 app.whenReady().then(() => {
+  if (!gotSingleInstanceLock) return;
   const userDataDir = getUserDataDir();
   ensureUserDataSubfolders(userDataDir);
   process.env.USER_DATA_DIR = userDataDir;
   process.env.CYCLEPRO_DATA_DIR = userDataDir;
+  if (process.env.PORTABLE_EXECUTABLE_DIR) {
+    appendLog(userDataDir, `Launched portable executable from ${process.env.PORTABLE_EXECUTABLE_DIR}; persistent data at ${userDataDir}`);
+  }
 
   if (app.isPackaged && installStagedUpdate(userDataDir)) {
     return;

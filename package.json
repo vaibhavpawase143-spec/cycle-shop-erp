@@ -10,7 +10,7 @@
     "build:manual": "node scripts/generateUserManualPdf.js",
     "build:ui": "npm --prefix apps/desktop-ui run build",
     "electron:dev": "electron .",
-    "build:win": "npm run build:manual && npm --prefix apps/desktop-ui run build && electron-builder --win nsis"
+    "build:win": "npm run build:manual && npm --prefix apps/desktop-ui run build && electron-builder --win portable"
   },
   "devDependencies": {
     "electron": "^33.2.0",
@@ -59,19 +59,14 @@
     "win": {
       "target": [
         {
-          "target": "nsis",
+          "target": "portable",
           "arch": ["x64"]
         }
       ],
-      "artifactName": "CyclePro-ERP-Setup-${version}.${ext}"
+      "artifactName": "CyclePro-ERP.exe"
     },
-    "nsis": {
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true,
-      "createStartMenuShortcut": true,
-      "shortcutName": "CyclePro ERP",
-      "artifactName": "CyclePro-ERP-Setup-${version}.${ext}"
+    "portable": {
+      "artifactName": "CyclePro-ERP.exe"
     }
   }
 }
