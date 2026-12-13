@@ -150,7 +150,7 @@ function PosBillingContent({ activeShop }) {
         const data = nextRes.data;
         if (!isEditMode) {
           setInvoiceNo(data.next_number || '');
-          const nextMode = data.default_billing_mode || 'GST';
+          const nextMode = shopSettings?.billing?.default_billing_mode || data.default_billing_mode || 'GST';
           setBillingMode(nextMode);
         }
         setShopState(data.shop_state || 'Maharashtra');
@@ -164,7 +164,9 @@ function PosBillingContent({ activeShop }) {
         if (tplList.length > 0 && !selectedTemplateId) {
           const defTpl = tplList.find((t) => t.is_default) || tplList[0];
           setSelectedTemplateId(defTpl.id);
-          setPaperSize(defTpl.paper_size || 'A4');
+          setPaperSize(defTpl.paper_size || shopSettings?.printer?.default_paper_size || 'A4');
+        } else if (!selectedTemplateId && shopSettings?.printer?.default_paper_size) {
+          setPaperSize(shopSettings.printer.default_paper_size);
         }
         const upiAcc = (data.accounts || []).find((a) => a.account_type === 'UPI');
         const bankAcc = (data.accounts || []).find((a) => a.account_type === 'BANK');
@@ -183,6 +185,14 @@ function PosBillingContent({ activeShop }) {
   useEffect(() => {
     loadBillingContext(invoiceType);
   }, [shopId, invoiceType, isEditMode]);
+
+  useEffect(() => {
+    const onSettingsUpdated = () => {
+      loadBillingContext(invoiceType);
+    };
+    window.addEventListener('cyclepro:settings-updated', onSettingsUpdated);
+    return () => window.removeEventListener('cyclepro:settings-updated', onSettingsUpdated);
+  }, [loadBillingContext, invoiceType]);
 
   useEffect(() => {
     if (!isEditMode || !shopId || !editInvoiceId) return;

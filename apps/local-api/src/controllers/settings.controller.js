@@ -70,6 +70,21 @@ async function updateShopProfile(req, res) {
   }
 }
 
+async function updateUnifiedSettings(req, res) {
+  try {
+    const meta = getRequestMeta(req);
+    const data = await settingsService.updateUnifiedSettings({
+      shopId: req.user.shop_id,
+      userId: getUserId(req),
+      payload: req.body || {},
+      ...meta,
+    });
+    return res.json(data);
+  } catch (err) {
+    return handleError(res, err, 'Failed to update settings');
+  }
+}
+
 async function listInvoiceTemplates(req, res) {
   try {
     const data = await settingsService.listInvoiceTemplates({ shopId: req.user.shop_id });
@@ -367,6 +382,7 @@ module.exports = {
   getShopSettings,
   updateShopSection,
   updateShopProfile,
+  updateUnifiedSettings,
   listInvoiceTemplates,
   createInvoiceTemplate,
   updateInvoiceTemplate,

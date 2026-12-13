@@ -1460,6 +1460,75 @@ async function main() {
     );
 
     await recordCase(
+      'TC-M14-SETTINGS-SYNC-P',
+      'M14: Settings -> New Bill Live Sync',
+      'Positive',
+      'Update shop profile, GSTIN, invoice_prefix, and terms via PUT /api/settings; create a new sale and verify GET /sales/invoices/:id reflects all updated Settings',
+      'next_number uses updated prefix; new invoice header, GSTIN, phone, address, and terms_snapshot match Settings (never demo)',
+      async () => {
+        const syncedShopName = `Pune Super Cycles ${qaSuffix}`;
+        const syncedPhone = '9822334455';
+        const syncedAddress = '101 MG Road, Camp, Pune';
+        const syncedGstin = '27AABCU9603R1ZM';
+        const syncedPrefix = 'PSC-';
+        const syncedTerms = 'Goods once sold will not be returned.';
+
+        const putSettings = await apiReq('PUT', '/settings', {
+          token: ownerAToken,
+          body: {
+            shop_name: syncedShopName,
+            phone: syncedPhone,
+            address: syncedAddress,
+            state: 'Maharashtra',
+            gstin: syncedGstin,
+            invoice_prefix: syncedPrefix,
+            terms_and_conditions: syncedTerms,
+          },
+        });
+        assert.strictEqual(putSettings.status, 200, `PUT /settings failed: ${JSON.stringify(putSettings.data)}`);
+
+        const nextNoRes = await apiReq('GET', '/sales/next-number?type=RETAIL', { token: ownerAToken });
+        assert.strictEqual(nextNoRes.status, 200);
+        assert.ok(
+          String(nextNoRes.data.next_number || '').startsWith(syncedPrefix),
+          `Expected next_number to start with ${syncedPrefix}, got ${nextNoRes.data.next_number}`
+        );
+
+        const newSale = await apiReq('POST', '/sales/invoices', {
+          token: ownerAToken,
+          body: {
+            invoice_no: nextNoRes.data.next_number,
+            invoice_type: 'RETAIL',
+            billing_mode: 'GST',
+            is_walkin: true,
+            custom_field_values: { [customFieldId]: 'Ramesh' },
+            items: [{
+              is_manual: true,
+              brand_name: 'Hero',
+              model_name: 'Sprint 26T',
+              selling_price: 5000,
+              gst_rate: 5,
+            }],
+            split_payments: { cash_amount: 5250, upi_amount: 0, bank_amount: 0, card_amount: 0 },
+          },
+        });
+        assert.strictEqual(newSale.status, 201, `New sale failed: ${JSON.stringify(newSale.data)}`);
+
+        const fetched = await apiReq('GET', `/sales/invoices/${newSale.data.invoice.id}`, { token: ownerAToken });
+        assert.strictEqual(fetched.status, 200);
+        const inv = fetched.data.invoice;
+        assert.strictEqual(inv.shop_name, syncedShopName);
+        assert.notStrictEqual(String(inv.firm_legal_name || '').toLowerCase(), 'demo');
+        assert.strictEqual(inv.shop_phone, syncedPhone);
+        assert.strictEqual(inv.shop_address, syncedAddress);
+        assert.strictEqual(inv.shop_gstin, syncedGstin);
+        assert.ok(String(inv.invoice_no || '').startsWith(syncedPrefix));
+        assert.strictEqual(inv.terms_snapshot, syncedTerms);
+        return `Prefix=${inv.invoice_no}, Shop=${inv.shop_name}, GSTIN=${inv.shop_gstin}`;
+      }
+    );
+
+    await recordCase(
       'TC-M09-EDIT-N',
       'M9: Full Atomic Invoice Edit',
       'Negative',

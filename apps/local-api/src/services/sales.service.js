@@ -34,8 +34,36 @@ async function generateNextSequenceNo(client, shopId, type, dateInput) {
   const compact = dateStr.replace(/-/g, '');
   const upperType = String(type || 'RETAIL').toUpperCase();
 
+  let prefixes = {};
+  try {
+    const ssRes = await client.query(
+      `SELECT billing_config_json->'prefixes' AS prefixes FROM shop_settings WHERE shop_id = $1 LIMIT 1`,
+      [shopId]
+    );
+    prefixes = ssRes.rows[0]?.prefixes || {};
+  } catch {
+    prefixes = {};
+  }
+
+  let firmPrefixes = {};
+  try {
+    const fRes = await client.query(
+      `SELECT f.invoice_prefix_retail, f.invoice_prefix_wholesale
+       FROM firms f
+       JOIN shop_firm_map sfm ON sfm.firm_id = f.id
+       WHERE sfm.shop_id = $1
+       ORDER BY sfm.is_default DESC, f.created_at ASC LIMIT 1`,
+      [shopId]
+    );
+    firmPrefixes = fRes.rows[0] || {};
+  } catch {
+    firmPrefixes = {};
+  }
+
   if (upperType === 'QUOTATION') {
-    const prefix = `QUO-${compact}-`;
+    const rawPrefix = String(prefixes.quotation || 'QUO-').trim() || 'QUO-';
+    const basePrefix = rawPrefix.endsWith('-') ? rawPrefix : `${rawPrefix}-`;
+    const prefix = `${basePrefix}${compact}-`;
     const r = await client.query(
       `SELECT quotation_no FROM quotations
        WHERE shop_id = $1 AND quotation_no LIKE $2
@@ -50,7 +78,12 @@ async function generateNextSequenceNo(client, shopId, type, dateInput) {
     return `${prefix}${String(seq).padStart(3, '0')}`;
   }
 
-  const prefix = upperType === 'WHOLESALE' ? `WHO-${compact}-` : `RET-${compact}-`;
+  const rawDocPrefix =
+    upperType === 'WHOLESALE'
+      ? String(prefixes.wholesale || firmPrefixes.invoice_prefix_wholesale || 'WHO-').trim()
+      : String(prefixes.retail || firmPrefixes.invoice_prefix_retail || 'RET-').trim();
+  const baseDocPrefix = (rawDocPrefix || 'RET-').endsWith('-') ? rawDocPrefix || 'RET-' : `${rawDocPrefix}-`;
+  const prefix = `${baseDocPrefix}${compact}-`;
   const r = await client.query(
     `SELECT invoice_no FROM sales_invoices
      WHERE shop_id = $1 AND invoice_no LIKE $2
@@ -856,7 +889,18 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
         calc.balance_amount,
         calc.payment_status,
         JSON.stringify(payload.delivery_details_json || {}),
-        payload.terms_snapshot || null,
+        payload.terms_snapshot ||
+          (await (async () => {
+            const tr = await client.query(
+              `SELECT COALESCE(
+                 NULLIF(ss.billing_config_json->>'terms_and_conditions', ''),
+                 (SELECT terms_and_conditions FROM invoice_templates WHERE shop_id = $1 AND is_default = TRUE LIMIT 1)
+               ) AS terms
+               FROM shop_settings ss WHERE ss.shop_id = $1 LIMIT 1`,
+              [shopId]
+            );
+            return tr.rows[0]?.terms || null;
+          })()),
         payload.notes || null,
         JSON.stringify(customFieldValues),
         userId,
@@ -2860,8 +2904,18 @@ async function getEstimationById({ shopId, estimationId }) {
               sh.phone AS shop_phone,
               sh.gstin AS shop_gstin,
               sh.logo_url AS shop_logo_url,
-              f.legal_name AS firm_legal_name,
-              f.trade_name AS firm_trade_name,
+              CASE
+                WHEN LOWER(TRIM(COALESCE(f.legal_name, ''))) IN ('', 'demo', 'demo cycle works', 'demo cycle mart')
+                  AND LOWER(TRIM(COALESCE(sh.name, ''))) NOT IN ('', 'demo', 'demo cycle works', 'demo cycle mart')
+                THEN COALESCE(sh.legal_name, sh.name)
+                ELSE COALESCE(f.legal_name, sh.legal_name, sh.name)
+              END AS firm_legal_name,
+              CASE
+                WHEN LOWER(TRIM(COALESCE(f.trade_name, f.legal_name, ''))) IN ('', 'demo', 'demo cycle works', 'demo cycle mart')
+                  AND LOWER(TRIM(COALESCE(sh.name, ''))) NOT IN ('', 'demo', 'demo cycle works', 'demo cycle mart')
+                THEN sh.name
+                ELSE COALESCE(f.trade_name, f.legal_name, sh.name)
+              END AS firm_trade_name,
               f.gstin AS firm_gstin,
               f.gst_registration_type AS firm_gst_type,
               f.address AS firm_address,
@@ -2869,7 +2923,10 @@ async function getEstimationById({ shopId, estimationId }) {
               COALESCE(c.city, c.village_city) AS customer_city
        FROM estimations e
        JOIN shops sh ON sh.id = e.shop_id
-       LEFT JOIN firms f ON f.id = e.firm_id
+       LEFT JOIN firms f ON f.id = COALESCE(
+         e.firm_id,
+         (SELECT firm_id FROM shop_firm_map WHERE shop_id = e.shop_id ORDER BY is_default DESC LIMIT 1)
+       )
        LEFT JOIN customers c ON c.id = e.customer_id
        WHERE e.id = $1 AND e.shop_id = $2
        LIMIT 1`,

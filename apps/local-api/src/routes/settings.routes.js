@@ -8,6 +8,7 @@ router.use(authenticateJwt);
 
 // Shop-level Settings & Profile
 router.get('/shop', controller.getShopSettings);
+router.put('/', controller.updateUnifiedSettings);
 router.patch('/shop/:section', controller.updateShopSection);
 router.put('/shop-profile', controller.updateShopProfile);
 

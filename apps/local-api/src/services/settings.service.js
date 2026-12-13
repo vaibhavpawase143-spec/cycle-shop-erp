@@ -213,6 +213,11 @@ function validateSectionPatch(section, merged) {
       mandatory_frame_no: merged.mandatory_frame_no !== false,
       walkin_customer_default: merged.walkin_customer_default !== false,
       default_warranty_months: Math.max(0, Math.min(120, Number(merged.default_warranty_months ?? 12))),
+      default_gst_rate: Math.max(0, Math.min(28, Number(merged.default_gst_rate ?? 5))),
+      terms_and_conditions:
+        merged.terms_and_conditions !== undefined ? String(merged.terms_and_conditions || '').trim() : '',
+      warranty_terms:
+        merged.warranty_terms !== undefined ? String(merged.warranty_terms || '').trim() : '',
       prefixes: {
         retail: String(merged.prefixes?.retail || 'RET-').slice(0, 12),
         wholesale: String(merged.prefixes?.wholesale || 'WHO-').slice(0, 12),
@@ -578,6 +583,41 @@ async function updateShopSection({ shopId, userId, section, payload, ipAddress, 
       [JSON.stringify(validated), shopId]
     );
 
+    if (section === 'billing') {
+      await client.query(
+        `UPDATE firms
+         SET invoice_prefix_retail = $1,
+             invoice_prefix_wholesale = $2,
+             purchase_prefix = $3,
+             updated_at = NOW()
+         WHERE id IN (SELECT firm_id FROM shop_firm_map WHERE shop_id = $4 AND is_default = TRUE)`,
+        [
+          validated.prefixes?.retail || 'RET-',
+          validated.prefixes?.wholesale || 'WHO-',
+          validated.prefixes?.purchase || 'PUR-',
+          shopId,
+        ]
+      );
+      if (validated.terms_and_conditions) {
+        const tables = await getExistingTables(client, ['invoice_templates']);
+        if (tables.invoice_templates) {
+          await client.query(
+            `UPDATE invoice_templates
+             SET terms_and_conditions = $1,
+                 config_json = jsonb_set(
+                   COALESCE(config_json, '{}'::jsonb),
+                   '{footer,terms_and_conditions}',
+                   to_jsonb($1::text),
+                   true
+                 ),
+                 updated_at = NOW()
+             WHERE shop_id = $2 AND is_default = TRUE`,
+            [validated.terms_and_conditions, shopId]
+          );
+        }
+      }
+    }
+
     if (section === 'approval_rules') {
       const hasApprovalCol = await columnExists(client, 'shops', 'approval_rules_json');
       if (hasApprovalCol) {
@@ -770,8 +810,101 @@ async function updateShopProfile({ shopId, userId, payload, ipAddress, deviceId 
       deviceId,
     });
 
-    return { shop_profile: updated, shop: updated, firms: firmsRes.rows };
+    const settings = await ensureShopSettings(client, shopId);
+    return { shop_profile: updated, shop: updated, settings, firms: firmsRes.rows };
   });
+}
+
+async function updateUnifiedSettings({ shopId, userId, payload = {}, ipAddress, deviceId }) {
+  const hasShopFields = Boolean(
+    payload.shop_name ||
+      payload.name ||
+      payload.legal_name ||
+      payload.phone !== undefined ||
+      payload.address !== undefined ||
+      payload.gstin !== undefined ||
+      payload.logo_url !== undefined
+  );
+
+  let profileResult = null;
+  if (hasShopFields) {
+    let resolvedShopName = String(payload.shop_name || payload.name || '').trim();
+    if (!resolvedShopName) {
+      const existing = await withShopRls(shopId, async (client) => {
+        const r = await client.query(`SELECT name FROM shops WHERE id = $1 LIMIT 1`, [shopId]);
+        return r.rows[0]?.name || 'CyclePro Showroom';
+      });
+      resolvedShopName = existing;
+    }
+    profileResult = await updateShopProfile({
+      shopId,
+      userId,
+      payload: { ...payload, shop_name: resolvedShopName },
+      ipAddress,
+      deviceId,
+    });
+  }
+
+  const billingPatch = { ...(payload.billing || {}) };
+  if (payload.invoice_prefix !== undefined) {
+    billingPatch.prefixes = {
+      ...(billingPatch.prefixes || {}),
+      retail: String(payload.invoice_prefix || 'RET-').trim(),
+    };
+  }
+  if (payload.default_gst_rate !== undefined) billingPatch.default_gst_rate = payload.default_gst_rate;
+  if (payload.terms_and_conditions !== undefined) billingPatch.terms_and_conditions = payload.terms_and_conditions;
+  if (payload.warranty_terms !== undefined) billingPatch.warranty_terms = payload.warranty_terms;
+
+  let billingResult = null;
+  if (Object.keys(billingPatch).length > 0) {
+    billingResult = await updateShopSection({
+      shopId,
+      userId,
+      section: 'billing',
+      payload: billingPatch,
+      ipAddress,
+      deviceId,
+    });
+  }
+
+  if (payload.upi_id !== undefined || payload.bank_name !== undefined || payload.account_no !== undefined || payload.ifsc_code !== undefined) {
+    await withShopRls(shopId, async (client) => {
+      await client.query(
+        `UPDATE firms
+         SET upi_id = COALESCE($1, upi_id),
+             bank_name = COALESCE($2, bank_name),
+             account_no = COALESCE($3, account_no),
+             ifsc_code = COALESCE($4, ifsc_code),
+             updated_at = NOW()
+         WHERE id IN (SELECT firm_id FROM shop_firm_map WHERE shop_id = $5 AND is_default = TRUE)`,
+        [
+          payload.upi_id !== undefined ? String(payload.upi_id || '').trim() || null : null,
+          payload.bank_name !== undefined ? String(payload.bank_name || '').trim() || null : null,
+          payload.account_no !== undefined ? String(payload.account_no || '').trim() || null : null,
+          payload.ifsc_code !== undefined ? String(payload.ifsc_code || '').trim().toUpperCase() || null : null,
+          shopId,
+        ]
+      );
+    });
+  }
+
+  const latest = await getShopSettingsAndProfile({ shopId, userId });
+  const firms = profileResult?.firms || (await withShopRls(shopId, async (client) => {
+    const r = await client.query(
+      `SELECT f.*, sfm.is_default FROM firms f JOIN shop_firm_map sfm ON sfm.firm_id = f.id WHERE sfm.shop_id = $1 ORDER BY sfm.is_default DESC, f.created_at ASC`,
+      [shopId]
+    );
+    return r.rows;
+  }));
+
+  return {
+    shop_profile: latest.shop_profile,
+    shop: latest.shop_profile,
+    settings: billingResult?.settings || latest.settings,
+    firms,
+    templates: latest.templates,
+  };
 }
 
 // ============================================================================
@@ -1348,6 +1481,7 @@ module.exports = {
   getShopSettingsAndProfile,
   updateShopSection,
   updateShopProfile,
+  updateUnifiedSettings,
   listInvoiceTemplates,
   createInvoiceTemplate,
   updateInvoiceTemplate,

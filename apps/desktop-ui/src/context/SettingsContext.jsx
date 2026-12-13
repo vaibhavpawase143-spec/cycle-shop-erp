@@ -152,6 +152,7 @@ export function SettingsProvider({ children }) {
         access,
         userPrefs,
       });
+      window.dispatchEvent(new Event('cyclepro:settings-updated'));
     }
     return updated;
   };
@@ -168,6 +169,7 @@ export function SettingsProvider({ children }) {
         access,
         userPrefs,
       });
+      window.dispatchEvent(new Event('cyclepro:settings-updated'));
     }
     return updated;
   };
