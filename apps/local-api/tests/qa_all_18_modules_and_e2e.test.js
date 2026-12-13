@@ -1282,6 +1282,59 @@ async function main() {
       }
     );
 
+    await recordCase(
+      'TC-M18-DRIVE-RESTORE-P',
+      'M18: Google Drive List & Cloud Restore',
+      'Positive',
+      'Link Google Drive, create encrypted backup, list remote .enc files via GET /security/gdrive/files, and preview + restore via cloud_file_id',
+      'Drive file listed (.enc) and cloud_file_id preview + restore succeed cleanly',
+      async () => {
+        const linkRes = await apiReq('POST', '/security/gdrive/link-local', {
+          token: ownerAToken,
+          body: { linked_email: `qa-drive-${qaSuffix}@cyclepro.in` },
+        });
+        assert.strictEqual(linkRes.status, 200, `Drive link failed: ${JSON.stringify(linkRes.data)}`);
+
+        const bkpRes = await apiReq('POST', '/security/backup/now', {
+          token: ownerAToken,
+          body: { backup_type: 'MANUAL_LOCAL' },
+        });
+        assert.strictEqual(bkpRes.status, 201, `Backup failed: ${JSON.stringify(bkpRes.data)}`);
+
+        const filesRes = await apiReq('GET', '/security/gdrive/files', { token: ownerAToken });
+        assert.strictEqual(filesRes.status, 200);
+        assert.strictEqual(filesRes.data.is_connected, true);
+        assert.ok(Array.isArray(filesRes.data.files) && filesRes.data.files.length >= 1, 'Expected at least 1 .enc file');
+        const targetFile = filesRes.data.files[0];
+        assert.ok(String(targetFile.name || '').endsWith('.enc'));
+
+        const previewRes = await apiReq('POST', '/security/backup/restore', {
+          token: ownerAToken,
+          body: {
+            cloud_file_id: targetFile.id,
+            restore_mode: 'SELECTIVE',
+            modules: ['CUSTOMERS'],
+            preview: true,
+          },
+        });
+        assert.strictEqual(previewRes.status, 200, `Cloud restore preview failed: ${JSON.stringify(previewRes.data)}`);
+        assert.strictEqual(previewRes.data.preview, true);
+
+        const execRes = await apiReq('POST', '/security/backup/restore', {
+          token: ownerAToken,
+          body: {
+            cloud_file_id: targetFile.id,
+            restore_mode: 'SELECTIVE',
+            modules: ['CUSTOMERS'],
+            preview: false,
+            confirm_token: 'RESTORE_CONFIRM',
+          },
+        });
+        assert.strictEqual(execRes.status, 200, `Cloud restore exec failed: ${JSON.stringify(execRes.data)}`);
+        return `DriveFiles=${filesRes.data.files.length}, RestoredFile=${targetFile.name}`;
+      }
+    );
+
     // =========================================================================
     // PART B: E2E-01 & E2E-02 WHOLE-SOFTWARE RECONCILIATION
     // =========================================================================

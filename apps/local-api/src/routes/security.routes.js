@@ -15,6 +15,7 @@ const {
   linkGdriveLocal,
   disconnectGdrive,
   updateGdriveSettings,
+  listGdriveFiles,
   retryPendingUploads,
 } = require('../controllers/security.controller');
 
@@ -41,9 +42,11 @@ router.post('/gdrive/link-local', linkGdriveLocal);
 router.post('/gdrive/disconnect', disconnectGdrive);
 router.patch('/gdrive/settings', updateGdriveSettings);
 router.post('/gdrive/retry-pending', retryPendingUploads);
+router.get('/gdrive/files', listGdriveFiles);
 
 router.get('/google-drive/status', getGdriveStatus);
 router.get('/google-drive/auth-url', getGdriveAuthUrl);
+router.get('/google-drive/files', listGdriveFiles);
 router.post('/google-drive/disconnect', disconnectGdrive);
 router.patch('/google-drive/settings', updateGdriveSettings);
 router.post('/google-drive/retry-pending', retryPendingUploads);

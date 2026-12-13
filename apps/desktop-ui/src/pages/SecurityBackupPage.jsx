@@ -51,10 +51,14 @@ function SecurityBackupContent() {
   const [linkEmail, setLinkEmail] = useState('');
   const [backupEmail, setBackupEmail] = useState('');
   const [driveConnecting, setDriveConnecting] = useState(false);
+  const [gdriveFiles, setGdriveFiles] = useState([]);
+  const [gdriveFilesLoading, setGdriveFilesLoading] = useState(false);
 
   // Restore Wizard state
   const [restoreForm, setRestoreForm] = useState({
     backup_id: '',
+    cloud_file_id: '',
+    cloud_file_name: '',
     restore_mode: 'SELECTIVE',
     modules: ['CUSTOMERS', 'SUPPLIERS'],
     confirm_token: '',
@@ -86,6 +90,11 @@ function SecurityBackupContent() {
       setStatus(stRes.data);
       setGdrive(gdRes.data);
       setAutoStatus(autoRes?.data || null);
+      if (gdRes.data?.is_connected) {
+        loadGdriveFiles().catch(() => {});
+      } else {
+        setGdriveFiles([]);
+      }
       const list = logsRes.data.backups || [];
       setBackups(list);
       setAuditLogs(auditRes.data.audit_logs || []);
@@ -274,12 +283,48 @@ function SecurityBackupContent() {
     reader.readAsDataURL(file);
   }
 
-  async function handleRestorePreview() {
-    if (!restoreForm.backup_id && !uploadedFile.base64) return;
+  async function loadGdriveFiles() {
+    setGdriveFilesLoading(true);
+    try {
+      const { data } = await apiClient.get('/security/gdrive/files');
+      setGdriveFiles(Array.isArray(data.files) ? data.files : []);
+    } catch (err) {
+      notify('error', err.response?.data?.error || tr('Failed to load Google Drive backup list'));
+    } finally {
+      setGdriveFilesLoading(false);
+    }
+  }
+
+  async function handleRestoreFromDrive(file) {
+    setUploadedFile({ name: '', base64: '' });
+    setRestoreForm((prev) => ({
+      ...prev,
+      cloud_file_id: file.id,
+      cloud_file_name: file.name,
+      confirm_token: '',
+    }));
+    setTab('restore');
     setFeedback({ type: '', text: '' });
     try {
       const { data } = await apiClient.post('/security/backup/restore', {
-        backup_id: uploadedFile.base64 ? undefined : restoreForm.backup_id,
+        cloud_file_id: file.id,
+        restore_mode: restoreForm.restore_mode,
+        modules: restoreForm.modules,
+        preview: true,
+      });
+      setRestorePreview(data);
+    } catch (err) {
+      notify('error', err.response?.data?.error || tr('Failed to preview Google Drive backup'));
+    }
+  }
+
+  async function handleRestorePreview() {
+    if (!restoreForm.backup_id && !restoreForm.cloud_file_id && !uploadedFile.base64) return;
+    setFeedback({ type: '', text: '' });
+    try {
+      const { data } = await apiClient.post('/security/backup/restore', {
+        backup_id: uploadedFile.base64 || restoreForm.cloud_file_id ? undefined : restoreForm.backup_id,
+        cloud_file_id: uploadedFile.base64 ? undefined : (restoreForm.cloud_file_id || undefined),
         uploaded_file_name: uploadedFile.base64 ? uploadedFile.name : undefined,
         uploaded_file_base64: uploadedFile.base64 || undefined,
         restore_mode: restoreForm.restore_mode,
@@ -297,14 +342,15 @@ function SecurityBackupContent() {
     try {
       const { data } = await apiClient.post('/security/backup/restore', {
         ...restoreForm,
-        backup_id: uploadedFile.base64 ? undefined : restoreForm.backup_id,
+        backup_id: uploadedFile.base64 || restoreForm.cloud_file_id ? undefined : restoreForm.backup_id,
+        cloud_file_id: uploadedFile.base64 ? undefined : (restoreForm.cloud_file_id || undefined),
         uploaded_file_name: uploadedFile.base64 ? uploadedFile.name : undefined,
         uploaded_file_base64: uploadedFile.base64 || undefined,
         preview: false,
       });
       setRestorePreview(null);
       setUploadedFile({ name: '', base64: '' });
-      setRestoreForm((prev) => ({ ...prev, confirm_token: '' }));
+      setRestoreForm((prev) => ({ ...prev, cloud_file_id: '', cloud_file_name: '', confirm_token: '' }));
       await loadAll();
       notify(
         'success',
@@ -489,6 +535,50 @@ function SecurityBackupContent() {
               </div>
             </div>
 
+            {gdrive.is_connected && (
+              <div className="border-t border-slate-100 pt-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-bold text-slate-800">
+                    {tr('Google Drive Cloud Backups')} ({gdriveFiles.length})
+                  </p>
+                  <button
+                    type="button"
+                    onClick={loadGdriveFiles}
+                    disabled={gdriveFilesLoading}
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                  >
+                    {gdriveFilesLoading ? tr('Refreshing...') : tr('Refresh Drive List')}
+                  </button>
+                </div>
+                {gdriveFiles.length === 0 ? (
+                  <p className="text-xs text-slate-500">
+                    {tr('No .enc backups found in Google Drive folder yet. Click "Backup Now (AES-256)" to upload your first encrypted snapshot.')}
+                  </p>
+                ) : (
+                  <div className="max-h-48 overflow-y-auto rounded-lg border border-slate-200 divide-y divide-slate-100">
+                    {gdriveFiles.map((f) => (
+                      <div key={f.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
+                        <div className="min-w-0">
+                          <p className="font-mono font-semibold text-slate-900 truncate">{f.name}</p>
+                          <p className="text-[11px] text-slate-500">
+                            {f.createdTime ? new Date(f.createdTime).toLocaleString() : '—'} &bull;{' '}
+                            {f.size ? `${(Number(f.size) / 1024).toFixed(1)} KB` : '—'}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleRestoreFromDrive(f)}
+                          className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-[#0F3D91] hover:bg-blue-100 cursor-pointer"
+                        >
+                          {tr('Restore from Drive')}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             {!gdrive.is_connected && (
               <div className="border-t border-slate-100 pt-3 space-y-3">
                 {!(status?.google_drive_configured ?? gdrive?.google_drive_configured ?? gdrive?.oauth_configured) && (
@@ -648,7 +738,7 @@ function SecurityBackupContent() {
               <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Select Backup Snapshot")}</label>
               <select
                 value={restoreForm.backup_id}
-                onChange={(e) => setRestoreForm({ ...restoreForm, backup_id: e.target.value })}
+                onChange={(e) => setRestoreForm({ ...restoreForm, backup_id: e.target.value, cloud_file_id: '', cloud_file_name: '' })}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
               >
                 <option value="">{tr("Select backup file")}</option>
@@ -658,6 +748,11 @@ function SecurityBackupContent() {
                   </option>
                 ))}
               </select>
+              {restoreForm.cloud_file_id && (
+                <p className="mt-1 text-[11px] font-semibold text-[#0F3D91]">
+                  {tr('Restoring directly from Google Drive:')} <span className="font-mono">{restoreForm.cloud_file_name || restoreForm.cloud_file_id}</span>
+                </p>
+              )}
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">

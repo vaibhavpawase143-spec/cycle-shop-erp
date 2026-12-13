@@ -131,6 +131,24 @@ function isValidEmail(email) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || '').trim());
 }
 
+async function refreshGoogleAccessToken(tokenPlain) {
+  const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: process.env.GOOGLE_CLIENT_ID,
+      client_secret: process.env.GOOGLE_CLIENT_SECRET,
+      refresh_token: tokenPlain,
+      grant_type: 'refresh_token',
+    }),
+  });
+  if (!tokenRes.ok) {
+    throw new Error(`Google OAuth token refresh failed (${tokenRes.status})`);
+  }
+  const json = await tokenRes.json();
+  return json.access_token;
+}
+
 async function uploadToGoogleDrive(config, shopCode, fileName, fileBuffer) {
   const tokenPlain = config.encrypted_refresh_token
     ? decryptAes256Gcm(Buffer.from(config.encrypted_refresh_token, 'base64'))
@@ -149,20 +167,7 @@ async function uploadToGoogleDrive(config, shopCode, fileName, fileBuffer) {
   }
 
   // Real Google OAuth2 refresh + Drive v3 multipart upload
-  const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      client_id: process.env.GOOGLE_CLIENT_ID,
-      client_secret: process.env.GOOGLE_CLIENT_SECRET,
-      refresh_token: tokenPlain,
-      grant_type: 'refresh_token',
-    }),
-  });
-  if (!tokenRes.ok) {
-    throw new Error(`Google OAuth token refresh failed (${tokenRes.status})`);
-  }
-  const { access_token: accessToken } = await tokenRes.json();
+  const accessToken = await refreshGoogleAccessToken(tokenPlain);
 
   const boundary = `cyclepro_${crypto.randomUUID()}`;
   const metadata = JSON.stringify({
@@ -1092,10 +1097,94 @@ async function downloadBackup(req, res) {
   }
 }
 
+async function listGdriveFiles(req, res) {
+  const { shop_id: shopId } = req.user;
+  try {
+    const result = await withShopRls(shopId, async (client) => {
+      const allowed = await assertOwnerOrBackupPermission(client, req.user);
+      if (!allowed) {
+        const err = new Error('Forbidden');
+        err.statusCode = 403;
+        throw err;
+      }
+
+      const [cfgRes, shopRes] = await Promise.all([
+        client.query(`SELECT * FROM cloud_backup_configs WHERE shop_id = $1 LIMIT 1`, [shopId]),
+        client.query(`SELECT code FROM shops WHERE id = $1 LIMIT 1`, [shopId]),
+      ]);
+      const cfg = cfgRes.rows[0];
+      const shopCode = shopRes.rows[0]?.code || shopId.slice(0, 8);
+      if (!cfg?.is_connected) {
+        return { files: [], is_connected: false };
+      }
+
+      const tokenPlain = cfg.encrypted_refresh_token
+        ? decryptAes256Gcm(Buffer.from(cfg.encrypted_refresh_token, 'base64'))
+        : '';
+
+      if (tokenPlain === 'LOCAL_DEV_MODE' || !isGoogleOAuthConfigured()) {
+        const mirrorDir = path.join(BACKUPS_ROOT, shopCode, 'gdrive_mirror');
+        if (!fs.existsSync(mirrorDir)) {
+          return { files: [], is_connected: true, mode: 'LOCAL_MIRROR' };
+        }
+        const logsRes = await client.query(
+          `SELECT file_name, cloud_file_id, cloud_web_link
+           FROM backup_logs
+           WHERE shop_id = $1 AND cloud_file_id IS NOT NULL`,
+          [shopId]
+        );
+        const logMap = new Map(logsRes.rows.map((r) => [r.file_name, r]));
+        const files = fs
+          .readdirSync(mirrorDir)
+          .filter((name) => name.endsWith('.enc'))
+          .map((name) => {
+            const fullPath = path.join(mirrorDir, name);
+            const stat = fs.statSync(fullPath);
+            const mapped = logMap.get(name);
+            return {
+              id: mapped?.cloud_file_id || `mirror:${name}`,
+              name,
+              size: stat.size,
+              createdTime: stat.mtime.toISOString(),
+              webViewLink: mapped?.cloud_web_link || `https://drive.google.com/file/d/mirror_${encodeURIComponent(name)}/view`,
+            };
+          })
+          .sort((a, b) => new Date(b.createdTime).getTime() - new Date(a.createdTime).getTime());
+        return { files, is_connected: true, mode: 'LOCAL_MIRROR' };
+      }
+
+      const accessToken = await refreshGoogleAccessToken(tokenPlain);
+      const qParts = ["trashed = false", "name contains '.enc'"];
+      if (cfg.drive_folder_id) {
+        qParts.unshift(`'${String(cfg.drive_folder_id).replace(/'/g, "\\'")}' in parents`);
+      }
+      const listUrl = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(
+        qParts.join(' and ')
+      )}&orderBy=createdTime%20desc&fields=files(id,name,size,createdTime,webViewLink)`;
+      const listRes = await fetch(listUrl, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (!listRes.ok) {
+        throw new Error(`Google Drive file listing failed (${listRes.status})`);
+      }
+      const listData = await listRes.json();
+      const files = Array.isArray(listData.files) ? listData.files : [];
+      return { files, is_connected: true, mode: 'GOOGLE_DRIVE' };
+    });
+
+    return res.json(result);
+  } catch (err) {
+    if (err.statusCode) return res.status(err.statusCode).json({ error: err.message });
+    console.error('listGdriveFiles error:', err);
+    return res.status(500).json({ error: 'Failed to list Google Drive backups' });
+  }
+}
+
 async function restoreBackup(req, res) {
   const { shop_id: shopId, user_id: userId } = req.user;
   const {
     backup_id,
+    cloud_file_id = '',
     uploaded_file_name = '',
     uploaded_file_base64 = '',
     restore_mode = 'SELECTIVE',
@@ -1104,8 +1193,8 @@ async function restoreBackup(req, res) {
     confirm_token = '',
   } = req.body || {};
 
-  if (!backup_id && !uploaded_file_base64) {
-    return res.status(400).json({ error: 'backup_id or uploaded backup file is required' });
+  if (!backup_id && !cloud_file_id && !uploaded_file_base64) {
+    return res.status(400).json({ error: 'backup_id, cloud_file_id, or uploaded backup file is required' });
   }
 
   try {
@@ -1135,6 +1224,85 @@ async function restoreBackup(req, res) {
           }
         } catch (_parseErr) {
           const err = new Error('Invalid or corrupted backup file. Please upload a valid CyclePro .enc or .json backup.');
+          err.statusCode = 400;
+          throw err;
+        }
+      } else if (cloud_file_id) {
+        const cleanCloudId = String(cloud_file_id || '').trim();
+        const [cfgRes, shopRes] = await Promise.all([
+          client.query(`SELECT * FROM cloud_backup_configs WHERE shop_id = $1 LIMIT 1`, [shopId]),
+          client.query(`SELECT code FROM shops WHERE id = $1 LIMIT 1`, [shopId]),
+        ]);
+        const cfg = cfgRes.rows[0];
+        const shopCode = shopRes.rows[0]?.code || shopId.slice(0, 8);
+        if (!cfg?.is_connected) {
+          const err = new Error('Google Drive is not connected for this shop.');
+          err.statusCode = 400;
+          throw err;
+        }
+
+        const tokenPlain = cfg.encrypted_refresh_token
+          ? decryptAes256Gcm(Buffer.from(cfg.encrypted_refresh_token, 'base64'))
+          : '';
+
+        let rawBuf;
+        if (tokenPlain === 'LOCAL_DEV_MODE' || !isGoogleOAuthConfigured()) {
+          const mirrorDir = path.join(BACKUPS_ROOT, shopCode, 'gdrive_mirror');
+          let targetName = '';
+          if (cleanCloudId.startsWith('mirror:')) {
+            targetName = path.basename(cleanCloudId.slice('mirror:'.length));
+          } else {
+            const logRes = await client.query(
+              `SELECT file_name FROM backup_logs WHERE shop_id = $1 AND cloud_file_id = $2 LIMIT 1`,
+              [shopId, cleanCloudId]
+            );
+            targetName = logRes.rows[0]?.file_name ? path.basename(logRes.rows[0].file_name) : '';
+          }
+          const mirrorPath = targetName ? path.join(mirrorDir, targetName) : '';
+          if (!targetName || !fs.existsSync(mirrorPath)) {
+            const err = new Error('Cloud backup file not found in Google Drive mirror');
+            err.statusCode = 404;
+            throw err;
+          }
+          backupName = targetName;
+          rawBuf = fs.readFileSync(mirrorPath);
+        } else {
+          if (!/^[A-Za-z0-9_-]{8,128}$/.test(cleanCloudId)) {
+            const err = new Error('Invalid Google Drive file ID');
+            err.statusCode = 400;
+            throw err;
+          }
+          const accessToken = await refreshGoogleAccessToken(tokenPlain);
+          const metaRes = await fetch(
+            `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(cleanCloudId)}?fields=id,name`,
+            { headers: { Authorization: `Bearer ${accessToken}` } }
+          );
+          if (!metaRes.ok) {
+            const err = new Error(`Failed to fetch Google Drive file metadata (${metaRes.status})`);
+            err.statusCode = metaRes.status === 404 ? 404 : 400;
+            throw err;
+          }
+          const metaJson = await metaRes.json();
+          backupName = metaJson.name || `gdrive_${cleanCloudId}.enc`;
+          const mediaRes = await fetch(
+            `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(cleanCloudId)}?alt=media`,
+            { headers: { Authorization: `Bearer ${accessToken}` } }
+          );
+          if (!mediaRes.ok) {
+            const err = new Error(`Failed to download backup from Google Drive (${mediaRes.status})`);
+            err.statusCode = 400;
+            throw err;
+          }
+          rawBuf = Buffer.from(await mediaRes.arrayBuffer());
+        }
+
+        try {
+          snapshot = JSON.parse(decryptAes256Gcm(rawBuf));
+          if (!snapshot || typeof snapshot !== 'object' || !snapshot.tables) {
+            throw new Error('Missing snapshot.tables');
+          }
+        } catch (_cloudParseErr) {
+          const err = new Error('Invalid or corrupted Google Drive .enc backup file.');
           err.statusCode = 400;
           throw err;
         }
@@ -1298,5 +1466,6 @@ module.exports = {
   linkGdriveLocal,
   disconnectGdrive,
   updateGdriveSettings,
+  listGdriveFiles,
   retryPendingUploads,
 };
