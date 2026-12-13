@@ -77,8 +77,8 @@ async function getAvailableStock(req, res) {
                 COALESCE(SUM(cu.landing_cost), 0)::numeric(14,2) AS variant_valuation
          FROM cycle_variants v
          JOIN cycle_models m ON m.id = v.model_id
-         JOIN brands b ON b.id = m.brand_id
-         JOIN categories c ON c.id = m.category_id
+         LEFT JOIN brands b ON b.id = m.brand_id
+         LEFT JOIN categories c ON c.id = m.category_id
          LEFT JOIN cycle_units cu ON cu.variant_id = v.id AND cu.shop_id = $1 AND cu.status = 'AVAILABLE'
          WHERE v.shop_id = $1 AND v.is_active = TRUE
          GROUP BY v.id, m.id, b.name, c.name
@@ -117,7 +117,29 @@ async function getAvailableStock(req, res) {
         kpis.total_valuation = Number(totalValuation.toFixed(2));
       }
 
-      return { can_view_cost: showCost, kpis, variants };
+      const unitsRes = await client.query(
+        `SELECT cu.*,
+                COALESCE(cv.sku_code, cv.sku) AS sku,
+                COALESCE(cv.size, cv.wheel_size) AS size,
+                cv.color,
+                cm.name AS model_name,
+                COALESCE(cm.is_electric, cm.is_e_cycle) AS is_electric,
+                cm.hsn_code,
+                b.name AS brand_name,
+                c.name AS category_name
+         FROM cycle_units cu
+         JOIN cycle_variants cv ON cv.id = cu.variant_id
+         JOIN cycle_models cm ON cm.id = cv.model_id
+         LEFT JOIN brands b ON b.id = cm.brand_id
+         LEFT JOIN categories c ON c.id = cm.category_id
+         WHERE cu.shop_id = $1 AND cu.status = 'AVAILABLE'
+         ORDER BY cu.created_at DESC
+         LIMIT 500`,
+        [shopId]
+      );
+      const units = showCost ? unitsRes.rows : unitsRes.rows.map(maskUnitCosts);
+
+      return { can_view_cost: showCost, kpis, variants, units };
     });
 
     return res.json(data);
@@ -382,7 +404,7 @@ async function addOpeningStock(req, res) {
             cleanBat,
             cleanChg,
             cleanMot,
-            Number(purchase_price) || 0,
+            Number(purchase_price) || Number(req.body?.landing_cost) || 0,
             Number(gst_amount) || 0,
             Number(transport_cost) || 0,
             Number(fitting_cost) || 0,
@@ -1086,6 +1108,11 @@ async function bulkAddStock(req, res) {
     variant_id: rawVariantId,
     firm_id: requestedFirmId,
     purchase_price = 0,
+    landing_cost = 0,
+    gst_amount = 0,
+    transport_cost = 0,
+    fitting_cost = 0,
+    accessories_cost = 0,
     selling_price = 0,
     mrp = 0,
     hsn_code,
@@ -1162,11 +1189,15 @@ async function bulkAddStock(req, res) {
   }
   normalizedUnits = dedupedUnits;
 
-  const purPrice = Number(purchase_price) || 0;
+  const purPrice = Number(purchase_price) || Number(landing_cost) || 0;
+  const gstAmt = Number(gst_amount) || 0;
+  const transCost = Number(transport_cost) || 0;
+  const fitCost = Number(fitting_cost) || 0;
+  const accCost = Number(accessories_cost) || 0;
   const sellPrice = Number(selling_price) || 0;
   const mrpVal = Number(mrp) || sellPrice;
-  if (purPrice < 0 || sellPrice < 0 || mrpVal < 0) {
-    return res.status(400).json({ error: 'Purchase price, selling price, and MRP cannot be negative.' });
+  if (purPrice < 0 || gstAmt < 0 || transCost < 0 || fitCost < 0 || accCost < 0 || sellPrice < 0 || mrpVal < 0) {
+    return res.status(400).json({ error: 'Purchase price, costs, selling price, and MRP cannot be negative.' });
   }
 
   try {
@@ -1302,8 +1333,8 @@ async function bulkAddStock(req, res) {
              $1, $2, $3, $4, $5, $6,
              $7, $8, $9,
              $7, $8, $9,
-             $10, 0, 0, 0,
-             0, 0, $11, $12,
+             $10, $11, $12, $13,
+             $14, $14, $15, $16,
              'NEW', 'AVAILABLE', 'Bulk stock entry'
            )
            RETURNING *`,
@@ -1318,6 +1349,10 @@ async function bulkAddStock(req, res) {
             u.charger_serial,
             u.motor_serial,
             purPrice,
+            gstAmt,
+            transCost,
+            fitCost,
+            accCost,
             mrpVal,
             sellPrice,
           ]

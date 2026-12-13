@@ -305,13 +305,15 @@ function PosBillingContent({ activeShop }) {
     if (!shopId) return;
     const timer = setTimeout(async () => {
       try {
-        const { data } = await apiClient.get('/sales/available-units', {
-          params: { q: frameQuery.trim() || undefined },
-        });
-        const fetched = data.units || [];
+        const qParam = frameQuery.trim() || undefined;
+        const [salesRes, availRes] = await Promise.all([
+          apiClient.get('/sales/available-units', { params: { q: qParam } }),
+          qParam ? Promise.resolve({ data: { units: [] } }) : apiClient.get('/stock/available').catch(() => ({ data: { units: [] } })),
+        ]);
         const mergedMap = new Map();
         editingInvoiceUnits.forEach((u) => mergedMap.set(u.id, u));
-        fetched.forEach((u) => mergedMap.set(u.id, u));
+        (salesRes.data?.units || []).forEach((u) => mergedMap.set(u.id, u));
+        (availRes.data?.units || []).forEach((u) => mergedMap.set(u.id, u));
         setAvailableUnits(Array.from(mergedMap.values()));
       } catch (_err) {
         setAvailableUnits(editingInvoiceUnits);
