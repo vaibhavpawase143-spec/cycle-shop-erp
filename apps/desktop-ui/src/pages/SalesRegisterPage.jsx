@@ -19,6 +19,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
+import { emitDataUpdated, useAutoRefresh } from '../utils/dataSync';
 import apiClient from '../api/client';
 import { formatINR, formatINRCompact, formatDateTime } from '../utils/formatters';
 import { emptyIfZero, sanitizeNumericInput } from '../utils/numericInput';
@@ -134,6 +135,15 @@ function SalesRegisterContent({ activeShop }) {
     }, 180);
     return () => clearTimeout(timer);
   }, [loadInvoices]);
+
+  useAutoRefresh(
+    ['sales', 'stock', 'settings'],
+    () => {
+      loadInvoices({ append: false, cursor: null });
+      loadEstimations();
+    },
+    { enabled: Boolean(shopId) }
+  );
 
   useEffect(() => {
     const previewId = location.state?.previewInvoiceId;
@@ -401,7 +411,7 @@ function SalesRegisterContent({ activeShop }) {
                             try {
                               await apiClient.post(`/sales/estimations/${est.id}/convert-to-invoice`, {});
                               await Promise.all([loadEstimations(), loadInvoices({ append: false, cursor: null })]);
-                              window.dispatchEvent(new Event('cyclepro:data-updated'));
+                              emitDataUpdated('sales');
                               setRegisterTab('invoices');
                             } catch (err) {
                               alert(err.response?.data?.error || t.failedConvert);
@@ -684,7 +694,7 @@ function SalesRegisterContent({ activeShop }) {
                   notes: editForm.notes,
                 });
                 setEditInvoice(null);
-                window.dispatchEvent(new Event('cyclepro:data-updated'));
+                emitDataUpdated('sales');
                 await loadInvoices({ append: false, cursor: null });
               } catch (err) {
                 alert(err.response?.data?.error || t.failedUpdate);
@@ -854,7 +864,7 @@ function SalesRegisterContent({ activeShop }) {
                       },
                     });
                     setDeleteTarget(null);
-                    window.dispatchEvent(new Event('cyclepro:data-updated'));
+                    emitDataUpdated('sales');
                     await loadInvoices({ append: false, cursor: null });
                   } catch (err) {
                     alert(err.response?.data?.error || t.failedDelete);

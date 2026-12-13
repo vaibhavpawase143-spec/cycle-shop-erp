@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { emitDataUpdated } from '../utils/dataSync';
 import { useSearchParams } from 'react-router-dom';
 import {
   Bell,
@@ -131,6 +132,7 @@ function SettingsContent({ reloadProfile }) {
     setNotice('');
     try {
       await fn();
+      emitDataUpdated('settings');
       notifySaved(successMsg);
     } catch (err) {
       setError(err?.response?.data?.error || err.message || strings.operationFailed);

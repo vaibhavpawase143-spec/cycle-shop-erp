@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import AppShell from '../components/AppShell';
+import { emitDataUpdated, useAutoRefresh } from '../utils/dataSync';
 import apiClient from '../api/client';
 import { sanitizeNumericInput } from '../utils/numericInput';
 import { useLanguage } from '../i18n/LanguageContext';
@@ -176,6 +177,8 @@ function StockContent({ activeShop }) {
     loadStockData();
   }, []);
 
+  useAutoRefresh(['stock', 'sales', 'purchases'], loadStockData);
+
   async function handleSearchUnits(e) {
     if (e) e.preventDefault();
     await loadStockData();
@@ -277,6 +280,7 @@ function StockContent({ activeShop }) {
         motor_no: '',
       }));
       await loadStockData();
+      emitDataUpdated('stock');
       const duplicates = data.skipped_duplicates || [];
       notify(
         'success',
@@ -294,6 +298,7 @@ function StockContent({ activeShop }) {
       setAdjustModalOpen(false);
       setAdjustForm((prev) => ({ ...prev, reason: '' }));
       await loadStockData();
+      emitDataUpdated('stock');
       notify(
         'success',
         `Stock adjustment recorded (${data.adjustment.approval_status}).`
@@ -477,6 +482,7 @@ function StockContent({ activeShop }) {
       });
       setBulkSummary(data);
       await loadStockData();
+      emitDataUpdated('stock');
       notify('success', `Imported ${data.inserted_count} opening stock unit(s).`);
     } catch (err) {
       const message = err.response?.data?.error || 'Bulk import failed';
@@ -1719,7 +1725,7 @@ function StockContent({ activeShop }) {
         }}
         onSuccess={async (data, printAfterSave) => {
           setBulkStockOpen(false);
-          window.dispatchEvent(new Event('cyclepro:data-updated'));
+          emitDataUpdated('stock');
           await loadStockData();
           notify('success', `Added ${data.created_count} cycle unit(s) to stock.`);
           if (printAfterSave && Array.isArray(data.units) && data.units.length > 0) {

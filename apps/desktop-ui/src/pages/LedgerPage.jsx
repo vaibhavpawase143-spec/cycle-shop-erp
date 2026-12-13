@@ -11,6 +11,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
+import { emitDataUpdated, useAutoRefresh } from '../utils/dataSync';
 import apiClient from '../api/client';
 import { formatINR, formatINRCompact, formatIndianDate } from '../utils/formatters';
 import { useLanguage } from '../i18n/LanguageContext';
@@ -120,8 +121,17 @@ function LedgerContent({ activeShop }) {
   function refreshAll() {
     loadCoreData();
     loadPayments({ append: false, cursor: null });
-    window.dispatchEvent(new Event('cyclepro:data-updated'));
+    emitDataUpdated('suppliers');
   }
+
+  useAutoRefresh(
+    ['sales', 'purchases', 'suppliers'],
+    () => {
+      loadCoreData();
+      loadPayments({ append: false, cursor: null });
+    },
+    { enabled: Boolean(shopId) }
+  );
 
   return (
     <div className="space-y-5">

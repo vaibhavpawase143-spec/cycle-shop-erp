@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
+import { emitDataUpdated } from '../utils/dataSync';
 import apiClient from '../api/client';
 import { sanitizeNumericInput } from '../utils/numericInput';
 import { useLanguage } from '../i18n/LanguageContext';
@@ -167,6 +168,7 @@ function SuppliersContent() {
         opening_balance: 0,
       });
       await loadSuppliers('');
+      emitDataUpdated('suppliers');
       setSelectedId(data.supplier.id);
       notify('success', tr('Supplier "{{name}}" created.', { name: data.supplier.name }));
     } catch (err) {
@@ -180,6 +182,7 @@ function SuppliersContent() {
     try {
       await apiClient.put(`/suppliers/${selectedId}`, profileForm);
       await loadSuppliers();
+      emitDataUpdated('suppliers');
       notify('success', tr("Supplier profile & bank details updated."));
     } catch (err) {
       notify('error', err.response?.data?.error || tr("Failed to update supplier"));

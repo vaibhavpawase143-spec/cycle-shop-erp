@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
+import { emitDataUpdated } from '../utils/dataSync';
 import apiClient from '../api/client';
 import { emptyIfZero, sanitizeNumericInput } from '../utils/numericInput';
 import { useLanguage } from '../i18n/LanguageContext';
@@ -239,6 +240,7 @@ function StaffManagementContent({ profile, activeShop }) {
       }));
       await loadAllBase();
       await loadAttendance();
+      emitDataUpdated('staff');
       notify('success', tr("Staff member created and assigned."));
     } catch (err) {
       notify('error', err.response?.data?.error || tr("Failed to create staff"));
@@ -1629,6 +1631,7 @@ function StaffManagementContent({ profile, activeShop }) {
                           });
                           setPayrollPayForm((p) => ({ ...p, amount: '', notes: '' }));
                           await loadPayrollAndAttendance(payrollMonth, payrollDate);
+                          emitDataUpdated('staff');
                           notify(
                             'success',
                             tr('{{type}} payment recorded.', {

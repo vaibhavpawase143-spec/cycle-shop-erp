@@ -18,6 +18,7 @@ import {
   Zap,
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
+import { emitDataUpdated, useAutoRefresh } from '../utils/dataSync';
 import apiClient from '../api/client';
 import { useLanguage } from '../i18n/LanguageContext';
 import { useSettings } from '../context/SettingsContext';
@@ -301,26 +302,33 @@ function PosBillingContent({ activeShop }) {
     };
   }, [isEditMode, editInvoiceId, shopId]);
 
+  const fetchAvailableUnits = useCallback(async () => {
+    if (!shopId) return;
+    try {
+      const qParam = frameQuery.trim() || undefined;
+      const [salesRes, availRes] = await Promise.all([
+        apiClient.get('/sales/available-units', { params: { q: qParam } }).catch(() => ({ data: { units: [] } })),
+        qParam ? Promise.resolve({ data: { units: [] } }) : apiClient.get('/stock/available').catch(() => ({ data: { units: [] } })),
+      ]);
+      const mergedMap = new Map();
+      editingInvoiceUnits.forEach((u) => mergedMap.set(u.id, u));
+      extractUnitsList(salesRes.data).forEach((u) => mergedMap.set(u.id, u));
+      extractUnitsList(availRes.data).forEach((u) => mergedMap.set(u.id, u));
+      setAvailableUnits(Array.from(mergedMap.values()));
+    } catch (_err) {
+      setAvailableUnits(editingInvoiceUnits);
+    }
+  }, [shopId, frameQuery, editingInvoiceUnits]);
+
   useEffect(() => {
     if (!shopId) return;
-    const timer = setTimeout(async () => {
-      try {
-        const qParam = frameQuery.trim() || undefined;
-        const [salesRes, availRes] = await Promise.all([
-          apiClient.get('/sales/available-units', { params: { q: qParam } }),
-          qParam ? Promise.resolve({ data: { units: [] } }) : apiClient.get('/stock/available').catch(() => ({ data: { units: [] } })),
-        ]);
-        const mergedMap = new Map();
-        editingInvoiceUnits.forEach((u) => mergedMap.set(u.id, u));
-        extractUnitsList(salesRes.data).forEach((u) => mergedMap.set(u.id, u));
-        extractUnitsList(availRes.data).forEach((u) => mergedMap.set(u.id, u));
-        setAvailableUnits(Array.from(mergedMap.values()));
-      } catch (_err) {
-        setAvailableUnits(editingInvoiceUnits);
-      }
+    const timer = setTimeout(() => {
+      fetchAvailableUnits();
     }, 150);
     return () => clearTimeout(timer);
-  }, [shopId, frameQuery, editingInvoiceUnits]);
+  }, [fetchAvailableUnits, shopId]);
+
+  useAutoRefresh(['stock', 'sales', 'settings'], fetchAvailableUnits, { enabled: Boolean(shopId) });
 
   useEffect(() => {
     if (!shopId) return;
@@ -884,7 +892,7 @@ function PosBillingContent({ activeShop }) {
               ? `${invoiceNo} यशस्वीरित्या अपडेट केले गेले.`
               : `Invoice ${invoiceNo} updated successfully.`,
         });
-        window.dispatchEvent(new Event('cyclepro:data-updated'));
+        emitDataUpdated('sales');
         navigate('/sales', { state: { previewInvoiceId: editInvoiceId } });
         return;
       }
@@ -904,7 +912,7 @@ function PosBillingContent({ activeShop }) {
       setCustomerMode('walkin');
       setNewCustomer({ full_name: '', mobile: '', city: '', state: shopState, gstin: '' });
       setCustomerQuery('');
-      window.dispatchEvent(new Event('cyclepro:data-updated'));
+      emitDataUpdated('sales');
       loadBillingContext(invoiceType);
     } catch (err) {
       setError(err.response?.data?.error || (language === 'mr' ? 'पावती जतन करता आली नाही' : 'Failed to save invoice'));

@@ -11,6 +11,7 @@ import {
   Zap,
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
+import { emitDataUpdated } from '../utils/dataSync';
 import apiClient from '../api/client';
 import { sanitizeNumericInput } from '../utils/numericInput';
 import { useLanguage } from '../i18n/LanguageContext';
@@ -283,7 +284,8 @@ function PurchasesContent({ activeFirm }) {
         paid_amount: 0,
       }));
       setLines(meta.variants.length > 0 ? [createEmptyLine(meta.variants)] : []);
-      window.dispatchEvent(new Event('cyclepro:data-updated'));
+      emitDataUpdated('purchases');
+      emitDataUpdated('stock');
       await loadAll();
       setActiveTab('register');
     } catch (err) {

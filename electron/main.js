@@ -3,7 +3,7 @@ const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
 const { spawn, execFileSync } = require('child_process');
-const { app, BrowserWindow, dialog, ipcMain, screen, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, screen, session, shell } = require('electron');
 
 if (process.platform === 'win32') {
   app.setAppUserModelId('com.cyclepro.erp');
@@ -398,7 +398,17 @@ function createWindow(userDataDir = getUserDataDir()) {
   });
 
   if (app.isPackaged) {
-    mainWindow.loadFile(path.join(__dirname, '..', 'apps', 'desktop-ui', 'dist', 'index.html'));
+    const indexHtmlPath = path.join(__dirname, '..', 'apps', 'desktop-ui', 'dist', 'index.html');
+    mainWindow.webContents.on('before-input-event', (event, input) => {
+      const isReloadKey =
+        input.type === 'keyDown' &&
+        (input.key === 'F5' || ((input.control || input.meta) && String(input.key || '').toLowerCase() === 'r'));
+      if (isReloadKey) {
+        event.preventDefault();
+        mainWindow.loadFile(indexHtmlPath);
+      }
+    });
+    mainWindow.loadFile(indexHtmlPath);
   } else {
     mainWindow.loadURL(process.env.ELECTRON_START_URL || 'http://localhost:5173');
   }
@@ -433,7 +443,23 @@ app.on('child-process-gone', (_event, details) => {
   }
 });
 
-app.whenReady().then(() => {
+async function clearStaleCacheOnVersionChange(userDataDir) {
+  try {
+    const currentVersion = app.getVersion();
+    const versionFile = path.join(userDataDir, 'last_app_version.txt');
+    const prevVersion = fs.existsSync(versionFile) ? fs.readFileSync(versionFile, 'utf8').trim() : '';
+    if (prevVersion !== currentVersion) {
+      await session.defaultSession.clearCache();
+      await session.defaultSession.clearStorageData({ storages: ['serviceworkers', 'cachestorage'] });
+      fs.writeFileSync(versionFile, currentVersion, 'utf8');
+      appendLog(userDataDir, `Cleared Electron cache on version change (${prevVersion || 'none'} -> ${currentVersion}).`);
+    }
+  } catch (err) {
+    appendLog(userDataDir, `Version cache clear warning: ${err.message}`);
+  }
+}
+
+app.whenReady().then(async () => {
   if (!gotSingleInstanceLock) return;
   const userDataDir = getUserDataDir();
   ensureUserDataSubfolders(userDataDir);
@@ -446,6 +472,7 @@ app.whenReady().then(() => {
   if (app.isPackaged && installStagedUpdate(userDataDir)) {
     return;
   }
+  await clearStaleCacheOnVersionChange(userDataDir);
   startNormalApp(userDataDir);
 
   app.on('activate', () => {

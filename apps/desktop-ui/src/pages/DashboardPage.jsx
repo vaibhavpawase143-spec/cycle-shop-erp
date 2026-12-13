@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useAutoRefresh } from '../utils/dataSync';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
@@ -115,9 +116,9 @@ function DashboardContent({ profile, activeShop, activeFirm }) {
 
   useEffect(() => {
     loadDashboardData();
-    window.addEventListener('cyclepro:data-updated', loadDashboardData);
-    return () => window.removeEventListener('cyclepro:data-updated', loadDashboardData);
   }, [loadDashboardData]);
+
+  useAutoRefresh(['*'], loadDashboardData, { enabled: Boolean(shopId) });
 
   function handlePresetChange(nextPreset) {
     setPreset(nextPreset);
