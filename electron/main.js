@@ -60,19 +60,43 @@ function appendLog(userDataDir, line) {
   }
 }
 
-function resolvePostgresBinDir() {
+function resolvePostgresBinDir(userDataDir) {
   const candidates = [
     process.resourcesPath ? path.join(process.resourcesPath, 'postgres', 'bin') : null,
     path.join(__dirname, '..', 'resources', 'postgres', 'bin'),
   ].filter(Boolean);
+  let sourceBinDir = null;
   for (const dir of candidates) {
     const pgCtl = path.join(dir, process.platform === 'win32' ? 'pg_ctl.exe' : 'pg_ctl');
     const initDb = path.join(dir, process.platform === 'win32' ? 'initdb.exe' : 'initdb');
     if (fs.existsSync(pgCtl) && fs.existsSync(initDb)) {
-      return dir;
+      sourceBinDir = dir;
+      break;
     }
   }
-  return null;
+  if (!sourceBinDir) return null;
+
+  if (app.isPackaged && userDataDir) {
+    const sourceRoot = path.dirname(sourceBinDir);
+    const runtimeRoot = path.join(userDataDir, 'postgres-runtime');
+    const runtimeBin = path.join(runtimeRoot, 'bin');
+    const markerFile = path.join(runtimeRoot, '.runtime_version');
+    const currentVer = app.getVersion();
+    const needsCopy =
+      !fs.existsSync(path.join(runtimeBin, process.platform === 'win32' ? 'pg_ctl.exe' : 'pg_ctl')) ||
+      !fs.existsSync(path.join(runtimeRoot, 'share', 'timezonesets', 'Default')) ||
+      !fs.existsSync(markerFile) ||
+      fs.readFileSync(markerFile, 'utf8').trim() !== currentVer;
+    if (needsCopy) {
+      appendLog(userDataDir, `Syncing persistent PostgreSQL runtime to ${runtimeRoot}`);
+      fs.mkdirSync(runtimeRoot, { recursive: true });
+      fs.cpSync(sourceRoot, runtimeRoot, { recursive: true, force: true });
+      fs.writeFileSync(markerFile, currentVer, 'utf8');
+    }
+    return runtimeBin;
+  }
+
+  return sourceBinDir;
 }
 
 function ensureFirstLaunchEnv(userDataDir, hasPortablePg, pgPort) {
@@ -163,21 +187,48 @@ async function findFreePort(startPort = DEFAULT_PORTABLE_PG_PORT, endPort = DEFA
   throw new Error(`No free TCP port found between ${startPort} and ${endPort} for portable PostgreSQL.`);
 }
 
-function getRunningOwnClusterPort(binDir, pgDataDir) {
+function getRunningOwnClusterPort(binDir, pgDataDir, userDataDir) {
   if (!fs.existsSync(path.join(pgDataDir, 'PG_VERSION'))) return null;
+  const pidFile = path.join(pgDataDir, 'postmaster.pid');
   try {
     execFileSync(pgExe(binDir, 'pg_ctl'), ['status', '-D', pgDataDir], {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       timeout: 10000,
     });
-    const pidFile = path.join(pgDataDir, 'postmaster.pid');
+    let portNum = DEFAULT_PORTABLE_PG_PORT;
+    let pidNum = 0;
     if (fs.existsSync(pidFile)) {
       const lines = fs.readFileSync(pidFile, 'utf8').split(/\r?\n/);
-      const portNum = Number(String(lines[3] || '').trim());
-      if (Number.isInteger(portNum) && portNum > 0) return portNum;
+      pidNum = Number(String(lines[0] || '').trim());
+      const parsedPort = Number(String(lines[3] || '').trim());
+      if (Number.isInteger(parsedPort) && parsedPort > 0) portNum = parsedPort;
     }
-    return DEFAULT_PORTABLE_PG_PORT;
+    try {
+      execFileSync(
+        pgExe(binDir, 'psql'),
+        ['-w', '-h', '127.0.0.1', '-p', String(portNum), '-U', PORTABLE_PG_USER, '-d', 'postgres', '-tAc', 'SELECT 1'],
+        { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: 5000 }
+      );
+      return portNum;
+    } catch (healthErr) {
+      appendLog(userDataDir, `Existing PostgreSQL on port ${portNum} failed health check (${healthErr.message}); restarting cleanly.`);
+      if (Number.isInteger(pidNum) && pidNum > 0) {
+        try {
+          process.kill(pidNum, 'SIGKILL');
+        } catch {
+          // ignore
+        }
+      }
+      if (fs.existsSync(pidFile)) {
+        try {
+          fs.unlinkSync(pidFile);
+        } catch {
+          // ignore
+        }
+      }
+      return null;
+    }
   } catch {
     return null;
   }
@@ -199,7 +250,7 @@ function isPostgresReady(binDir, port) {
 }
 
 async function ensurePortablePostgres(userDataDir) {
-  const binDir = resolvePostgresBinDir();
+  const binDir = resolvePostgresBinDir(userDataDir);
   if (!binDir) {
     appendLog(userDataDir, 'No bundled portable PostgreSQL found; using configured/system PostgreSQL.');
     return { hasPortablePg: false, pgPort: 5432 };
@@ -220,7 +271,7 @@ async function ensurePortablePostgres(userDataDir) {
     );
   }
 
-  let pgPort = getRunningOwnClusterPort(binDir, pgDataDir);
+  let pgPort = getRunningOwnClusterPort(binDir, pgDataDir, userDataDir);
   if (pgPort) {
     appendLog(userDataDir, `Portable PostgreSQL cluster already running on port ${pgPort}`);
   } else {

@@ -2,7 +2,7 @@ import axios from 'axios';
 import { getStoredToken } from '../utils/authStorage';
 
 export const API_BASE_URL =
-  (typeof window !== 'undefined' && window.cycleproDesktop?.apiBaseUrl) ||
+  (typeof window !== 'undefined' && (window.cycleproDesktop?.apiBaseUrl || window.electronAPI?.apiBaseUrl)) ||
   import.meta.env.VITE_API_URL ||
   (typeof window !== 'undefined' && window.location?.protocol === 'file:'
     ? 'http://127.0.0.1:5055/api'
