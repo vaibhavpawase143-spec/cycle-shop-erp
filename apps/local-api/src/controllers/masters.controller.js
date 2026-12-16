@@ -8,6 +8,7 @@ const {
   upsertCustomAttributeWithClient,
   seedMasterDefaultsWithClient,
   importMasterCsvWithClient,
+  validateMasterCsvWithClient,
 } = require('../services/masters.service');
 
 async function seedDefaults(req, res) {
@@ -41,6 +42,23 @@ async function importCsv(req, res) {
     }
     console.error('importCsv error:', err);
     return res.status(500).json({ error: 'Failed to import cycle master CSV' });
+  }
+}
+
+async function validateCsv(req, res) {
+  const { shop_id: shopId } = req.user;
+  const { csv_text = '', rows = null } = req.body || {};
+  try {
+    const summary = await withShopRls(shopId, async (client) =>
+      validateMasterCsvWithClient(client, shopId, { csvText: csv_text, rows })
+    );
+    return res.json(summary);
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ error: err.message });
+    }
+    console.error('validateCsv error:', err);
+    return res.status(500).json({ error: 'Failed to validate cycle master CSV' });
   }
 }
 
@@ -959,6 +977,7 @@ async function softDeleteAttribute(req, res) {
 module.exports = {
   seedDefaults,
   importCsv,
+  validateCsv,
   listCategories,
   createCategory,
   updateCategory,

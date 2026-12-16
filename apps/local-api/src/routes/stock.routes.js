@@ -10,6 +10,7 @@ const {
   adjustStock,
   reconcileStock,
   importBulkStock,
+  validateBulkImport,
   listUnitReplacements,
   replaceEcyclePart,
 } = require('../controllers/stock.controller');
@@ -29,6 +30,7 @@ router.post('/bulk-add', bulkAddStock);
 router.get('/adjustments', listAdjustments);
 router.post('/adjust', adjustStock);
 router.post('/reconcile', reconcileStock);
+router.post('/validate-import', validateBulkImport);
 router.post('/import-bulk', importBulkStock);
 
 module.exports = router;

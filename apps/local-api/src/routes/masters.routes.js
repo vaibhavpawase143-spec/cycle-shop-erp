@@ -3,6 +3,7 @@ const { authenticateJwt } = require('../middleware/authRls');
 const {
   seedDefaults,
   importCsv,
+  validateCsv,
   listCategories,
   createCategory,
   updateCategory,
@@ -34,6 +35,7 @@ const router = express.Router();
 router.use(authenticateJwt);
 
 router.post('/seed-defaults', seedDefaults);
+router.post('/validate-csv', validateCsv);
 router.post('/import-csv', importCsv);
 
 // Categories

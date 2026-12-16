@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
@@ -121,11 +121,16 @@ function StockContent({ activeShop }) {
   const [reconcileResult, setReconcileResult] = useState(null);
 
   // Bulk Import
+  const bulkFileInputRef = useRef(null);
   const [masterVariants, setMasterVariants] = useState([]);
   const [autoCreateMissing, setAutoCreateMissing] = useState(false);
   const [bulkRows, setBulkRows] = useState([]);
   const [bulkHeaders, setBulkHeaders] = useState([]);
   const [bulkSummary, setBulkSummary] = useState(null);
+  const [bulkValidation, setBulkValidation] = useState(null);
+  const [bulkValidating, setBulkValidating] = useState(false);
+  const [bulkStatusFilter, setBulkStatusFilter] = useState('ALL');
+  const [bulkSearchText, setBulkSearchText] = useState('');
   const [bulkFileName, setBulkFileName] = useState('');
   const [bulkFileError, setBulkFileError] = useState('');
   const [bulkDragActive, setBulkDragActive] = useState(false);
@@ -401,6 +406,7 @@ function StockContent({ activeShop }) {
 
     setBulkFileError('');
     setBulkSummary(null);
+    setBulkValidation(null);
     setBulkRows([]);
     setBulkHeaders([]);
     setBulkFileName(file.name);
@@ -469,9 +475,75 @@ function StockContent({ activeShop }) {
     e.target.value = '';
   }
 
+  async function handleValidateBulkImport() {
+    if (bulkRows.length === 0) {
+      setBulkFileError('Choose an Excel or CSV file first (Step 2).');
+      return;
+    }
+    setBulkValidating(true);
+    setBulkFileError('');
+    setBulkSummary(null);
+    try {
+      const { data } = await apiClient.post('/stock/validate-import', {
+        rows: bulkRows,
+        auto_create_missing: autoCreateMissing,
+      });
+      setBulkValidation(data);
+    } catch (err) {
+      const message = err.response?.data?.error || 'Validation failed';
+      setBulkFileError(message);
+      notify('error', message);
+    } finally {
+      setBulkValidating(false);
+    }
+  }
+
+  function handleClearBulkImport() {
+    setBulkRows([]);
+    setBulkHeaders([]);
+    setBulkSummary(null);
+    setBulkValidation(null);
+    setBulkFileName('');
+    setBulkFileError('');
+    setBulkStatusFilter('ALL');
+    setBulkSearchText('');
+  }
+
+  function handleExportBulkResults() {
+    const results = bulkSummary?.row_results || bulkValidation?.row_results || [];
+    if (results.length === 0) return;
+    const csvRows = [
+      ['Row', 'Frame_Serial', 'Cycle_SKU_Input', 'Matched_SKU', 'Qty', 'Buy_Price', 'Selling_Price', 'Target_Action', 'Status', 'Validation_Message'],
+      ...results.map((r) => [
+        r.row_number,
+        r.frame_number,
+        r.sku_input,
+        r.matched_sku || '',
+        r.qty,
+        r.buy_price,
+        r.selling_price,
+        r.target_action,
+        r.status,
+        r.message,
+      ]),
+    ];
+    const csvContent = csvRows
+      .map((line) => line.map((cell) => `"${String(cell ?? '').replace(/"/g, '""')}"`).join(','))
+      .join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `CyclePro_Import_Results_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
+
   async function handleBulkImport() {
     if (bulkRows.length === 0) {
-      setBulkFileError('Select a valid file and wait for the preview before importing.');
+      setBulkFileError('Select a valid file and validate before importing.');
       return;
     }
     setBulkImporting(true);
@@ -1054,258 +1126,329 @@ function StockContent({ activeShop }) {
         </div>
       )}
 
-      {/* TAB 5: Bulk Import */}
-      {activeTab === 'bulk' && (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <h3 className="text-base font-bold text-slate-900">{t.bulkImport}</h3>
-              <p className="mt-1 max-w-2xl text-xs leading-5 text-slate-600">
-                Add many cycle units at once. Each imported row creates cycle stock units.
-                Use a blank Frame Number with Quantity 10 to let the system create 10 serial numbers.
-              </p>
+      {/* TAB 5: Bulk Import (4-Step Excel/CSV Import Wizard) */}
+      {activeTab === 'bulk' && (() => {
+        const activeResults = bulkSummary?.row_results || bulkValidation?.row_results || null;
+        const previewFallbackRows = !activeResults && bulkRows.length > 0
+          ? bulkRows.map((row, idx) => ({
+              row_number: idx + 1,
+              frame_number: String(row.Frame_Number || row.frame_number || '').trim() || `Auto-Serial (Qty ${row.Quantity || row.quantity || 1})`,
+              sku_input: String(row.Cycle_Model_or_SKU || row.sku || row.model_name || '—').trim(),
+              matched_sku: '',
+              qty: Number(row.Quantity || row.quantity || 1) || 1,
+              buy_price: Number(String(row.Buy_Price_Total || row.purchase_price || 0).replace(/[₹,\s]/g, '')) || 0,
+              selling_price: Number(String(row.Customer_Selling_Price || row.selling_price || 0).replace(/[₹,\s]/g, '')) || 0,
+              target_action: 'PENDING_CHECK',
+              status: 'PENDING',
+              message: 'Click "3 VALIDATE AND PREVIEW" to check database',
+            }))
+          : [];
+        const displayRows = activeResults || previewFallbackRows;
+
+        const counts = bulkSummary
+          ? {
+              new: bulkSummary.inserted_count || 0,
+              auto_create: bulkSummary.auto_created_count || 0,
+              skipped: bulkSummary.skipped_duplicates?.length || 0,
+              warnings: 0,
+              errors: bulkSummary.errors?.length || 0,
+            }
+          : bulkValidation?.counts || { new: 0, auto_create: 0, skipped: 0, warnings: 0, errors: 0 };
+
+        const filteredDisplayRows = displayRows.filter((r) => {
+          if (bulkStatusFilter !== 'ALL' && r.status !== bulkStatusFilter) return false;
+          if (bulkSearchText.trim()) {
+            const q = bulkSearchText.trim().toLowerCase();
+            return (
+              String(r.frame_number || '').toLowerCase().includes(q) ||
+              String(r.sku_input || '').toLowerCase().includes(q) ||
+              String(r.matched_sku || '').toLowerCase().includes(q) ||
+              String(r.message || '').toLowerCase().includes(q)
+            );
+          }
+          return true;
+        });
+
+        return (
+          <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+            {/* Title + Template Version */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-lg font-extrabold tracking-wide uppercase text-slate-900">
+                  CYCLE EXCEL / CSV IMPORT
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {language === 'mr'
+                    ? '४ सोप्या टप्प्यांत नमुना डाउनलोड करा, Excel/CSV निवडा, डेटाबेस पडताळा आणि सायकल स्टॉक इम्पोर्ट करा.'
+                    : '4-Step Cycle Stock Import: Download sample, choose Excel/CSV, validate against database, and import.'}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => downloadBulkTemplate(true)}
+                  className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100 cursor-pointer"
+                >
+                  <Zap className="w-3.5 h-3.5" />
+                  E-Cycle Sample (8 Col)
+                </button>
+                <span className="text-xs font-medium text-slate-500">Template v1.1</span>
+              </div>
+            </div>
+
+            {/* 4-Step Action Buttons */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+              <button
+                type="button"
+                onClick={() => downloadBulkTemplate(false)}
+                className="h-11 rounded-md border border-slate-300 bg-white px-4 text-xs font-bold tracking-wide text-slate-800 hover:border-[#0F3D91] hover:bg-blue-50 hover:text-[#0F3D91] flex items-center justify-center gap-2 cursor-pointer shadow-2xs"
+              >
+                <Download className="w-4 h-4" />
+                1 DOWNLOAD SAMPLE
+              </button>
+
+              <button
+                type="button"
+                onClick={() => bulkFileInputRef.current?.click()}
+                onDragEnter={(e) => { e.preventDefault(); setBulkDragActive(true); }}
+                onDragOver={(e) => { e.preventDefault(); setBulkDragActive(true); }}
+                onDragLeave={(e) => { e.preventDefault(); setBulkDragActive(false); }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setBulkDragActive(false);
+                  handleBulkFile(e.dataTransfer.files?.[0]);
+                }}
+                className={`h-11 rounded-md border px-4 text-xs font-bold tracking-wide flex items-center justify-center gap-2 cursor-pointer shadow-2xs ${
+                  bulkDragActive
+                    ? 'border-[#0F3D91] bg-blue-50 text-[#0F3D91]'
+                    : 'border-slate-300 bg-white text-slate-800 hover:border-[#0F3D91] hover:bg-blue-50 hover:text-[#0F3D91]'
+                }`}
+              >
+                <FileSpreadsheet className="w-4 h-4" />
+                2 CHOOSE EXCEL / CSV
+              </button>
+              <input
+                ref={bulkFileInputRef}
+                type="file"
+                accept=".csv,.xlsx,.xls"
+                onChange={handleBulkFileUpload}
+                className="hidden"
+              />
+
+              <button
+                type="button"
+                onClick={handleValidateBulkImport}
+                disabled={bulkRows.length === 0 || bulkValidating}
+                className="h-11 rounded-md border border-slate-300 bg-white px-4 text-xs font-bold tracking-wide text-slate-800 hover:border-[#0F3D91] hover:bg-blue-50 hover:text-[#0F3D91] disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 cursor-pointer shadow-2xs"
+              >
+                <CheckCircle2 className="w-4 h-4 text-[#0F3D91]" />
+                {bulkValidating ? 'VALIDATING...' : '3 VALIDATE AND PREVIEW'}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleBulkImport}
+                disabled={bulkRows.length === 0 || bulkImporting || Boolean(bulkSummary)}
+                className="h-11 rounded-md bg-[#0F3D91] px-4 text-xs font-bold tracking-wide text-white hover:bg-[#0c3176] disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 cursor-pointer shadow-2xs"
+              >
+                <Upload className="w-4 h-4" />
+                {bulkImporting ? 'IMPORTING...' : bulkSummary ? '4 IMPORTED ✓' : '4 IMPORT CYCLES'}
+              </button>
+            </div>
+
+            {/* Selected File & Import Mode Bar */}
+            <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_320px] gap-3 items-center text-xs">
+              <div className="flex items-center gap-3">
+                <span className="font-bold uppercase text-slate-700 shrink-0">SELECTED</span>
+                <div className="flex-1 rounded border border-slate-300 bg-slate-50 px-3 py-1.5 font-mono text-xs text-slate-800 truncate">
+                  {bulkFileName ? `${bulkFileName} (${bulkRows.length} rows)` : 'No file selected — click "2 CHOOSE EXCEL / CSV" or drop file above'}
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="font-bold uppercase text-slate-700 shrink-0">IMPORT</span>
+                <select
+                  value={autoCreateMissing ? 'AUTO_CREATE' : 'ADD_NEW_ONLY'}
+                  onChange={(e) => {
+                    setAutoCreateMissing(e.target.value === 'AUTO_CREATE');
+                    setBulkValidation(null);
+                  }}
+                  className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800"
+                >
+                  <option value="ADD_NEW_ONLY">Add New Only (Skip Duplicates)</option>
+                  <option value="AUTO_CREATE">Add New + Auto-Create Missing SKU</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Live Counters + Search & Status Filter */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-y border-slate-200 py-2.5 text-xs font-bold">
+              <div className="flex flex-wrap items-center gap-5">
+                <span className="text-emerald-700">
+                  {bulkSummary ? 'INSERTED' : 'NEW'}: {counts.new}
+                </span>
+                <span className="text-blue-700">
+                  AUTO-CREATE: {counts.auto_create}
+                </span>
+                <span className="text-amber-700">
+                  SKIPPED: {counts.skipped}
+                </span>
+                <span className="text-orange-600">
+                  WARNINGS: {counts.warnings}
+                </span>
+                <span className="text-red-600">
+                  ERRORS: {counts.errors}
+                </span>
+                <span className="text-slate-700 font-semibold">
+                  DATABASE: {bulkSummary ? 'IMPORTED' : bulkValidation?.database_checked ? 'CHECKED' : 'NOT CHECKED'}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={bulkSearchText}
+                  onChange={(e) => setBulkSearchText(e.target.value)}
+                  placeholder="Search Frame / SKU..."
+                  className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-normal w-44"
+                />
+                <select
+                  value={bulkStatusFilter}
+                  onChange={(e) => setBulkStatusFilter(e.target.value)}
+                  className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700"
+                >
+                  <option value="ALL">All Status</option>
+                  <option value="NEW">NEW</option>
+                  <option value="IMPORTED">IMPORTED</option>
+                  <option value="SKIPPED">SKIPPED</option>
+                  <option value="WARNING">WARNING</option>
+                  <option value="ERROR">ERROR</option>
+                </select>
+              </div>
+            </div>
+
+            {bulkFileError && (
+              <div role="alert" className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+                <AlertCircle className="mt-0.5 w-4 h-4 shrink-0" />
+                <span>{bulkFileError}</span>
+              </div>
+            )}
+
+            {/* Main Validation & Preview Data Grid */}
+            <div className="border border-slate-400 rounded-sm overflow-x-auto min-h-[260px] max-h-[420px] overflow-y-auto bg-white">
+              <table className="w-full text-xs text-left border-collapse">
+                <thead className="bg-[#0F2942] text-white sticky top-0 z-10">
+                  <tr>
+                    <th className="px-3 py-2 border-r border-slate-600 w-14">Row</th>
+                    <th className="px-3 py-2 border-r border-slate-600">Frame / Serial</th>
+                    <th className="px-3 py-2 border-r border-slate-600">Cycle / SKU</th>
+                    <th className="px-3 py-2 border-r border-slate-600 w-14 text-center">Qty</th>
+                    <th className="px-3 py-2 border-r border-slate-600">Buy / Sell (₹)</th>
+                    <th className="px-3 py-2 border-r border-slate-600">Target Action</th>
+                    <th className="px-3 py-2 border-r border-slate-600 w-24">Status</th>
+                    <th className="px-3 py-2">Validation Message</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {filteredDisplayRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="px-4 py-16 text-center text-xs text-slate-400">
+                        {bulkRows.length === 0
+                          ? 'Click "1 DOWNLOAD SAMPLE" or "2 CHOOSE EXCEL / CSV" to begin.'
+                          : 'No rows match the selected filter.'}
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredDisplayRows.map((r) => (
+                      <tr
+                        key={r.row_number}
+                        className={
+                          r.status === 'ERROR'
+                            ? 'bg-red-50/50'
+                            : r.status === 'SKIPPED'
+                              ? 'bg-amber-50/50'
+                              : r.status === 'IMPORTED'
+                                ? 'bg-emerald-50/40'
+                                : 'hover:bg-slate-50'
+                        }
+                      >
+                        <td className="px-3 py-2 font-mono font-semibold text-slate-700 border-r border-slate-100">
+                          {r.row_number}
+                        </td>
+                        <td className="px-3 py-2 font-mono font-bold text-[#0F3D91] border-r border-slate-100">
+                          {r.frame_number}
+                        </td>
+                        <td className="px-3 py-2 text-slate-800 border-r border-slate-100">
+                          <span className="font-semibold">{r.sku_input}</span>
+                          {r.matched_sku && r.matched_sku !== r.sku_input && (
+                            <span className="ml-1 text-[10px] text-slate-500">→ {r.matched_sku}</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2 text-center font-semibold text-slate-700 border-r border-slate-100">
+                          {r.qty}
+                        </td>
+                        <td className="px-3 py-2 font-mono text-slate-700 border-r border-slate-100 whitespace-nowrap">
+                          ₹{Number(r.buy_price || 0).toLocaleString('en-IN')} / ₹{Number(r.selling_price || 0).toLocaleString('en-IN')}
+                        </td>
+                        <td className="px-3 py-2 font-mono text-[11px] font-semibold text-slate-700 border-r border-slate-100">
+                          {r.target_action}
+                        </td>
+                        <td className="px-3 py-2 border-r border-slate-100">
+                          <span
+                            className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                              r.status === 'IMPORTED' || r.status === 'NEW'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : r.status === 'SKIPPED'
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : r.status === 'WARNING'
+                                    ? 'bg-orange-100 text-orange-800'
+                                    : r.status === 'ERROR'
+                                      ? 'bg-red-100 text-red-800'
+                                      : 'bg-slate-100 text-slate-700'
+                            }`}
+                          >
+                            {r.status}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 text-slate-700">{r.message}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Bottom Footer Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1 text-xs">
+              <span className="text-slate-600">
+                {bulkSummary
+                  ? `Completed: Inserted ${bulkSummary.inserted_count} unit(s), Skipped ${bulkSummary.skipped_duplicates?.length || 0}, Errors ${bulkSummary.errors?.length || 0}.`
+                  : bulkValidation
+                    ? `Validated ${bulkValidation.row_results?.length || 0} row(s) against database. Ready to click "4 IMPORT CYCLES".`
+                    : bulkRows.length > 0
+                      ? `Loaded ${bulkRows.length} row(s). Click "3 VALIDATE AND PREVIEW" to check duplicates & SKUs.`
+                      : 'Download the sample to begin.'}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleClearBulkImport}
+                  className="rounded border border-slate-300 bg-white px-4 py-1.5 text-xs font-bold uppercase text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  CANCEL / CLEAR
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportBulkResults}
+                  disabled={!activeResults || activeResults.length === 0}
+                  className="rounded border border-slate-300 bg-white px-4 py-1.5 text-xs font-bold uppercase text-slate-800 hover:bg-blue-50 hover:border-[#0F3D91] hover:text-[#0F3D91] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  EXPORT RESULTS
+                </button>
+              </div>
             </div>
           </div>
-
-          <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(260px,0.42fr)]">
-            <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
-              <div>
-                <p className="text-xs font-bold uppercase tracking-wide text-slate-500">1. Download a template</p>
-                <div className="mt-3 grid gap-2 sm:grid-cols-2">
-                  <button
-                    type="button"
-                    onClick={() => downloadBulkTemplate(false)}
-                    className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-800 hover:border-[#0F3D91] hover:bg-blue-50 hover:text-[#0F3D91] cursor-pointer"
-                  >
-                    <Download className="w-4 h-4 shrink-0" />
-                    Download Standard Cycle Excel/CSV (5 Columns)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => downloadBulkTemplate(true)}
-                    className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-800 hover:border-[#0F3D91] hover:bg-blue-50 hover:text-[#0F3D91] cursor-pointer"
-                  >
-                    <Zap className="w-4 h-4 shrink-0 text-amber-600" />
-                    Download E-Cycle Excel/CSV (8 Columns)
-                  </button>
-                </div>
-              </div>
-
-              <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5">
-                <p className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
-                  Before upload / अपलोडपूर्वी
-                </p>
-                <ol className="mt-1.5 grid gap-1 text-[11px] leading-4 text-slate-700 sm:grid-cols-3 sm:gap-3">
-                  <li><span className="font-bold text-[#0F3D91]">1.</span> Download a template / नमुना डाउनलोड करा</li>
-                  <li><span className="font-bold text-[#0F3D91]">2.</span> Fill one row per cycle / सायकलनुसार एक ओळ भरा</li>
-                  <li><span className="font-bold text-[#0F3D91]">3.</span> Upload and preview / अपलोड करून तपासा</li>
-                </ol>
-              </div>
-
-              <label className="flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50/60 px-3 py-2 text-xs font-semibold text-slate-800 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={autoCreateMissing}
-                  onChange={(e) => setAutoCreateMissing(e.target.checked)}
-                />
-                <span>Auto-create missing Model/SKU in Masters if not found</span>
-              </label>
-
-              <div>
-                <p className="text-xs font-bold uppercase tracking-wide text-slate-500">2. Upload and preview</p>
-                <label
-                  onDragEnter={(e) => { e.preventDefault(); setBulkDragActive(true); }}
-                  onDragOver={(e) => { e.preventDefault(); setBulkDragActive(true); }}
-                  onDragLeave={(e) => { e.preventDefault(); setBulkDragActive(false); }}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    setBulkDragActive(false);
-                    handleBulkFile(e.dataTransfer.files?.[0]);
-                  }}
-                  className={`mt-3 flex min-h-28 items-center justify-center rounded-xl border-2 border-dashed px-5 py-6 text-center cursor-pointer transition ${
-                    bulkDragActive
-                      ? 'border-[#0F3D91] bg-blue-50'
-                      : 'border-slate-300 bg-slate-50/60 hover:border-[#0F3D91] hover:bg-blue-50/40'
-                  }`}
-                >
-                  <input type="file" accept=".csv,.xlsx,.xls" onChange={handleBulkFileUpload} className="hidden" />
-                  <div className="flex flex-col items-center">
-                    <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-white border border-slate-200 text-[#0F3D91] shadow-sm">
-                      {bulkFileName ? <FileSpreadsheet className="w-5 h-5" /> : <Upload className="w-5 h-5" />}
-                    </span>
-                    {bulkFileName ? (
-                      <>
-                        <span className="mt-2 text-xs font-bold text-slate-800">{bulkFileName}</span>
-                        <span className="mt-1 text-[11px] text-slate-500">
-                          {bulkRows.length > 0 ? `${bulkRows.length} row(s) ready to preview` : 'Choose a different file'}
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        <span className="mt-2 text-xs font-bold text-slate-800">Drop CSV or Excel file here</span>
-                        <span className="mt-1 text-[11px] text-slate-500">or click to browse · .csv, .xlsx, .xls</span>
-                      </>
-                    )}
-                  </div>
-                </label>
-              </div>
-
-              {bulkFileError && (
-                <div role="alert" className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-800">
-                  <AlertCircle className="mt-0.5 w-4 h-4 shrink-0" />
-                  <span>{bulkFileError}</span>
-                </div>
-              )}
-
-              {bulkRows.length > 0 && (
-                <div className="space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5">
-                    <div className="flex items-center gap-2 text-xs font-semibold text-emerald-800">
-                      <CheckCircle2 className="w-4 h-4" />
-                      <span>{bulkRows.length} {t.rowsReady}</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={handleBulkImport}
-                      disabled={bulkImporting}
-                      className="rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white hover:bg-[#12377e] disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
-                    >
-                      {bulkImporting ? 'Importing…' : t.importOpening}
-                    </button>
-                  </div>
-
-                  <div className="overflow-x-auto rounded-lg border border-slate-200">
-                    <table className="min-w-full text-left text-xs">
-                      <thead className="bg-slate-50 text-slate-600">
-                        <tr>
-                          {bulkHeaders.map((header) => (
-                            <th
-                              key={header}
-                              className={`whitespace-nowrap border-b border-slate-200 px-3 py-2 font-bold ${
-                                header === 'Buy_Price_Total'
-                                  ? 'border-t-2 border-t-amber-500 bg-amber-50 text-amber-900'
-                                  : header === 'Customer_Selling_Price'
-                                    ? 'border-t-2 border-t-emerald-600 bg-emerald-50 text-emerald-900'
-                                    : 'text-slate-600'
-                              }`}
-                            >
-                              {header}
-                              {header === 'Buy_Price_Total' && (
-                                <span className="mt-0.5 block text-[9px] font-semibold uppercase text-amber-700">Buy cost / खरेदी</span>
-                              )}
-                              {header === 'Customer_Selling_Price' && (
-                                <span className="mt-0.5 block text-[9px] font-semibold uppercase text-emerald-700">Selling / विक्री</span>
-                              )}
-                            </th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody className="bg-white text-slate-700">
-                        {bulkRows.slice(0, 5).map((row, rowIndex) => (
-                          <tr key={rowIndex} className="border-b border-slate-100 last:border-b-0">
-                            {bulkHeaders.map((header) => (
-                              <td
-                                key={header}
-                                className={`max-w-52 whitespace-nowrap px-3 py-2 ${
-                                  header === 'Buy_Price_Total'
-                                    ? 'bg-amber-50/70 font-semibold text-amber-950'
-                                    : header === 'Customer_Selling_Price'
-                                      ? 'bg-emerald-50/70 font-semibold text-emerald-950'
-                                      : ''
-                                }`}
-                              >
-                                {row[header] || '—'}
-                              </td>
-                            ))}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                  {bulkRows.length > 5 && (
-                    <p className="text-[11px] text-slate-500">Showing the first 5 of {bulkRows.length} rows.</p>
-                  )}
-                </div>
-              )}
-
-              {bulkSummary && (
-                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
-                  <p className="font-bold text-slate-900">
-                    <span className="text-emerald-700">Inserted:</span> {bulkSummary.inserted_count}
-                  </p>
-                  <p className="mt-1 font-semibold text-amber-800">
-                    Skipped duplicates: {bulkSummary.skipped_duplicates?.length || 0}
-                  </p>
-                  <p className={`mt-1 font-semibold ${
-                    (bulkSummary.errors?.length || 0) > 0 ? 'text-red-700' : 'text-slate-700'
-                  }`}>
-                    Import errors: {bulkSummary.errors?.length || 0}
-                  </p>
-                  {bulkSummary.skipped_duplicates?.length > 0 && (
-                    <p className="mt-1 text-amber-800">{bulkSummary.skipped_duplicates.join(', ')}</p>
-                  )}
-                  {bulkSummary.errors?.length > 0 && (
-                    <div className="mt-2 rounded border border-red-200 bg-red-50 px-2.5 py-2 text-red-700">
-                      <p className="font-bold">Import errors</p>
-                      <p className="mt-1">{bulkSummary.errors.join('; ')}</p>
-                    </div>
-                  )}
-                </div>
-              )}
-            </section>
-
-            <aside className="rounded-xl border border-slate-200 bg-slate-50 p-5">
-              <div className="flex items-center gap-2">
-                <Table2 className="w-4 h-4 text-[#0F3D91]" />
-                <h4 className="text-xs font-bold text-slate-900">Column guide / कॉलम मार्गदर्शक</h4>
-              </div>
-              <dl className="mt-3 space-y-3">
-                {[
-                  ['Cycle_Model_or_SKU', 'Cycle model or shop SKU', 'सायकल मॉडेल किंवा दुकान SKU'],
-                  ['Frame_Number', 'Frame number for one cycle; leave blank for Quantity to create auto serials', 'एक सायकलचा फ्रेम क्रमांक; Quantity असल्यास ऑटो सीरियलसाठी रिकामा ठेवा'],
-                  ['Quantity', 'Number of cycles to create', 'तयार करायच्या सायकलची संख्या'],
-                  ['Buy_Price_Total', 'Total amount paid for the cycle', 'प्रत्येक सायकलसाठी दिलेली एकूण खरेदी रक्कम'],
-                  ['Customer_Selling_Price', 'Price charged to the customer', 'ग्राहकाला आकारायची विक्री किंमत'],
-                  ['E_Cycle_Battery_No', 'E-cycle battery serial', 'ई-सायकल बॅटरी क्रमांक'],
-                  ['E_Cycle_Motor_No', 'E-cycle motor serial', 'ई-सायकल मोटर क्रमांक'],
-                  ['E_Cycle_Charger_No', 'E-cycle charger serial', 'ई-सायकल चार्जर क्रमांक'],
-                ].map(([field, english, marathi]) => (
-                  <div
-                    key={field}
-                    className={
-                      field === 'Buy_Price_Total'
-                        ? 'rounded-lg border-l-4 border-amber-500 bg-amber-50 px-2.5 py-2'
-                        : field === 'Customer_Selling_Price'
-                          ? 'rounded-lg border-l-4 border-emerald-600 bg-emerald-50 px-2.5 py-2'
-                          : ''
-                    }
-                  >
-                    <dt className={`font-mono text-[11px] font-bold ${
-                      field === 'Buy_Price_Total'
-                        ? 'text-amber-900'
-                        : field === 'Customer_Selling_Price'
-                          ? 'text-emerald-900'
-                          : 'text-[#0F3D91]'
-                    }`}>
-                      {field}
-                      {field === 'Buy_Price_Total' && <span className="sr-only"> — shop buy cost</span>}
-                      {field === 'Customer_Selling_Price' && <span className="sr-only"> — customer selling price</span>}
-                    </dt>
-                    <dd className="mt-0.5 text-[11px] leading-4 text-slate-700">{english}</dd>
-                    <dd className="mt-0.5 text-[11px] leading-4 text-slate-500">{marathi}</dd>
-                  </div>
-                ))}
-              </dl>
-              <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-[11px] leading-4 text-amber-900">
-                <span className="font-bold text-amber-900">Buy_Price_Total:</span> total amount paid to buy the cycle.
-                <span className="mt-1 block font-bold text-emerald-800">Customer_Selling_Price:</span>
-                <span className="block text-emerald-900">Price charged to the customer.</span>
-                <span className="mt-1 block">Buy_Price_Total म्हणजे सायकल खरेदीसाठी दिलेली रक्कम. Customer_Selling_Price म्हणजे ग्राहकाकडून आकारायची विक्री किंमत.</span>
-              </div>
-            </aside>
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Unit Landing Cost & Serials Slide-over Drawer */}
       {selectedUnit && (

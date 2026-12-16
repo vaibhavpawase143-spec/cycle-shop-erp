@@ -398,8 +398,10 @@ async function importMasterCsvWithClient(client, shopId, { csvText = '', rows = 
   let createdModels = 0;
   let createdVariants = 0;
   let skippedExisting = 0;
+  const rowResults = [];
 
-  for (const row of parsedRows) {
+  for (let i = 0; i < parsedRows.length; i += 1) {
+    const row = parsedRows[i];
     const companyName = String(row.company || row.Company || '').trim();
     const brandName = String(row.brand || row.Brand || '').trim();
     const modelName = String(row.model_name || row['Model Name'] || '').trim();
@@ -503,8 +505,36 @@ async function importMasterCsvWithClient(client, shopId, { csvText = '', rows = 
       );
       await enqueueSync(client, shopId, 'cycle_variants', varId, 'INSERT', varIns.rows[0]);
       createdVariants += 1;
+      rowResults.push({
+        row_number: i + 1,
+        company: companyName,
+        brand: brandName,
+        model_name: modelName,
+        category: categoryName,
+        size: vSize,
+        colour: vColor,
+        gear_brake: gb.gear_brake || '—',
+        target_action: existingMod.rows.length === 0 ? 'CREATE_MODEL + VARIANT' : 'CREATE_VARIANT',
+        status: 'IMPORTED',
+        message: existingMod.rows.length === 0
+          ? `Created Model & Variant (${autoSku})`
+          : `Added new Variant (${autoSku})`,
+      });
     } else {
       skippedExisting += 1;
+      rowResults.push({
+        row_number: i + 1,
+        company: companyName,
+        brand: brandName,
+        model_name: modelName,
+        category: categoryName,
+        size: vSize,
+        colour: vColor,
+        gear_brake: gb.gear_brake || '—',
+        target_action: 'SKIP_EXISTING',
+        status: 'SKIPPED',
+        message: 'Model & Variant already exists in catalog',
+      });
     }
   }
 
@@ -512,6 +542,140 @@ async function importMasterCsvWithClient(client, shopId, { csvText = '', rows = 
     created_models: createdModels,
     created_variants: createdVariants,
     skipped_existing: skippedExisting,
+    row_results: rowResults,
+  };
+}
+
+async function validateMasterCsvWithClient(client, shopId, { csvText = '', rows = null }) {
+  const parsedRows = Array.isArray(rows) ? rows : parseMasterCsvText(csvText);
+  if (parsedRows.length === 0) {
+    const err = new Error('No data rows found in CSV/Excel');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const counts = { new: 0, skipped: 0, warnings: 0, errors: 0 };
+  const rowResults = [];
+  const seenKeys = new Set();
+
+  for (let i = 0; i < parsedRows.length; i += 1) {
+    const row = parsedRows[i];
+    const companyName = String(row.company || row.Company || '').trim();
+    const brandName = String(row.brand || row.Brand || '').trim();
+    const modelName = String(row.model_name || row['Model Name'] || '').trim();
+    const categoryName = String(row.category || row.Category || '').trim();
+    const size = String(row.size || row.Size || '').trim();
+    const colour = String(row.colour || row.Colour || row.color || row.Color || '').trim();
+    const gearBrakeRaw = String(row.gear_brake || row['Gear / Brake'] || '').trim();
+
+    if (!companyName || !brandName || !modelName || !categoryName) {
+      counts.errors += 1;
+      rowResults.push({
+        row_number: i + 1,
+        company: companyName || '—',
+        brand: brandName || '—',
+        model_name: modelName || '—',
+        category: categoryName || '—',
+        size: size || 'Standard',
+        colour: colour || 'Standard',
+        gear_brake: gearBrakeRaw || '—',
+        target_action: 'BLOCK',
+        status: 'ERROR',
+        message: 'Requires Company, Brand, Model Name, and Category',
+      });
+      continue;
+    }
+
+    const gb = parseGearBrake(gearBrakeRaw);
+    const vSize = size || 'Standard';
+    const vColor = colour || 'Standard';
+    const batchKey = `${brandName.toLowerCase()}|${modelName.toLowerCase()}|${vSize.toLowerCase()}|${vColor.toLowerCase()}|${(gb.gear_brake || '').toLowerCase()}`;
+
+    if (seenKeys.has(batchKey)) {
+      counts.skipped += 1;
+      rowResults.push({
+        row_number: i + 1,
+        company: companyName,
+        brand: brandName,
+        model_name: modelName,
+        category: categoryName,
+        size: vSize,
+        colour: vColor,
+        gear_brake: gb.gear_brake || '—',
+        target_action: 'SKIP_DUPLICATE',
+        status: 'SKIPPED',
+        message: 'Duplicate row in this file',
+      });
+      continue;
+    }
+    seenKeys.add(batchKey);
+
+    const existingMod = await client.query(
+      `SELECT cm.id
+       FROM cycle_models cm
+       JOIN brands b ON b.id = cm.brand_id
+       WHERE cm.shop_id = $1 AND LOWER(b.name) = LOWER($2) AND LOWER(cm.name) = LOWER($3)
+       LIMIT 1`,
+      [shopId, brandName, modelName]
+    );
+
+    let variantExists = false;
+    if (existingMod.rows.length > 0) {
+      const existingVar = await client.query(
+        `SELECT id FROM cycle_variants
+         WHERE shop_id = $1 AND model_id = $2
+           AND LOWER(COALESCE(size, wheel_size, '')) = LOWER($3)
+           AND LOWER(COALESCE(color, '')) = LOWER($4)
+           AND LOWER(COALESCE(gear_brake, '')) = LOWER($5)
+         LIMIT 1`,
+        [shopId, existingMod.rows[0].id, vSize, vColor, gb.gear_brake || '']
+      );
+      variantExists = existingVar.rows.length > 0;
+    }
+
+    if (variantExists) {
+      counts.skipped += 1;
+      rowResults.push({
+        row_number: i + 1,
+        company: companyName,
+        brand: brandName,
+        model_name: modelName,
+        category: categoryName,
+        size: vSize,
+        colour: vColor,
+        gear_brake: gb.gear_brake || '—',
+        target_action: 'SKIP_EXISTING',
+        status: 'SKIPPED',
+        message: 'Already exists in shop catalog',
+      });
+    } else {
+      const missingAttrs = !size || !colour;
+      if (missingAttrs) counts.warnings += 1;
+      counts.new += 1;
+      rowResults.push({
+        row_number: i + 1,
+        company: companyName,
+        brand: brandName,
+        model_name: modelName,
+        category: categoryName,
+        size: vSize,
+        colour: vColor,
+        gear_brake: gb.gear_brake || '—',
+        target_action: existingMod.rows.length === 0 ? 'CREATE_MODEL + VARIANT' : 'CREATE_VARIANT',
+        status: missingAttrs ? 'WARNING' : 'NEW',
+        message: missingAttrs
+          ? 'Size or Colour blank — will default to Standard'
+          : existingMod.rows.length === 0
+            ? 'Ready to create new Model & Variant'
+            : 'Model exists — ready to add new Variant',
+      });
+    }
+  }
+
+  return {
+    database_checked: true,
+    counts,
+    row_results: rowResults,
   };
 }
 
@@ -530,4 +694,5 @@ module.exports = {
   ensureCategoryWithClient,
   seedMasterDefaultsWithClient,
   importMasterCsvWithClient,
+  validateMasterCsvWithClient,
 };

@@ -710,6 +710,7 @@ async function importBulkStock(req, res) {
       let autoCreatedCount = 0;
       const skippedDuplicates = [];
       const errors = [];
+      const rowResults = [];
       const batchSeenFrames = new Set();
       let cachedSampleSkus = null;
 
@@ -852,25 +853,66 @@ async function importBulkStock(req, res) {
 
       for (let i = 0; i < rows.length; i += 1) {
         const row = normalizeBulkImportRow(rows[i]);
+        const skuInput = String(row.cycle_model_or_sku || row.sku || row.sku_code || row.model_name || row.model || row.variant_id || '').trim();
+        const rawFrameInput = String(row.frame_number || '').trim().toUpperCase();
+        const rawQtyVal = String(row.quantity ?? '').trim() ? Number(row.quantity) : 1;
         const variant = await resolveVariantForRow(row);
         if (!variant) {
-          const inputVal = String(row.cycle_model_or_sku || row.sku || row.sku_code || row.model_name || row.model || row.variant_id || '').trim();
           const samples = await getSampleSkus();
           const hint = samples.length > 0
             ? ` Available shop SKUs include: ${samples.join(', ')}.`
             : ' Please add/load cycle models in Masters first, or enable "Auto-create missing Model/SKU".';
-          errors.push(`Row ${i + 1}: could not match '${inputVal || '(blank)'}'.${hint}`);
+          const msg = `Row ${i + 1}: could not match '${skuInput || '(blank)'}'.${hint}`;
+          errors.push(msg);
+          rowResults.push({
+            row_number: i + 1,
+            frame_number: rawFrameInput || (Number.isInteger(rawQtyVal) && rawQtyVal > 0 ? `Auto-Serial (Qty ${rawQtyVal})` : '—'),
+            sku_input: skuInput || '(blank)',
+            matched_sku: null,
+            qty: Number.isFinite(rawQtyVal) ? rawQtyVal : 1,
+            buy_price: Number(String(row.buy_price_total ?? row.purchase_price ?? 0).replace(/[₹,\s]/g, '')) || 0,
+            selling_price: Number(String(row.selling_price ?? 0).replace(/[₹,\s]/g, '')) || 0,
+            target_action: 'BLOCK',
+            status: 'ERROR',
+            message: msg,
+          });
           continue;
         }
 
         const qty = String(row.quantity ?? '').trim() ? Number(row.quantity) : 1;
         if (!Number.isInteger(qty) || qty < 1 || qty > 200) {
-          errors.push(`Row ${i + 1}: quantity must be a whole number between 1 and 200`);
+          const msg = `Row ${i + 1}: quantity must be a whole number between 1 and 200`;
+          errors.push(msg);
+          rowResults.push({
+            row_number: i + 1,
+            frame_number: rawFrameInput || '—',
+            sku_input: skuInput || variant.sku_code,
+            matched_sku: variant.sku_code,
+            qty: Number.isFinite(qty) ? qty : 0,
+            buy_price: 0,
+            selling_price: 0,
+            target_action: 'BLOCK',
+            status: 'ERROR',
+            message: msg,
+          });
           continue;
         }
-        const rawFrame = String(row.frame_number || '').trim().toUpperCase();
+        const rawFrame = rawFrameInput;
         if (qty > 1 && rawFrame) {
-          errors.push(`Row ${i + 1}: leave Frame_Number blank when Quantity is greater than 1 to generate serial numbers`);
+          const msg = `Row ${i + 1}: leave Frame_Number blank when Quantity is greater than 1 to generate serial numbers`;
+          errors.push(msg);
+          rowResults.push({
+            row_number: i + 1,
+            frame_number: rawFrame,
+            sku_input: skuInput || variant.sku_code,
+            matched_sku: variant.sku_code,
+            qty,
+            buy_price: 0,
+            selling_price: 0,
+            target_action: 'BLOCK',
+            status: 'ERROR',
+            message: msg,
+          });
           continue;
         }
 
@@ -885,6 +927,7 @@ async function importBulkStock(req, res) {
         }
 
         const hasBuyPriceTotal = row.buy_price_total !== undefined;
+        const rowErrStart = errors.length;
         const purchasePrice = parseBulkImportAmount(
           hasBuyPriceTotal ? row.buy_price_total : row.purchase_price,
           hasBuyPriceTotal ? 'Buy_Price_Total' : 'purchase_price',
@@ -903,12 +946,28 @@ async function importBulkStock(req, res) {
         const sellingPrice = parseBulkImportAmount(row.selling_price, 'Customer_Selling_Price', i + 1, errors);
         const mrp = parseBulkImportAmount(row.mrp, 'mrp', i + 1, errors);
         if ([purchasePrice, gstAmount, transportCost, fittingCost, accessoriesCost, sellingPrice, mrp].includes(null)) {
+          rowResults.push({
+            row_number: i + 1,
+            frame_number: rawFrame || `Auto-Serial (Qty ${qty})`,
+            sku_input: skuInput || variant.sku_code,
+            matched_sku: variant.sku_code,
+            qty,
+            buy_price: 0,
+            selling_price: 0,
+            target_action: 'BLOCK',
+            status: 'ERROR',
+            message: errors.slice(rowErrStart).join('; ') || 'Invalid numeric amount',
+          });
           continue;
         }
 
+        let rowInserted = 0;
+        let rowSkipped = 0;
+        const insertedFramesForRow = [];
         for (const frame of framesForRow) {
           if (batchSeenFrames.has(frame)) {
             skippedDuplicates.push(frame);
+            rowSkipped += 1;
             continue;
           }
           const dupCheck = await client.query(
@@ -917,6 +976,7 @@ async function importBulkStock(req, res) {
           );
           if (dupCheck.rows.length > 0) {
             skippedDuplicates.push(frame);
+            rowSkipped += 1;
             continue;
           }
           batchSeenFrames.add(frame);
@@ -966,7 +1026,26 @@ async function importBulkStock(req, res) {
           );
           await enqueueSync(client, shopId, 'cycle_units', unitId, 'INSERT', unitRes.rows[0]);
           insertedCount += 1;
+          rowInserted += 1;
+          insertedFramesForRow.push(frame);
         }
+
+        rowResults.push({
+          row_number: i + 1,
+          frame_number: insertedFramesForRow.length === 1
+            ? insertedFramesForRow[0]
+            : rawFrame || (insertedFramesForRow.length > 0 ? `${insertedFramesForRow[0]} .. (${insertedFramesForRow.length})` : '—'),
+          sku_input: skuInput || variant.sku_code,
+          matched_sku: variant.sku_code,
+          qty,
+          buy_price: purchasePrice,
+          selling_price: sellingPrice,
+          target_action: rowInserted > 0 ? (variant.auto_created ? 'AUTO_CREATED + INSERTED' : 'INSERTED') : 'SKIP_DUPLICATE',
+          status: rowInserted > 0 ? 'IMPORTED' : 'SKIPPED',
+          message: rowInserted > 0
+            ? `Imported ${rowInserted} unit(s)${variant.auto_created ? ' (auto-created SKU)' : ''}${rowSkipped > 0 ? `, skipped ${rowSkipped} duplicate` : ''}`
+            : `Skipped duplicate frame '${rawFrame || framesForRow[0]}'`,
+        });
       }
 
       return {
@@ -974,6 +1053,7 @@ async function importBulkStock(req, res) {
         auto_created_count: autoCreatedCount,
         skipped_duplicates: skippedDuplicates,
         errors,
+        row_results: rowResults,
       };
     });
 
@@ -981,6 +1061,236 @@ async function importBulkStock(req, res) {
   } catch (err) {
     console.error('importBulkStock error:', err);
     return res.status(500).json({ error: 'Bulk import failed' });
+  }
+}
+
+async function validateBulkImport(req, res) {
+  const { shop_id: shopId } = req.user;
+  const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+  const autoCreateMissing = Boolean(req.body?.auto_create_missing);
+
+  if (rows.length === 0) {
+    return res.status(400).json({ error: 'No rows provided for validation' });
+  }
+
+  const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+  try {
+    const result = await withShopRls(shopId, async (client) => {
+      const batchSeenFrames = new Set();
+      const rowResults = [];
+      const counts = { new: 0, auto_create: 0, skipped: 0, warnings: 0, errors: 0 };
+
+      const sRes = await client.query(
+        `SELECT COALESCE(NULLIF(cv.sku_code, ''), NULLIF(cv.sku, ''), cm.name) AS label
+         FROM cycle_variants cv
+         JOIN cycle_models cm ON cm.id = cv.model_id
+         WHERE cv.shop_id = $1
+         ORDER BY cv.created_at ASC
+         LIMIT 3`,
+        [shopId]
+      );
+      const sampleSkus = sRes.rows.map((r) => r.label).filter(Boolean);
+
+      for (let i = 0; i < rows.length; i += 1) {
+        const row = normalizeBulkImportRow(rows[i]);
+        const skuInput = String(row.cycle_model_or_sku || row.sku || row.sku_code || row.model_name || row.model || row.variant_id || '').trim();
+        const rawFrame = String(row.frame_number || '').trim().toUpperCase();
+        const qty = String(row.quantity ?? '').trim() ? Number(row.quantity) : 1;
+
+        let variant = null;
+        const rawVariantId = String(row.variant_id || (uuidRegex.test(skuInput) ? skuInput : '')).trim();
+        if (uuidRegex.test(rawVariantId)) {
+          const r = await client.query(
+            `SELECT id, COALESCE(sku_code, sku) AS sku_code FROM cycle_variants WHERE id = $1 AND shop_id = $2 LIMIT 1`,
+            [rawVariantId, shopId]
+          );
+          if (r.rows.length > 0) variant = r.rows[0];
+        }
+        if (!variant && skuInput && !uuidRegex.test(skuInput)) {
+          const r = await client.query(
+            `SELECT id, COALESCE(sku_code, sku) AS sku_code FROM cycle_variants
+             WHERE shop_id = $1 AND (
+               LOWER(TRIM(COALESCE(sku_code, ''))) = LOWER($2)
+               OR LOWER(TRIM(COALESCE(sku, ''))) = LOWER($2)
+               OR REGEXP_REPLACE(LOWER(COALESCE(sku_code, '')), '[^a-z0-9]', '', 'g') = REGEXP_REPLACE(LOWER($2), '[^a-z0-9]', '', 'g')
+               OR REGEXP_REPLACE(LOWER(COALESCE(sku, '')), '[^a-z0-9]', '', 'g') = REGEXP_REPLACE(LOWER($2), '[^a-z0-9]', '', 'g')
+             )
+             LIMIT 1`,
+            [shopId, skuInput]
+          );
+          if (r.rows.length > 0) variant = r.rows[0];
+        }
+        if (!variant && skuInput && !uuidRegex.test(skuInput)) {
+          const r = await client.query(
+            `SELECT cv.id, COALESCE(cv.sku_code, cv.sku) AS sku_code
+             FROM cycle_variants cv
+             JOIN cycle_models cm ON cm.id = cv.model_id
+             LEFT JOIN brands b ON b.id = cm.brand_id
+             WHERE cv.shop_id = $1 AND (
+               LOWER(TRIM(cm.name)) = LOWER($2)
+               OR LOWER(TRIM(CONCAT_WS(' ', b.name, cm.name))) = LOWER($2)
+               OR REGEXP_REPLACE(LOWER(cm.name), '[^a-z0-9]', '', 'g') = REGEXP_REPLACE(LOWER($2), '[^a-z0-9]', '', 'g')
+               OR REGEXP_REPLACE(LOWER(CONCAT_WS('', b.name, cm.name)), '[^a-z0-9]', '', 'g') = REGEXP_REPLACE(LOWER($2), '[^a-z0-9]', '', 'g')
+             )
+             ORDER BY cv.created_at ASC LIMIT 1`,
+            [shopId, skuInput]
+          );
+          if (r.rows.length > 0) variant = r.rows[0];
+        }
+
+        const willAutoCreate = !variant && autoCreateMissing && Boolean(skuInput);
+        if (!variant && !willAutoCreate) {
+          const hint = sampleSkus.length > 0
+            ? ` Available SKUs: ${sampleSkus.join(', ')}.`
+            : ' Enable Auto-create or add models in Masters.';
+          counts.errors += 1;
+          rowResults.push({
+            row_number: i + 1,
+            frame_number: rawFrame || (Number.isInteger(qty) && qty > 0 ? `Auto-Serial (Qty ${qty})` : '—'),
+            sku_input: skuInput || '(blank)',
+            matched_sku: null,
+            qty: Number.isFinite(qty) ? qty : 1,
+            buy_price: 0,
+            selling_price: 0,
+            target_action: 'BLOCK',
+            status: 'ERROR',
+            message: `Could not match '${skuInput || '(blank)'}'.${hint}`,
+          });
+          continue;
+        }
+
+        if (!Number.isInteger(qty) || qty < 1 || qty > 200) {
+          counts.errors += 1;
+          rowResults.push({
+            row_number: i + 1,
+            frame_number: rawFrame || '—',
+            sku_input: skuInput,
+            matched_sku: variant?.sku_code || skuInput,
+            qty: Number.isFinite(qty) ? qty : 0,
+            buy_price: 0,
+            selling_price: 0,
+            target_action: 'BLOCK',
+            status: 'ERROR',
+            message: 'Quantity must be a whole number between 1 and 200',
+          });
+          continue;
+        }
+
+        if (qty > 1 && rawFrame) {
+          counts.errors += 1;
+          rowResults.push({
+            row_number: i + 1,
+            frame_number: rawFrame,
+            sku_input: skuInput,
+            matched_sku: variant?.sku_code || skuInput,
+            qty,
+            buy_price: 0,
+            selling_price: 0,
+            target_action: 'BLOCK',
+            status: 'ERROR',
+            message: 'Leave Frame_Number blank when Quantity > 1 to auto-generate serials',
+          });
+          continue;
+        }
+
+        const rowErrs = [];
+        const hasBuyPriceTotal = row.buy_price_total !== undefined;
+        const purchasePrice = parseBulkImportAmount(
+          hasBuyPriceTotal ? row.buy_price_total : row.purchase_price,
+          hasBuyPriceTotal ? 'Buy_Price_Total' : 'purchase_price',
+          i + 1,
+          rowErrs
+        );
+        const sellingPrice = parseBulkImportAmount(row.selling_price, 'Customer_Selling_Price', i + 1, rowErrs);
+        if (purchasePrice === null || sellingPrice === null) {
+          counts.errors += 1;
+          rowResults.push({
+            row_number: i + 1,
+            frame_number: rawFrame || `Auto-Serial (Qty ${qty})`,
+            sku_input: skuInput,
+            matched_sku: variant?.sku_code || skuInput,
+            qty,
+            buy_price: 0,
+            selling_price: 0,
+            target_action: 'BLOCK',
+            status: 'ERROR',
+            message: rowErrs.join('; '),
+          });
+          continue;
+        }
+
+        if (rawFrame) {
+          let isDup = batchSeenFrames.has(rawFrame);
+          let dupReason = 'Duplicate Frame_Number inside this file';
+          if (!isDup) {
+            const dupCheck = await client.query(
+              `SELECT id FROM cycle_units WHERE shop_id = $1 AND UPPER(frame_number) = $2 LIMIT 1`,
+              [shopId, rawFrame]
+            );
+            if (dupCheck.rows.length > 0) {
+              isDup = true;
+              dupReason = 'Frame_Number already exists in shop database';
+            }
+          }
+          if (isDup) {
+            counts.skipped += 1;
+            rowResults.push({
+              row_number: i + 1,
+              frame_number: rawFrame,
+              sku_input: skuInput,
+              matched_sku: variant?.sku_code || skuInput,
+              qty,
+              buy_price: purchasePrice,
+              selling_price: sellingPrice,
+              target_action: 'SKIP_DUPLICATE',
+              status: 'SKIPPED',
+              message: dupReason,
+            });
+            continue;
+          }
+          batchSeenFrames.add(rawFrame);
+        }
+
+        const hasPriceWarning = sellingPrice > 0 && purchasePrice > sellingPrice;
+        if (hasPriceWarning) counts.warnings += 1;
+        if (willAutoCreate) {
+          counts.auto_create += 1;
+        } else {
+          counts.new += qty;
+        }
+
+        rowResults.push({
+          row_number: i + 1,
+          frame_number: rawFrame || `Auto-Serial (Qty ${qty})`,
+          sku_input: skuInput,
+          matched_sku: variant?.sku_code || `${skuInput} (New)`,
+          qty,
+          buy_price: purchasePrice,
+          selling_price: sellingPrice,
+          target_action: willAutoCreate ? 'AUTO_CREATE + INSERT' : 'INSERT',
+          status: hasPriceWarning ? 'WARNING' : 'NEW',
+          message: hasPriceWarning
+            ? `Buy price (₹${purchasePrice}) exceeds Selling price (₹${sellingPrice})`
+            : willAutoCreate
+              ? `Will auto-create SKU in Masters & insert ${qty} unit(s)`
+              : rawFrame
+                ? 'Ready to insert 1 cycle unit'
+                : `Ready to auto-generate & insert ${qty} serial unit(s)`,
+        });
+      }
+
+      return {
+        database_checked: true,
+        counts,
+        row_results: rowResults,
+      };
+    });
+
+    return res.json(result);
+  } catch (err) {
+    console.error('validateBulkImport error:', err);
+    return res.status(500).json({ error: 'Bulk validation failed' });
   }
 }
 
@@ -1437,6 +1747,7 @@ module.exports = {
   adjustStock,
   reconcileStock,
   importBulkStock,
+  validateBulkImport,
   listUnitReplacements,
   replaceEcyclePart,
 };

@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
   Download,
   Edit2,
+  FileSpreadsheet,
   Plus,
   Search,
   Sparkles,
@@ -12,6 +13,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import * as XLSX from 'xlsx';
 import AppShell from '../components/AppShell';
 import CreatableSelectField from '../components/masters/CreatableSelectField';
 import apiClient from '../api/client';
@@ -72,7 +74,15 @@ function MastersContent() {
   const [companySearch, setCompanySearch] = useState('');
   const [catalogSearch, setCatalogSearch] = useState('');
   const [csvModalOpen, setCsvModalOpen] = useState(false);
-  const [csvText, setCsvText] = useState('');
+  const csvFileInputRef = useRef(null);
+  const [csvFileName, setCsvFileName] = useState('');
+  const [csvParsedRows, setCsvParsedRows] = useState([]);
+  const [csvValidation, setCsvValidation] = useState(null);
+  const [csvValidating, setCsvValidating] = useState(false);
+  const [csvSummary, setCsvSummary] = useState(null);
+  const [csvStatusFilter, setCsvStatusFilter] = useState('ALL');
+  const [csvSearchText, setCsvSearchText] = useState('');
+  const [csvError, setCsvError] = useState('');
   const [importingCsv, setImportingCsv] = useState(false);
 
   // Slide-over Drawer
@@ -170,28 +180,148 @@ function MastersContent() {
     setTimeout(() => URL.revokeObjectURL(url), 5000);
   }
 
-  async function handleImportCsvSubmit(e) {
-    e.preventDefault();
-    if (!csvText.trim()) {
-      notify('error', 'Please select a CSV file or paste 7-column CSV rows.');
+  async function handleMasterFileSelect(file) {
+    if (!file) return;
+    setCsvError('');
+    setCsvSummary(null);
+    setCsvValidation(null);
+    setCsvParsedRows([]);
+    setCsvFileName(file.name);
+    try {
+      const buffer = await file.arrayBuffer();
+      const workbook = XLSX.read(buffer, { type: 'array', cellDates: false });
+      const firstSheet = workbook.SheetNames[0];
+      if (!firstSheet) throw new Error('The selected workbook contains no sheets.');
+      const rows = XLSX.utils.sheet_to_json(workbook.Sheets[firstSheet], { defval: '' });
+      if (!Array.isArray(rows) || rows.length === 0) {
+        throw new Error('No product rows found below the header row.');
+      }
+      setCsvParsedRows(rows);
+    } catch (err) {
+      setCsvFileName('');
+      setCsvError(err?.message || 'Could not read Excel/CSV file.');
+    }
+  }
+
+  async function handleValidateMasterImport() {
+    if (csvParsedRows.length === 0) {
+      setCsvError('Choose an Excel or CSV file first (Step 2).');
       return;
     }
-    setImportingCsv(true);
-    setFeedback({ type: '', text: '' });
+    setCsvValidating(true);
+    setCsvError('');
+    setCsvSummary(null);
     try {
-      const { data } = await apiClient.post('/masters/import-csv', { csv_text: csvText });
-      setCsvModalOpen(false);
-      setCsvText('');
+      const { data } = await apiClient.post('/masters/validate-csv', { rows: csvParsedRows });
+      setCsvValidation(data);
+    } catch (err) {
+      setCsvError(err.response?.data?.error || 'Validation failed.');
+    } finally {
+      setCsvValidating(false);
+    }
+  }
+
+  async function handleImportCsvSubmit() {
+    if (csvParsedRows.length === 0) {
+      setCsvError('Choose an Excel or CSV file first (Step 2).');
+      return;
+    }
+    if (csvSummary) {
+      notify('info', 'This file has already been imported. Choose a new file or click CLEAR.');
+      return;
+    }
+
+    let rowsToSend = csvParsedRows;
+    const preSkippedOrError = [];
+    if (csvValidation?.row_results?.length === csvParsedRows.length) {
+      rowsToSend = [];
+      csvValidation.row_results.forEach((vr, idx) => {
+        if (vr.status === 'SKIPPED' || vr.status === 'ERROR') {
+          preSkippedOrError.push(vr);
+        } else {
+          rowsToSend.push(csvParsedRows[idx]);
+        }
+      });
+      if (rowsToSend.length === 0) {
+        setCsvSummary({
+          created_models: 0,
+          created_variants: 0,
+          skipped_existing: preSkippedOrError.filter((r) => r.status === 'SKIPPED').length,
+          row_results: preSkippedOrError,
+        });
+        notify('info', 'All rows were already in catalog or had errors — skipped.');
+        return;
+      }
+    }
+
+    setImportingCsv(true);
+    setCsvError('');
+    try {
+      const { data } = await apiClient.post('/masters/import-csv', { rows: rowsToSend });
+      const mergedResults = preSkippedOrError.length > 0
+        ? [
+            ...(data.row_results || []),
+            ...preSkippedOrError,
+          ].sort((a, b) => a.row_number - b.row_number)
+        : data.row_results || [];
+      setCsvSummary({
+        ...data,
+        skipped_existing: (data.skipped_existing || 0) + preSkippedOrError.filter((r) => r.status === 'SKIPPED').length,
+        row_results: mergedResults,
+      });
       await loadAllMasters();
       notify(
         'success',
-        `Imported CSV: ${data.created_models || 0} models, ${data.created_variants || 0} variants (${data.skipped_existing || 0} existing skipped).`
+        `Imported Catalog: ${data.created_models || 0} models, ${data.created_variants || 0} variants (${data.skipped_existing || 0} existing skipped).`
       );
     } catch (err) {
-      notify('error', err.response?.data?.error || 'Failed to import CSV.');
+      setCsvError(err.response?.data?.error || 'Failed to import catalog.');
     } finally {
       setImportingCsv(false);
     }
+  }
+
+  function handleClearMasterImport() {
+    setCsvFileName('');
+    setCsvParsedRows([]);
+    setCsvValidation(null);
+    setCsvSummary(null);
+    setCsvError('');
+    setCsvStatusFilter('ALL');
+    setCsvSearchText('');
+  }
+
+  function handleExportMasterResults() {
+    const results = csvSummary?.row_results || csvValidation?.row_results || [];
+    if (results.length === 0) return;
+    const csvRows = [
+      ['Row', 'Company', 'Brand', 'Model_Name', 'Category', 'Size', 'Colour', 'Gear_Brake', 'Target_Action', 'Status', 'Validation_Message'],
+      ...results.map((r) => [
+        r.row_number,
+        r.company,
+        r.brand,
+        r.model_name,
+        r.category,
+        r.size,
+        r.colour,
+        r.gear_brake,
+        r.target_action,
+        r.status,
+        r.message,
+      ]),
+    ];
+    const content = csvRows
+      .map((line) => line.map((cell) => `"${String(cell ?? '').replace(/"/g, '""')}"`).join(','))
+      .join('\n');
+    const blob = new Blob([content], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `CyclePro_Product_Import_Results_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
   }
 
   function openAddDrawer() {
@@ -1272,62 +1402,312 @@ function MastersContent() {
           </div>
         </div>
       )}
-      {csvModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
-          onClick={() => setCsvModalOpen(false)}
-        >
+      {csvModalOpen && (() => {
+        const activeResults = csvSummary?.row_results || csvValidation?.row_results || null;
+        const previewFallbackRows = !activeResults && csvParsedRows.length > 0
+          ? csvParsedRows.map((row, idx) => ({
+              row_number: idx + 1,
+              company: String(row.Company || row.company || '—').trim(),
+              brand: String(row.Brand || row.brand || '—').trim(),
+              model_name: String(row['Model Name'] || row.model_name || '—').trim(),
+              category: String(row.Category || row.category || '—').trim(),
+              size: String(row.Size || row.size || 'Standard').trim(),
+              colour: String(row.Colour || row.colour || row.Color || row.color || 'Standard').trim(),
+              gear_brake: String(row['Gear / Brake'] || row.gear_brake || '—').trim(),
+              target_action: 'PENDING_CHECK',
+              status: 'PENDING',
+              message: 'Click "3 VALIDATE AND PREVIEW" to check catalog',
+            }))
+          : [];
+        const displayRows = activeResults || previewFallbackRows;
+
+        const counts = csvSummary
+          ? {
+              new: csvSummary.created_variants || 0,
+              models: csvSummary.created_models || 0,
+              skipped: csvSummary.skipped_existing || 0,
+              warnings: 0,
+              errors: 0,
+            }
+          : {
+              new: csvValidation?.counts?.new || 0,
+              models: 0,
+              skipped: csvValidation?.counts?.skipped || 0,
+              warnings: csvValidation?.counts?.warnings || 0,
+              errors: csvValidation?.counts?.errors || 0,
+            };
+
+        const filteredRows = displayRows.filter((r) => {
+          if (csvStatusFilter !== 'ALL' && r.status !== csvStatusFilter) return false;
+          if (csvSearchText.trim()) {
+            const q = csvSearchText.trim().toLowerCase();
+            return (
+              String(r.company || '').toLowerCase().includes(q) ||
+              String(r.brand || '').toLowerCase().includes(q) ||
+              String(r.model_name || '').toLowerCase().includes(q) ||
+              String(r.category || '').toLowerCase().includes(q) ||
+              String(r.message || '').toLowerCase().includes(q)
+            );
+          }
+          return true;
+        });
+
+        return (
           <div
-            className="w-full max-w-2xl rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+            onClick={() => setCsvModalOpen(false)}
           >
-            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 bg-slate-50">
-              <h3 className="text-sm font-bold text-slate-900">Import 7-Column Cycle Master CSV</h3>
-              <button type="button" onClick={() => setCsvModalOpen(false)} className="p-1 text-slate-500 hover:bg-slate-200 rounded-lg cursor-pointer">
-                <X className="w-4 h-4" />
-              </button>
+            <div
+              className="w-full max-w-6xl max-h-[92vh] flex flex-col rounded-xl bg-white border border-slate-200 shadow-2xl overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Header */}
+              <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 bg-slate-50">
+                <div>
+                  <h3 className="text-lg font-extrabold tracking-wide uppercase text-slate-900">
+                    PRODUCT / CATALOG EXCEL IMPORT
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    7-Column Master Catalog (`Company, Brand, Model Name, Category, Size, Colour, Gear / Brake`) • Template v1.1
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCsvModalOpen(false)}
+                  className="p-1 text-slate-500 hover:bg-slate-200 rounded-lg cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-5 overflow-y-auto space-y-4">
+                {/* 4-Step Buttons */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleDownloadSampleCsv}
+                    className="h-11 rounded-md border border-slate-300 bg-white px-4 text-xs font-bold tracking-wide text-slate-800 hover:border-[#0F3D91] hover:bg-blue-50 hover:text-[#0F3D91] flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" />
+                    1 DOWNLOAD SAMPLE
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => csvFileInputRef.current?.click()}
+                    className="h-11 rounded-md border border-slate-300 bg-white px-4 text-xs font-bold tracking-wide text-slate-800 hover:border-[#0F3D91] hover:bg-blue-50 hover:text-[#0F3D91] flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <FileSpreadsheet className="w-4 h-4" />
+                    2 CHOOSE EXCEL / CSV
+                  </button>
+                  <input
+                    ref={csvFileInputRef}
+                    type="file"
+                    accept=".csv,.xlsx,.xls"
+                    onChange={(e) => {
+                      handleMasterFileSelect(e.target.files?.[0]);
+                      e.target.value = '';
+                    }}
+                    className="hidden"
+                  />
+
+                  <button
+                    type="button"
+                    onClick={handleValidateMasterImport}
+                    disabled={csvParsedRows.length === 0 || csvValidating}
+                    className="h-11 rounded-md border border-slate-300 bg-white px-4 text-xs font-bold tracking-wide text-slate-800 hover:border-[#0F3D91] hover:bg-blue-50 hover:text-[#0F3D91] disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-4 h-4 text-[#0F3D91]" />
+                    {csvValidating ? 'VALIDATING...' : '3 VALIDATE AND PREVIEW'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleImportCsvSubmit}
+                    disabled={csvParsedRows.length === 0 || importingCsv || Boolean(csvSummary)}
+                    className="h-11 rounded-md bg-[#0F3D91] px-4 text-xs font-bold tracking-wide text-white hover:bg-[#0c3176] disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Upload className="w-4 h-4" />
+                    {importingCsv ? 'IMPORTING...' : csvSummary ? '4 IMPORTED ✓' : '4 IMPORT PRODUCTS'}
+                  </button>
+                </div>
+
+                {/* Selected File Bar */}
+                <div className="flex flex-wrap items-center gap-3 text-xs">
+                  <span className="font-bold uppercase text-slate-700 shrink-0">SELECTED</span>
+                  <div className="flex-1 rounded border border-slate-300 bg-slate-50 px-3 py-1.5 font-mono text-xs text-slate-800 truncate">
+                    {csvFileName ? `${csvFileName} (${csvParsedRows.length} rows)` : 'No file chosen — click "2 CHOOSE EXCEL / CSV"'}
+                  </div>
+                </div>
+
+                {/* Counters & Filter Strip */}
+                <div className="flex flex-wrap items-center justify-between gap-3 border-y border-slate-200 py-2.5 text-xs font-bold">
+                  <div className="flex flex-wrap items-center gap-5">
+                    <span className="text-emerald-700">
+                      {csvSummary ? 'CREATED VARIANTS' : 'NEW'}: {counts.new}
+                    </span>
+                    {csvSummary && (
+                      <span className="text-blue-700">CREATED MODELS: {counts.models}</span>
+                    )}
+                    <span className="text-amber-700">SKIPPED: {counts.skipped}</span>
+                    <span className="text-orange-600">WARNINGS: {counts.warnings}</span>
+                    <span className="text-red-600">ERRORS: {counts.errors}</span>
+                    <span className="text-slate-700 font-semibold">
+                      DATABASE: {csvSummary ? 'IMPORTED' : csvValidation?.database_checked ? 'CHECKED' : 'NOT CHECKED'}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={csvSearchText}
+                      onChange={(e) => setCsvSearchText(e.target.value)}
+                      placeholder="Search Model / Brand..."
+                      className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-normal w-44"
+                    />
+                    <select
+                      value={csvStatusFilter}
+                      onChange={(e) => setCsvStatusFilter(e.target.value)}
+                      className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700"
+                    >
+                      <option value="ALL">All Status</option>
+                      <option value="NEW">NEW</option>
+                      <option value="IMPORTED">IMPORTED</option>
+                      <option value="SKIPPED">SKIPPED</option>
+                      <option value="WARNING">WARNING</option>
+                      <option value="ERROR">ERROR</option>
+                    </select>
+                  </div>
+                </div>
+
+                {csvError && (
+                  <div role="alert" className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+                    <AlertCircle className="mt-0.5 w-4 h-4 shrink-0" />
+                    <span>{csvError}</span>
+                  </div>
+                )}
+
+                {/* Validation & Preview Table */}
+                <div className="border border-slate-400 rounded-sm overflow-x-auto min-h-[240px] max-h-[380px] overflow-y-auto bg-white">
+                  <table className="w-full text-xs text-left border-collapse">
+                    <thead className="bg-[#0F2942] text-white sticky top-0 z-10">
+                      <tr>
+                        <th className="px-3 py-2 border-r border-slate-600 w-14">Row</th>
+                        <th className="px-3 py-2 border-r border-slate-600">Company / Brand</th>
+                        <th className="px-3 py-2 border-r border-slate-600">Product / Model</th>
+                        <th className="px-3 py-2 border-r border-slate-600">Size / Colour / Gear</th>
+                        <th className="px-3 py-2 border-r border-slate-600">Target Action</th>
+                        <th className="px-3 py-2 border-r border-slate-600 w-24">Status</th>
+                        <th className="px-3 py-2">Validation Message</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {filteredRows.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="px-4 py-14 text-center text-xs text-slate-400">
+                            {csvParsedRows.length === 0
+                              ? 'Click "1 DOWNLOAD SAMPLE" or "2 CHOOSE EXCEL / CSV" to begin.'
+                              : 'No rows match the selected filter.'}
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredRows.map((r) => (
+                          <tr
+                            key={r.row_number}
+                            className={
+                              r.status === 'ERROR'
+                                ? 'bg-red-50/50'
+                                : r.status === 'SKIPPED'
+                                  ? 'bg-amber-50/50'
+                                  : r.status === 'IMPORTED'
+                                    ? 'bg-emerald-50/40'
+                                    : 'hover:bg-slate-50'
+                            }
+                          >
+                            <td className="px-3 py-2 font-mono font-semibold text-slate-700 border-r border-slate-100">
+                              {r.row_number}
+                            </td>
+                            <td className="px-3 py-2 text-slate-700 border-r border-slate-100">
+                              <span className="font-semibold text-slate-900">{r.brand}</span>
+                              <span className="block text-[10px] text-slate-500">{r.company}</span>
+                            </td>
+                            <td className="px-3 py-2 border-r border-slate-100">
+                              <span className="font-bold text-[#0F3D91]">{r.model_name}</span>
+                              <span className="block text-[10px] text-slate-500">{r.category}</span>
+                            </td>
+                            <td className="px-3 py-2 text-slate-700 border-r border-slate-100">
+                              {r.size} / {r.colour}
+                              <span className="block text-[10px] text-slate-500">{r.gear_brake}</span>
+                            </td>
+                            <td className="px-3 py-2 font-mono text-[11px] font-semibold text-slate-700 border-r border-slate-100">
+                              {r.target_action}
+                            </td>
+                            <td className="px-3 py-2 border-r border-slate-100">
+                              <span
+                                className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                  r.status === 'IMPORTED' || r.status === 'NEW'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : r.status === 'SKIPPED'
+                                      ? 'bg-amber-100 text-amber-800'
+                                      : r.status === 'WARNING'
+                                        ? 'bg-orange-100 text-orange-800'
+                                        : r.status === 'ERROR'
+                                          ? 'bg-red-100 text-red-800'
+                                          : 'bg-slate-100 text-slate-700'
+                                }`}
+                              >
+                                {r.status}
+                              </span>
+                            </td>
+                            <td className="px-3 py-2 text-slate-700">{r.message}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Bottom Footer */}
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1 text-xs">
+                  <span className="text-slate-600">
+                    {csvSummary
+                      ? `Completed: Created ${csvSummary.created_models || 0} models, ${csvSummary.created_variants || 0} variants, Skipped ${csvSummary.skipped_existing || 0}.`
+                      : csvValidation
+                        ? `Validated ${csvValidation.row_results?.length || 0} row(s). Ready for "4 IMPORT PRODUCTS".`
+                        : csvParsedRows.length > 0
+                          ? `Loaded ${csvParsedRows.length} row(s). Click "3 VALIDATE AND PREVIEW".`
+                          : 'Download the sample to begin.'}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleClearMasterImport}
+                      className="rounded border border-slate-300 bg-white px-4 py-1.5 text-xs font-bold uppercase text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      CLEAR
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCsvModalOpen(false)}
+                      className="rounded border border-slate-300 bg-white px-4 py-1.5 text-xs font-bold uppercase text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      CANCEL
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleExportMasterResults}
+                      disabled={!activeResults || activeResults.length === 0}
+                      className="rounded border border-slate-300 bg-white px-4 py-1.5 text-xs font-bold uppercase text-slate-800 hover:bg-blue-50 hover:border-[#0F3D91] hover:text-[#0F3D91] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      EXPORT RESULTS
+                    </button>
+                  </div>
+                </div>
+              </div>
             </div>
-            <form onSubmit={handleImportCsvSubmit} className="p-5 space-y-4">
-              <div className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg p-3">
-                <p className="font-semibold text-slate-800 mb-1">Required Header Format:</p>
-                <code className="text-[11px] font-mono text-[#0F3D91]">
-                  Company,Brand,Model Name,Category,Size,Colour,Gear / Brake
-                </code>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Upload .csv File</label>
-                <input
-                  type="file"
-                  accept=".csv,text/csv"
-                  onChange={async (e) => {
-                    const file = e.target.files?.[0];
-                    if (file) setCsvText(await file.text());
-                  }}
-                  className="text-xs text-slate-700"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Or Paste CSV Rows</label>
-                <textarea
-                  rows={6}
-                  value={csvText}
-                  onChange={(e) => setCsvText(e.target.value)}
-                  placeholder={SAMPLE_7COL_CSV}
-                  className="w-full rounded-lg border border-slate-300 p-3 text-xs font-mono"
-                />
-              </div>
-              <div className="flex justify-end gap-2">
-                <button type="button" onClick={() => setCsvModalOpen(false)} className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 cursor-pointer">
-                  Cancel
-                </button>
-                <button type="submit" disabled={importingCsv} className="rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-bold text-white cursor-pointer disabled:opacity-60">
-                  {importingCsv ? 'Importing...' : 'Import Catalog CSV'}
-                </button>
-              </div>
-            </form>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

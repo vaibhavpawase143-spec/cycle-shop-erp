@@ -16,7 +16,13 @@
   --theme-border: #cbd5e1;
   --theme-focus-ring: rgba(15, 61, 145, 0.3);
   --theme-soft-bg: rgba(15, 61, 145, 0.08);
-  font-family: "Segoe UI", "Noto Sans Devanagari", Mangal, sans-serif;
+  font-family: "Inter", "Noto Sans Devanagari", "Nirmala UI", "Segoe UI", Mangal, system-ui, sans-serif;
+}
+
+html[lang="mr"],
+html[lang="mr"] body {
+  font-family: "Noto Sans Devanagari", "Nirmala UI", Mangal, "Segoe UI", system-ui, sans-serif;
+  line-height: 1.5;
 }
 
 :root[data-theme="dark"] .bg-indigo-50,
