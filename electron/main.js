@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
+const net = require('net');
 const crypto = require('crypto');
 const { spawn, execFileSync } = require('child_process');
 const { app, BrowserWindow, dialog, ipcMain, screen, session, shell } = require('electron');
@@ -21,7 +22,7 @@ let activePgBinDir = null;
 let activePgDataDir = null;
 let activeApiPort = Number(process.env.PORT || 5055);
 
-const PORTABLE_PG_PORT = 5433;
+const DEFAULT_PORTABLE_PG_PORT = 55433;
 const PORTABLE_PG_USER = 'cyclepro';
 const PORTABLE_PG_DB = 'cyclepro_erp';
 
@@ -74,15 +75,17 @@ function resolvePostgresBinDir() {
   return null;
 }
 
-function ensureFirstLaunchEnv(userDataDir, hasPortablePg) {
+function ensureFirstLaunchEnv(userDataDir, hasPortablePg, pgPort) {
   const envPath = path.join(userDataDir, '.env');
+  const resolvedPgPort = Number(pgPort) || (hasPortablePg ? DEFAULT_PORTABLE_PG_PORT : 5432);
+  const dbUrl = hasPortablePg
+    ? `postgresql://${PORTABLE_PG_USER}@127.0.0.1:${resolvedPgPort}/${PORTABLE_PG_DB}`
+    : `postgresql://postgres@127.0.0.1:5432/cycle_shop_erp`;
+
   if (!fs.existsSync(envPath)) {
     const jwtSecret = crypto.randomBytes(32).toString('hex'); // 64-char hex
     const backupSecret = crypto.randomBytes(32).toString('hex'); // 64-char hex
     const port = app.isPackaged ? 5055 : Number(process.env.PORT || 5000);
-    const dbUrl = hasPortablePg
-      ? `postgresql://${PORTABLE_PG_USER}@127.0.0.1:${PORTABLE_PG_PORT}/${PORTABLE_PG_DB}`
-      : `postgresql://postgres@127.0.0.1:5432/cycle_shop_erp`;
 
     const lines = [
       '# CyclePro ERP Auto-Generated Machine Configuration',
@@ -96,7 +99,7 @@ function ensureFirstLaunchEnv(userDataDir, hasPortablePg) {
       `BACKUP_ENCRYPTION_KEY=${backupSecret}`,
       `DATABASE_URL=${dbUrl}`,
       'DB_HOST=127.0.0.1',
-      `DB_PORT=${hasPortablePg ? PORTABLE_PG_PORT : 5432}`,
+      `DB_PORT=${resolvedPgPort}`,
       `DB_NAME=${hasPortablePg ? PORTABLE_PG_DB : 'cycle_shop_erp'}`,
       `DB_USER=${hasPortablePg ? PORTABLE_PG_USER : 'postgres'}`,
       'DB_PASSWORD=',
@@ -104,7 +107,16 @@ function ensureFirstLaunchEnv(userDataDir, hasPortablePg) {
       '',
     ];
     fs.writeFileSync(envPath, lines.join('\n'), 'utf8');
-    appendLog(userDataDir, `Generated first-launch .env at ${envPath}`);
+    appendLog(userDataDir, `Generated first-launch .env at ${envPath} (DB_PORT=${resolvedPgPort})`);
+  } else if (hasPortablePg) {
+    let content = fs.readFileSync(envPath, 'utf8');
+    const upsertLine = (src, key, value) => {
+      const rx = new RegExp(`^${key}=.*$`, 'm');
+      return rx.test(src) ? src.replace(rx, `${key}=${value}`) : `${src.trimEnd()}\n${key}=${value}\n`;
+    };
+    content = upsertLine(content, 'DB_PORT', String(resolvedPgPort));
+    content = upsertLine(content, 'DATABASE_URL', dbUrl);
+    fs.writeFileSync(envPath, content, 'utf8');
   }
   return envPath;
 }
@@ -132,13 +144,53 @@ function pgExe(binDir, name) {
   return path.join(binDir, process.platform === 'win32' ? `${name}.exe` : name);
 }
 
+function isPortFree(port) {
+  return new Promise((resolve) => {
+    const server = net.createServer();
+    server.unref();
+    server.once('error', () => resolve(false));
+    server.listen(port, '127.0.0.1', () => {
+      server.close(() => resolve(true));
+    });
+  });
+}
+
+async function findFreePort(startPort = DEFAULT_PORTABLE_PG_PORT, endPort = DEFAULT_PORTABLE_PG_PORT + 100) {
+  for (let p = startPort; p <= endPort; p += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    if (await isPortFree(p)) return p;
+  }
+  throw new Error(`No free TCP port found between ${startPort} and ${endPort} for portable PostgreSQL.`);
+}
+
+function getRunningOwnClusterPort(binDir, pgDataDir) {
+  if (!fs.existsSync(path.join(pgDataDir, 'PG_VERSION'))) return null;
+  try {
+    execFileSync(pgExe(binDir, 'pg_ctl'), ['status', '-D', pgDataDir], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+      timeout: 10000,
+    });
+    const pidFile = path.join(pgDataDir, 'postmaster.pid');
+    if (fs.existsSync(pidFile)) {
+      const lines = fs.readFileSync(pidFile, 'utf8').split(/\r?\n/);
+      const portNum = Number(String(lines[3] || '').trim());
+      if (Number.isInteger(portNum) && portNum > 0) return portNum;
+    }
+    return DEFAULT_PORTABLE_PG_PORT;
+  } catch {
+    return null;
+  }
+}
+
 function isPostgresReady(binDir, port) {
   const readyBin = pgExe(binDir, 'pg_isready');
   if (!fs.existsSync(readyBin)) return false;
   try {
     execFileSync(readyBin, ['-h', '127.0.0.1', '-p', String(port), '-U', PORTABLE_PG_USER], {
-      stdio: 'ignore',
+      stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
+      timeout: 5000,
     });
     return true;
   } catch {
@@ -150,7 +202,7 @@ async function ensurePortablePostgres(userDataDir) {
   const binDir = resolvePostgresBinDir();
   if (!binDir) {
     appendLog(userDataDir, 'No bundled portable PostgreSQL found; using configured/system PostgreSQL.');
-    return false;
+    return { hasPortablePg: false, pgPort: 5432 };
   }
 
   const pgDataDir = path.join(userDataDir, 'pgdata');
@@ -164,49 +216,52 @@ async function ensurePortablePostgres(userDataDir) {
     execFileSync(
       pgExe(binDir, 'initdb'),
       ['-U', PORTABLE_PG_USER, '-A', 'trust', '-E', 'UTF8', '-D', pgDataDir],
-      { stdio: 'ignore', windowsHide: true }
+      { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: 60000 }
     );
   }
 
-  if (!isPostgresReady(binDir, PORTABLE_PG_PORT)) {
-    appendLog(userDataDir, `Starting portable PostgreSQL on port ${PORTABLE_PG_PORT}`);
+  let pgPort = getRunningOwnClusterPort(binDir, pgDataDir);
+  if (pgPort) {
+    appendLog(userDataDir, `Portable PostgreSQL cluster already running on port ${pgPort}`);
+  } else {
+    pgPort = await findFreePort(DEFAULT_PORTABLE_PG_PORT, DEFAULT_PORTABLE_PG_PORT + 100);
+    appendLog(userDataDir, `Starting portable PostgreSQL on free port ${pgPort}`);
     execFileSync(
       pgExe(binDir, 'pg_ctl'),
-      ['-D', pgDataDir, '-l', pgLog, '-o', `-p ${PORTABLE_PG_PORT} -h 127.0.0.1`, 'start'],
-      { stdio: 'ignore', windowsHide: true }
+      ['-D', pgDataDir, '-l', pgLog, '-o', `-p ${pgPort} -h 127.0.0.1`, 'start'],
+      { stdio: 'ignore', windowsHide: true, timeout: 15000 }
     );
     pgStartedByElectron = true;
 
     const deadline = Date.now() + 15000;
     while (Date.now() < deadline) {
-      if (isPostgresReady(binDir, PORTABLE_PG_PORT)) break;
+      if (isPostgresReady(binDir, pgPort)) break;
       await new Promise((r) => setTimeout(r, 300));
+    }
+    if (!isPostgresReady(binDir, pgPort)) {
+      throw new Error(`Portable PostgreSQL failed to start on port ${pgPort}. Check ${pgLog}`);
     }
   }
 
   const psqlBin = pgExe(binDir, 'psql');
   const createdbBin = pgExe(binDir, 'createdb');
   if (fs.existsSync(psqlBin) && fs.existsSync(createdbBin)) {
-    try {
-      const existsOut = execFileSync(
-        psqlBin,
-        ['-h', '127.0.0.1', '-p', String(PORTABLE_PG_PORT), '-U', PORTABLE_PG_USER, '-d', 'postgres', '-tAc', `SELECT 1 FROM pg_database WHERE datname='${PORTABLE_PG_DB}'`],
-        { encoding: 'utf8', windowsHide: true }
-      ).trim();
-      if (existsOut !== '1') {
-        appendLog(userDataDir, `Creating database ${PORTABLE_PG_DB}`);
-        execFileSync(
-          createdbBin,
-          ['-h', '127.0.0.1', '-p', String(PORTABLE_PG_PORT), '-U', PORTABLE_PG_USER, PORTABLE_PG_DB],
-          { stdio: 'ignore', windowsHide: true }
-        );
-      }
-    } catch (err) {
-      appendLog(userDataDir, `Database check/create warning: ${err.message}`);
+    const existsOut = execFileSync(
+      psqlBin,
+      ['-w', '-h', '127.0.0.1', '-p', String(pgPort), '-U', PORTABLE_PG_USER, '-d', 'postgres', '-tAc', `SELECT 1 FROM pg_database WHERE datname='${PORTABLE_PG_DB}'`],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: 15000 }
+    ).trim();
+    if (existsOut !== '1') {
+      appendLog(userDataDir, `Creating database ${PORTABLE_PG_DB}`);
+      execFileSync(
+        createdbBin,
+        ['-w', '-h', '127.0.0.1', '-p', String(pgPort), '-U', PORTABLE_PG_USER, PORTABLE_PG_DB],
+        { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: 15000 }
+      );
     }
   }
 
-  return true;
+  return { hasPortablePg: true, pgPort };
 }
 
 function resolveApiEntryPath() {
@@ -347,20 +402,72 @@ function installStagedUpdate(userDataDir) {
   }
 }
 
+function buildSplashHtml(statusText, isError = false) {
+  const safeText = String(statusText || '').replace(/[<>&"']/g, (ch) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&#39;' }[ch]));
+  return `data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>CyclePro ERP — Tech Vision</title>
+<style>
+  body { margin:0; font-family: "Segoe UI", Arial, sans-serif; background:#f8fafc; color:#0f172a; display:flex; align-items:center; justify-content:center; height:100vh; }
+  .card { background:#fff; border:1px solid #e2e8f0; border-radius:16px; padding:32px 36px; max-width:480px; width:90%; box-shadow:0 12px 32px rgba(15,61,145,0.08); text-align:center; }
+  .brand { font-size:22px; font-weight:800; color:#0F3D91; margin-bottom:6px; }
+  .sub { font-size:12px; color:#64748b; margin-bottom:22px; }
+  .spinner { width:34px; height:34px; border:3px solid #dbeafe; border-top-color:#0F3D91; border-radius:50%; margin:0 auto 16px; animation:spin 0.8s linear infinite; }
+  .status { font-size:14px; font-weight:600; color:${isError ? '#b91c1c' : '#334155'}; white-space:pre-wrap; word-break:break-word; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="brand">CyclePro ERP</div>
+    <div class="sub">by Tech Vision</div>
+    ${isError ? '' : '<div class="spinner"></div>'}
+    <div class="status">${safeText}</div>
+  </div>
+</body>
+</html>`)}`;
+}
+
+function loadAppUi(userDataDir) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (app.isPackaged) {
+    const indexHtmlPath = path.join(__dirname, '..', 'apps', 'desktop-ui', 'dist', 'index.html');
+    mainWindow.webContents.on('before-input-event', (event, input) => {
+      const isReloadKey =
+        input.type === 'keyDown' &&
+        (input.key === 'F5' || ((input.control || input.meta) && String(input.key || '').toLowerCase() === 'r'));
+      if (isReloadKey) {
+        event.preventDefault();
+        mainWindow.loadFile(indexHtmlPath);
+      }
+    });
+    mainWindow.loadFile(indexHtmlPath);
+  } else {
+    mainWindow.loadURL(process.env.ELECTRON_START_URL || 'http://localhost:5173');
+  }
+  appendLog(userDataDir, 'Loaded CyclePro ERP main UI.');
+}
+
 async function startNormalApp(userDataDir) {
+  createWindow(userDataDir, { loadSplash: true });
   try {
-    const hasPortablePg = await ensurePortablePostgres(userDataDir);
-    const envPath = ensureFirstLaunchEnv(userDataDir, hasPortablePg);
+    const { hasPortablePg, pgPort } = await ensurePortablePostgres(userDataDir);
+    const envPath = ensureFirstLaunchEnv(userDataDir, hasPortablePg, pgPort);
     const envValues = parseEnvFile(envPath);
     startLocalApi(userDataDir, envPath, envValues);
 
-    const healthy = await waitForApiHealth(activeApiPort);
+    const healthy = await waitForApiHealth(activeApiPort, 30000);
     if (!healthy) {
-      appendLog(userDataDir, `local-api health check timed out on port ${activeApiPort}`);
+      throw new Error(`Local API server did not respond on http://127.0.0.1:${activeApiPort}/health within 30 seconds. Check ${path.join(userDataDir, 'logs', 'local-api.log')}`);
     }
-    createWindow();
+    loadAppUi(userDataDir);
   } catch (err) {
     appendLog(userDataDir, `Startup failed: ${err.stack || err.message}`);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.loadURL(buildSplashHtml(`Startup Failed:\n${err.message}`, true));
+    }
     dialog.showErrorBox(
       'CyclePro ERP Startup Error',
       `Failed to initialize CyclePro ERP:\n${err.message}`
@@ -369,7 +476,10 @@ async function startNormalApp(userDataDir) {
   }
 }
 
-function createWindow(userDataDir = getUserDataDir()) {
+function createWindow(userDataDir = getUserDataDir(), { loadSplash = false } = {}) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    return;
+  }
   const { workAreaSize } = screen.getPrimaryDisplay();
   const winWidth = Math.min(1440, Math.max(1024, workAreaSize.width));
   const winHeight = Math.min(900, Math.max(680, workAreaSize.height));
@@ -396,24 +506,14 @@ function createWindow(userDataDir = getUserDataDir()) {
   mainWindow.webContents.on('render-process-gone', (_event, details) => {
     appendLog(userDataDir, `Renderer process gone (${details?.reason || 'unknown'}); reloading window.`);
     if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.reload();
+      loadAppUi(userDataDir);
     }
   });
 
-  if (app.isPackaged) {
-    const indexHtmlPath = path.join(__dirname, '..', 'apps', 'desktop-ui', 'dist', 'index.html');
-    mainWindow.webContents.on('before-input-event', (event, input) => {
-      const isReloadKey =
-        input.type === 'keyDown' &&
-        (input.key === 'F5' || ((input.control || input.meta) && String(input.key || '').toLowerCase() === 'r'));
-      if (isReloadKey) {
-        event.preventDefault();
-        mainWindow.loadFile(indexHtmlPath);
-      }
-    });
-    mainWindow.loadFile(indexHtmlPath);
+  if (loadSplash) {
+    mainWindow.loadURL(buildSplashHtml('Starting CyclePro ERP & Local Database...'));
   } else {
-    mainWindow.loadURL(process.env.ELECTRON_START_URL || 'http://localhost:5173');
+    loadAppUi(userDataDir);
   }
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
