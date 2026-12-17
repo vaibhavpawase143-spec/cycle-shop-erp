@@ -214,9 +214,30 @@ function startVpsBackupScheduler() {
 }
 
 function getVpsSyncStatus() {
+  const electronStatePath = path.join(getDataDir(), 'cloud-backup-state.json');
+  let electronState = null;
+  if (process.env.CYCLEPRO_ELECTRON_MANAGED === '1' && fs.existsSync(electronStatePath)) {
+    try {
+      electronState = JSON.parse(fs.readFileSync(electronStatePath, 'utf8'));
+    } catch {
+      electronState = null;
+    }
+  }
   return {
     ...vpsSyncState,
-    vps_configured: Boolean(String(process.env.VPS_API_URL || '').trim()),
+    ...(electronState
+      ? {
+          last_auto_backup_at: electronState.last_upload_at || electronState.last_backup_at || vpsSyncState.last_auto_backup_at,
+          last_auto_backup_status: electronState.last_status || vpsSyncState.last_auto_backup_status,
+          last_trigger: electronState.last_trigger || vpsSyncState.last_trigger,
+          last_error: electronState.last_error ?? vpsSyncState.last_error,
+          pending_offline_backup: (electronState.pending_count || 0) > 0,
+        }
+      : {}),
+    managed_by: process.env.CYCLEPRO_ELECTRON_MANAGED === '1' ? 'electron-backup-manager' : 'local-api',
+    vps_configured: Boolean(
+      String(process.env.BACKUP_SERVER_URL || process.env.VPS_API_URL || '').trim()
+    ),
     interval_hours: Math.max(1, Number(process.env.VPS_AUTO_BACKUP_INTERVAL_HOURS || 6)),
   };
 }

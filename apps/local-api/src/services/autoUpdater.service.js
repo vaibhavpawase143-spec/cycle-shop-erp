@@ -250,6 +250,7 @@ function startAutoUpdaterScheduler() {
 function getAutoUpdaterStatus() {
   return {
     ...updaterState,
+    managed_by: process.env.CYCLEPRO_ELECTRON_MANAGED === '1' ? 'electron-updater' : 'local-api',
     manifest_configured: Boolean(String(process.env.UPDATE_MANIFEST_URL || '').trim()),
   };
 }

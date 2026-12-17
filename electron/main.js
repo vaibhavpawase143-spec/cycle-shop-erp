@@ -366,6 +366,7 @@ function startLocalApi(userDataDir, envPath, envValues) {
     DOTENV_CONFIG_PATH: envPath,
     USER_DATA_DIR: userDataDir,
     CYCLEPRO_DATA_DIR: userDataDir,
+    CYCLEPRO_ELECTRON_MANAGED: '1',
     PORT: String(activeApiPort),
     ELECTRON_RUN_AS_NODE: '1',
   };

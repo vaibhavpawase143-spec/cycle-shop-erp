@@ -145,8 +145,12 @@ async function startServer() {
   return new Promise((resolve) => {
     const server = app.listen(PORT, HOST, () => {
       console.log(`CyclePro local-api listening on http://${HOST}:${PORT}`);
-      startAutoUpdaterScheduler();
-      startVpsBackupScheduler();
+      const managedByElectron =
+        process.env.CYCLEPRO_ELECTRON_MANAGED === '1' || process.env.ELECTRON_EMBEDDED === 'true';
+      if (!managedByElectron) {
+        startAutoUpdaterScheduler();
+        startVpsBackupScheduler();
+      }
       resolve(server);
     });
   });
