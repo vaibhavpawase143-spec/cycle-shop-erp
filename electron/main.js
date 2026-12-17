@@ -14,6 +14,7 @@ if (process.env.CYCLEPRO_DISABLE_GPU === '1') {
   app.disableHardwareAcceleration();
 }
 
+const PROCESS_START_MS = Date.now();
 let mainWindow = null;
 let apiProcess = null;
 let apiStarted = false;
@@ -53,8 +54,9 @@ function ensureUserDataSubfolders(userDataDir) {
 
 function appendLog(userDataDir, line) {
   try {
+    const elapsedMs = Date.now() - PROCESS_START_MS;
     const logFile = path.join(userDataDir, 'logs', 'cyclepro.log');
-    fs.appendFileSync(logFile, `[${new Date().toISOString()}] ${line}\n`, 'utf8');
+    fs.appendFileSync(logFile, `[${new Date().toISOString()}] [+${elapsedMs}ms] ${line}\n`, 'utf8');
   } catch {
     // Non-fatal logging failure
   }
@@ -190,46 +192,56 @@ async function findFreePort(startPort = DEFAULT_PORTABLE_PG_PORT, endPort = DEFA
 function getRunningOwnClusterPort(binDir, pgDataDir, userDataDir) {
   if (!fs.existsSync(path.join(pgDataDir, 'PG_VERSION'))) return null;
   const pidFile = path.join(pgDataDir, 'postmaster.pid');
+  if (!fs.existsSync(pidFile)) return null;
+
+  let portNum = DEFAULT_PORTABLE_PG_PORT;
+  let pidNum = 0;
   try {
-    execFileSync(pgExe(binDir, 'pg_ctl'), ['status', '-D', pgDataDir], {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-      timeout: 10000,
-    });
-    let portNum = DEFAULT_PORTABLE_PG_PORT;
-    let pidNum = 0;
-    if (fs.existsSync(pidFile)) {
-      const lines = fs.readFileSync(pidFile, 'utf8').split(/\r?\n/);
-      pidNum = Number(String(lines[0] || '').trim());
-      const parsedPort = Number(String(lines[3] || '').trim());
-      if (Number.isInteger(parsedPort) && parsedPort > 0) portNum = parsedPort;
+    const lines = fs.readFileSync(pidFile, 'utf8').split(/\r?\n/);
+    pidNum = Number(String(lines[0] || '').trim());
+    const parsedPort = Number(String(lines[3] || '').trim());
+    if (Number.isInteger(parsedPort) && parsedPort > 0) portNum = parsedPort;
+  } catch {
+    return null;
+  }
+
+  let pidAlive = false;
+  if (Number.isInteger(pidNum) && pidNum > 0) {
+    try {
+      process.kill(pidNum, 0);
+      pidAlive = true;
+    } catch {
+      pidAlive = false;
+    }
+  }
+  if (!pidAlive) {
+    try {
+      fs.unlinkSync(pidFile);
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  try {
+    execFileSync(
+      pgExe(binDir, 'psql'),
+      ['-w', '-h', '127.0.0.1', '-p', String(portNum), '-U', PORTABLE_PG_USER, '-d', 'postgres', '-tAc', 'SELECT 1'],
+      { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: 5000 }
+    );
+    return portNum;
+  } catch (healthErr) {
+    appendLog(userDataDir, `Existing PostgreSQL on port ${portNum} failed health check (${healthErr.message}); restarting cleanly.`);
+    try {
+      process.kill(pidNum, 'SIGKILL');
+    } catch {
+      // ignore
     }
     try {
-      execFileSync(
-        pgExe(binDir, 'psql'),
-        ['-w', '-h', '127.0.0.1', '-p', String(portNum), '-U', PORTABLE_PG_USER, '-d', 'postgres', '-tAc', 'SELECT 1'],
-        { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: 5000 }
-      );
-      return portNum;
-    } catch (healthErr) {
-      appendLog(userDataDir, `Existing PostgreSQL on port ${portNum} failed health check (${healthErr.message}); restarting cleanly.`);
-      if (Number.isInteger(pidNum) && pidNum > 0) {
-        try {
-          process.kill(pidNum, 'SIGKILL');
-        } catch {
-          // ignore
-        }
-      }
-      if (fs.existsSync(pidFile)) {
-        try {
-          fs.unlinkSync(pidFile);
-        } catch {
-          // ignore
-        }
-      }
-      return null;
+      fs.unlinkSync(pidFile);
+    } catch {
+      // ignore
     }
-  } catch {
     return null;
   }
 }
@@ -286,29 +298,35 @@ async function ensurePortablePostgres(userDataDir) {
 
     const deadline = Date.now() + 15000;
     while (Date.now() < deadline) {
-      if (isPostgresReady(binDir, pgPort)) break;
-      await new Promise((r) => setTimeout(r, 300));
+      // eslint-disable-next-line no-await-in-loop
+      if (!(await isPortFree(pgPort))) break;
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((r) => setTimeout(r, 100));
     }
     if (!isPostgresReady(binDir, pgPort)) {
       throw new Error(`Portable PostgreSQL failed to start on port ${pgPort}. Check ${pgLog}`);
     }
   }
 
-  const psqlBin = pgExe(binDir, 'psql');
-  const createdbBin = pgExe(binDir, 'createdb');
-  if (fs.existsSync(psqlBin) && fs.existsSync(createdbBin)) {
-    const existsOut = execFileSync(
-      psqlBin,
-      ['-w', '-h', '127.0.0.1', '-p', String(pgPort), '-U', PORTABLE_PG_USER, '-d', 'postgres', '-tAc', `SELECT 1 FROM pg_database WHERE datname='${PORTABLE_PG_DB}'`],
-      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: 15000 }
-    ).trim();
-    if (existsOut !== '1') {
-      appendLog(userDataDir, `Creating database ${PORTABLE_PG_DB}`);
-      execFileSync(
-        createdbBin,
-        ['-w', '-h', '127.0.0.1', '-p', String(pgPort), '-U', PORTABLE_PG_USER, PORTABLE_PG_DB],
-        { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: 15000 }
-      );
+  const dbReadyMarker = path.join(pgDataDir, '.db_initialized');
+  if (!fs.existsSync(dbReadyMarker)) {
+    const psqlBin = pgExe(binDir, 'psql');
+    const createdbBin = pgExe(binDir, 'createdb');
+    if (fs.existsSync(psqlBin) && fs.existsSync(createdbBin)) {
+      const existsOut = execFileSync(
+        psqlBin,
+        ['-w', '-h', '127.0.0.1', '-p', String(pgPort), '-U', PORTABLE_PG_USER, '-d', 'postgres', '-tAc', `SELECT 1 FROM pg_database WHERE datname='${PORTABLE_PG_DB}'`],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: 15000 }
+      ).trim();
+      if (existsOut !== '1') {
+        appendLog(userDataDir, `Creating database ${PORTABLE_PG_DB}`);
+        execFileSync(
+          createdbBin,
+          ['-w', '-h', '127.0.0.1', '-p', String(pgPort), '-U', PORTABLE_PG_USER, PORTABLE_PG_DB],
+          { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: 15000 }
+        );
+      }
+      fs.writeFileSync(dbReadyMarker, PORTABLE_PG_DB, 'utf8');
     }
   }
 
@@ -375,19 +393,19 @@ function waitForApiHealth(port, timeoutMs = 25000) {
         if (res.statusCode && res.statusCode < 500) {
           resolve(true);
         } else if (Date.now() - startedAt < timeoutMs) {
-          setTimeout(ping, 300);
+          setTimeout(ping, 100);
         } else {
           resolve(false);
         }
       });
       req.on('error', () => {
         if (Date.now() - startedAt < timeoutMs) {
-          setTimeout(ping, 300);
+          setTimeout(ping, 100);
         } else {
           resolve(false);
         }
       });
-      req.setTimeout(1500, () => req.destroy());
+      req.setTimeout(1000, () => req.destroy());
     }
     ping();
   });
@@ -483,6 +501,9 @@ function buildSplashHtml(statusText, isError = false) {
 
 function loadAppUi(userDataDir) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.once('did-finish-load', () => {
+    appendLog(userDataDir, 'Main React UI did-finish-load.');
+  });
   if (app.isPackaged) {
     const indexHtmlPath = path.join(__dirname, '..', 'apps', 'desktop-ui', 'dist', 'index.html');
     mainWindow.webContents.on('before-input-event', (event, input) => {
@@ -503,16 +524,22 @@ function loadAppUi(userDataDir) {
 
 async function startNormalApp(userDataDir) {
   createWindow(userDataDir, { loadSplash: true });
+  appendLog(userDataDir, 'Splash BrowserWindow created.');
   try {
+    const tPg = Date.now();
     const { hasPortablePg, pgPort } = await ensurePortablePostgres(userDataDir);
+    appendLog(userDataDir, `ensurePortablePostgres completed in ${Date.now() - tPg}ms (port=${pgPort}).`);
+
     const envPath = ensureFirstLaunchEnv(userDataDir, hasPortablePg, pgPort);
     const envValues = parseEnvFile(envPath);
+    const tApi = Date.now();
     startLocalApi(userDataDir, envPath, envValues);
 
     const healthy = await waitForApiHealth(activeApiPort, 30000);
     if (!healthy) {
       throw new Error(`Local API server did not respond on http://127.0.0.1:${activeApiPort}/health within 30 seconds. Check ${path.join(userDataDir, 'logs', 'local-api.log')}`);
     }
+    appendLog(userDataDir, `local-api healthy on port ${activeApiPort} in ${Date.now() - tApi}ms.`);
     loadAppUi(userDataDir);
   } catch (err) {
     appendLog(userDataDir, `Startup failed: ${err.stack || err.message}`);

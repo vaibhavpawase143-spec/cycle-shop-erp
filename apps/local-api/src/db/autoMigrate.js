@@ -66,10 +66,28 @@ async function bootstrapExistingDatabaseIfNeeded(client, files) {
 }
 
 async function runAutoMigrations() {
+  const migrationsDir = getMigrationsDir();
+  const allFiles = listNumericMigrationFiles(migrationsDir);
   const client = await pool.connect();
   let lockAcquired = false;
 
   try {
+    // Fast-path: if schema_migrations already records all SQL files, skip advisory lock & DDL
+    try {
+      const fastRes = await client.query(`SELECT filename FROM schema_migrations`);
+      const fastApplied = new Set(fastRes.rows.map((r) => r.filename));
+      if (allFiles.length > 0 && allFiles.every((f) => fastApplied.has(f))) {
+        return {
+          total_files: allFiles.length,
+          already_applied: fastApplied.size,
+          newly_applied: [],
+          safety_backup_path: null,
+        };
+      }
+    } catch {
+      // schema_migrations does not exist yet — fall through to full migration path
+    }
+
     // Try acquiring advisory lock (retry up to 10 times if another process is migrating)
     for (let attempt = 0; attempt < 10; attempt += 1) {
       const lockRes = await client.query(`SELECT pg_try_advisory_lock($1) AS locked`, [ADVISORY_LOCK_KEY]);
@@ -90,8 +108,6 @@ async function runAutoMigrations() {
       )
     `);
 
-    const migrationsDir = getMigrationsDir();
-    const allFiles = listNumericMigrationFiles(migrationsDir);
     await bootstrapExistingDatabaseIfNeeded(client, allFiles);
 
     const appliedRes = await client.query(`SELECT filename FROM schema_migrations ORDER BY filename ASC`);
