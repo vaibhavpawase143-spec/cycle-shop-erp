@@ -1316,7 +1316,7 @@ function PosBillingContent({ activeShop }) {
       <form
         ref={formRef}
         onSubmit={handleSaveInvoice}
-        className="grid grid-cols-1 min-[1100px]:grid-cols-[minmax(0,1fr)_350px] xl:grid-cols-[minmax(0,1fr)_380px] gap-4 text-xs items-start"
+        className="grid grid-cols-1 min-[1100px]:grid-cols-[minmax(0,1fr)_285px] xl:grid-cols-[minmax(0,1fr)_305px] gap-3 text-xs items-start"
       >
         {/* Left Wide Panel: Customer Bar + Inline Billing Cart */}
         <div className="space-y-4 min-w-0">
@@ -1741,19 +1741,19 @@ function PosBillingContent({ activeShop }) {
               <table className="w-full text-left border-collapse">
                 <thead className="bg-slate-100 border-y border-slate-200 text-slate-600 uppercase text-[10px] font-bold">
                   <tr>
-                    <th className="py-2.5 px-2 text-center w-8">#</th>
-                    <th className="py-2.5 px-2 min-w-[110px]">{language === 'mr' ? 'ब्रँड' : 'Brand'}</th>
-                    <th className="py-2.5 px-2 min-w-[140px]">{language === 'mr' ? 'मॉडेल' : 'Model'}</th>
-                    <th className="py-2.5 px-2 min-w-[155px]">{language === 'mr' ? 'फ्रेम / चेसिस नं.' : 'Frame / Serial No.'}</th>
-                    <th className="py-2.5 px-2 w-20">{language === 'mr' ? 'साईज' : 'Size'}</th>
+                    <th className="py-2 px-1.5 text-center w-7">#</th>
+                    <th className="py-2 px-1.5 min-w-[88px]">{language === 'mr' ? 'ब्रँड' : 'Brand'}</th>
+                    <th className="py-2 px-1.5 min-w-[100px]">{language === 'mr' ? 'मॉडेल' : 'Model'}</th>
+                    <th className="py-2 px-1.5 min-w-[125px]">{language === 'mr' ? 'फ्रेम / चेसिस नं.' : 'Frame / Serial No.'}</th>
+                    <th className="py-2 px-1 text-center w-14">{language === 'mr' ? 'साईज' : 'Size'}</th>
                     {invoiceType === 'WHOLESALE' && (
-                      <th className="py-2.5 px-2 text-center w-16">Qty</th>
+                      <th className="py-2 px-1 text-center w-16 min-w-[60px]">Qty</th>
                     )}
-                    <th className="py-2.5 px-2 text-right w-28">{t.price}</th>
-                    <th className="py-2.5 px-2 text-right w-20">{t.discount}</th>
-                    <th className="py-2.5 px-2 text-right w-16">{t.gst}</th>
-                    <th className="py-2.5 px-3 text-right w-28">{t.lineTotal}</th>
-                    <th className="py-2.5 px-2 w-8" />
+                    <th className="py-2 px-1.5 text-right w-22 min-w-[78px]">{t.price}</th>
+                    <th className="py-2 px-1 text-right w-16 min-w-[58px]">{t.discount}</th>
+                    <th className="py-2 px-1 text-right w-14 min-w-[48px]">{t.gst}</th>
+                    <th className="py-2 px-2 text-right w-24">{t.lineTotal}</th>
+                    <th className="py-2 px-1 w-7" />
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -2080,7 +2080,7 @@ function PosBillingContent({ activeShop }) {
 
                         {/* Wholesale Qty */}
                         {invoiceType === 'WHOLESALE' && (
-                          <td className="py-2 px-1.5">
+                          <td className="py-2 px-1">
                             <input
                               type="number"
                               min={1}
@@ -2094,13 +2094,13 @@ function PosBillingContent({ activeShop }) {
                                 updateCartRow(idx, { qty: val });
                               }}
                               aria-label="Wholesale Quantity"
-                              className="w-full rounded border border-indigo-300 bg-indigo-50/40 px-1.5 py-1.5 font-bold text-center text-[#0F3D91] tabular-nums"
+                              className="w-16 min-w-[60px] rounded border border-indigo-300 bg-indigo-50/40 px-1 py-1.5 font-bold text-center text-[#0F3D91] tabular-nums"
                             />
                           </td>
                         )}
 
                         {/* Rate / Selling Price */}
-                        <td className="py-2 px-1.5">
+                        <td className="py-2 px-1">
                           <input
                             type="number"
                             min={0}
@@ -2111,12 +2111,12 @@ function PosBillingContent({ activeShop }) {
                             onKeyDown={handleGenericEnterJump}
                             value={row.selling_price}
                             onChange={(e) => updateCartRow(idx, { selling_price: sanitizeNumericInput(e.target.value) })}
-                            className="w-full min-w-[86px] rounded border border-slate-300 px-2 py-1.5 font-semibold text-right tabular-nums"
+                            className="w-full min-w-[78px] rounded border border-slate-300 px-1.5 py-1.5 font-semibold text-right tabular-nums"
                           />
                         </td>
 
                         {/* Discount */}
-                        <td className="py-2 px-1.5">
+                        <td className="py-2 px-1">
                           <input
                             type="number"
                             min={0}
@@ -2126,12 +2126,12 @@ function PosBillingContent({ activeShop }) {
                             onKeyDown={handleGenericEnterJump}
                             value={row.item_discount}
                             onChange={(e) => updateCartRow(idx, { item_discount: sanitizeNumericInput(e.target.value) })}
-                            className="w-full rounded border border-slate-300 px-2 py-1.5 text-right tabular-nums"
+                            className="w-full min-w-[58px] rounded border border-slate-300 px-1.5 py-1.5 text-right tabular-nums"
                           />
                         </td>
 
                         {/* GST % */}
-                        <td className="py-2 px-1.5">
+                        <td className="py-2 px-1">
                           <input
                             type="number"
                             min={0}
@@ -2142,7 +2142,7 @@ function PosBillingContent({ activeShop }) {
                             disabled={billingMode !== 'GST'}
                             value={billingMode === 'GST' ? row.gst_rate : ''}
                             onChange={(e) => updateCartRow(idx, { gst_rate: sanitizeNumericInput(e.target.value) })}
-                            className="w-full rounded border border-slate-300 px-1.5 py-1.5 text-right tabular-nums disabled:bg-slate-100"
+                            className="w-full min-w-[48px] rounded border border-slate-300 px-1 py-1.5 text-right tabular-nums disabled:bg-slate-100"
                           />
                         </td>
 
@@ -2207,9 +2207,9 @@ function PosBillingContent({ activeShop }) {
           </div>
         </div>
 
-        {/* Right Summary Panel: Totals & Split Payment Settlement */}
-        <div className="space-y-4 min-w-0 min-[1100px]:sticky min-[1100px]:top-4">
-          <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
+        {/* Right Summary Panel: Compact Totals & Split Payment Settlement */}
+        <div className="space-y-3 min-w-0 min-[1100px]:sticky min-[1100px]:top-4">
+          <div className="bg-white rounded-xl border border-slate-200 p-3 space-y-2.5">
             <h3 className="font-bold text-slate-900 flex items-center gap-1.5">
               <CreditCard className="w-4 h-4 text-[#0F3D91]" />
               {t.billSummary}
