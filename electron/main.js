@@ -1,3 +1,4 @@
+const os = require('os');
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
@@ -78,7 +79,9 @@ function resolvePostgresBinDir(userDataDir) {
   }
   if (!sourceBinDir) return null;
 
-  if (app.isPackaged && userDataDir) {
+  const tempRoot = path.resolve(os.tmpdir()).toLowerCase();
+  const isEphemeralTemp = path.resolve(sourceBinDir).toLowerCase().startsWith(tempRoot);
+  if (app.isPackaged && userDataDir && isEphemeralTemp) {
     const sourceRoot = path.dirname(sourceBinDir);
     const runtimeRoot = path.join(userDataDir, 'postgres-runtime');
     const runtimeBin = path.join(runtimeRoot, 'bin');
