@@ -866,6 +866,7 @@ function PosBillingContent({ activeShop }) {
           !selectedCustomer && (newCustomer.mobile?.trim() || newCustomer.full_name?.trim())
             ? {
                 ...newCustomer,
+                full_name: newCustomer.full_name?.trim() || `Customer (${newCustomer.mobile.trim()})`,
                 address: [
                   newCustomer.address?.trim(),
                   newCustomer.pincode?.trim() ? `Pin: ${newCustomer.pincode.trim()}` : '',
@@ -1061,7 +1062,25 @@ function PosBillingContent({ activeShop }) {
     setDraftPreviewOpen(false);
     setError('');
     loadBillingContext(invoiceType);
+    focusElementBySelector('[data-row-brand="0"]');
   }
+
+  useEffect(() => {
+    if (!isEditMode) {
+      focusElementBySelector('[data-row-brand="0"]');
+    }
+  }, [isEditMode]);
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.altKey && String(e.key || '').toLowerCase() === 'a') {
+        e.preventDefault();
+        addManualRow();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [billingMode]);
 
   useEffect(() => {
     const newBillEvent = () => handleNewBill();
@@ -1392,6 +1411,7 @@ function PosBillingContent({ activeShop }) {
                 </div>
                 <button
                   type="button"
+                  tabIndex={-1}
                   onClick={() => setShowCustomerAddress((v) => !v)}
                   title={language === 'mr' ? 'पत्ता व पिनकोड जोडा' : 'Add Customer Address & Pin Code'}
                   aria-label="Toggle Customer Address and Pin Code"
@@ -1603,6 +1623,7 @@ function PosBillingContent({ activeShop }) {
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
+                  tabIndex={-1}
                   onClick={() => setShowStockPicker((v) => !v)}
                   className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-semibold cursor-pointer ${
                     showStockPicker
@@ -1615,6 +1636,7 @@ function PosBillingContent({ activeShop }) {
                 </button>
                 <button
                   type="button"
+                  tabIndex={-1}
                   onClick={addManualRow}
                   className="inline-flex items-center gap-1 rounded-lg bg-[#0F3D91] px-3 py-1.5 font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
                 >
@@ -1754,7 +1776,9 @@ function PosBillingContent({ activeShop }) {
                         e.preventDefault();
                         setActiveDropdown((d) => ({
                           ...d,
-                          highlightIdx: Math.min(suggestions.length - 1, d.highlightIdx + 1),
+                          highlightIdx: !d.hasNavigated
+                            ? 0
+                            : Math.min(suggestions.length - 1, d.highlightIdx + 1),
                           hasNavigated: true,
                         }));
                         return;
@@ -1781,7 +1805,10 @@ function PosBillingContent({ activeShop }) {
                             ? row.brand_name
                             : row.model_name
                         ).trim();
-                        if ((typedVal || activeDropdown.hasNavigated) && suggestions.length > 0) {
+                        if (
+                          suggestions.length > 0 &&
+                          (typedVal || activeDropdown.hasNavigated || field === 'model')
+                        ) {
                           const chosen = suggestions[activeDropdown.highlightIdx] || suggestions[0];
                           applySuggestionToRow(idx, chosen);
                           return;
@@ -1982,6 +2009,7 @@ function PosBillingContent({ activeShop }) {
                                 />
                                 <button
                                   type="button"
+                                  tabIndex={-1}
                                   onClick={() =>
                                     updateCartRow(idx, {
                                       is_electric: !row.is_electric,
@@ -2127,6 +2155,7 @@ function PosBillingContent({ activeShop }) {
                         <td className="py-2 px-2 text-center pt-3">
                           <button
                             type="button"
+                            tabIndex={-1}
                             onClick={() => removeCartRow(idx)}
                             className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
                             title="Remove Row"
@@ -2160,6 +2189,20 @@ function PosBillingContent({ activeShop }) {
                   </tr>
                 </tfoot>
               </table>
+            </div>
+            <div className="px-3 py-2 border-t border-slate-100 bg-slate-50/60 flex items-center justify-between text-[11px] text-slate-500">
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={addManualRow}
+                className="inline-flex items-center gap-1 rounded border border-dashed border-blue-300 bg-white px-2.5 py-1 font-semibold text-[#0F3D91] hover:bg-blue-50 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                {language === 'mr' ? 'नवीन सायकल ओळ जोडा (Alt+A)' : 'Add Cycle Row (Alt+A)'}
+              </button>
+              <span className="hidden sm:inline">
+                {language === 'mr' ? 'Enter = पुढचा रकाना • ↑/↓ = निवड' : 'Enter = Next Field • ↑/↓ = Select • F4 = Save & Print'}
+              </span>
             </div>
           </div>
         </div>
@@ -2262,23 +2305,50 @@ function PosBillingContent({ activeShop }) {
 
             {/* Split Payments */}
             <div className="space-y-2.5">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="font-bold text-slate-700">{t.paymentSplit}</span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setSplitPayments((sp) => ({
-                      ...sp,
-                      cash_amount: grandTotal > 0 ? String(grandTotal.toFixed(2)) : '',
-                      upi_amount: '',
-                      bank_amount: '',
-                      card_amount: '',
-                    }))
-                  }
-                  className="text-[11px] font-semibold text-[#0F3D91] hover:underline cursor-pointer"
-                >
-                  {t.fillCash}
-                </button>
+                <div className="flex items-center gap-1">
+                  {[
+                    ['cash_amount', language === 'mr' ? 'रोख' : 'Cash'],
+                    ['upi_amount', 'UPI'],
+                    ['bank_amount', language === 'mr' ? 'बँक' : 'Bank'],
+                  ].map(([fieldKey, label]) => (
+                    <button
+                      key={fieldKey}
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() =>
+                        setSplitPayments((sp) => ({
+                          ...sp,
+                          cash_amount: '',
+                          upi_amount: '',
+                          bank_amount: '',
+                          card_amount: '',
+                          [fieldKey]: grandTotal > 0 ? String(grandTotal.toFixed(2)) : '',
+                        }))
+                      }
+                      className="rounded border border-blue-200 bg-blue-50/70 px-2 py-0.5 text-[10px] font-bold text-[#0F3D91] hover:bg-blue-100 cursor-pointer"
+                    >
+                      {label}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={() =>
+                      setSplitPayments((sp) => ({
+                        ...sp,
+                        cash_amount: '',
+                        upi_amount: '',
+                        bank_amount: '',
+                        card_amount: '',
+                      }))
+                    }
+                    className="rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800 hover:bg-amber-100 cursor-pointer"
+                  >
+                    {language === 'mr' ? 'उधार' : 'Udhar'}
+                  </button>
+                </div>
               </div>
 
               <div className="flex items-center justify-between gap-2">

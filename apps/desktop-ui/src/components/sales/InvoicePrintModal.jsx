@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import { Edit3, Eye, LayoutTemplate, MessageCircle, MessageSquare, Printer, X } from 'lucide-react';
 import apiClient from '../../api/client';
@@ -81,11 +82,46 @@ export default function InvoicePrintModal({
 
   const effectivePaper = paperOverride || activeTemplate?.paper_size || 'A4';
 
-  return (
+  return createPortal(
     <div
+      id="invoice-print-portal-root"
       className="print-modal-backdrop fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4"
       onClick={onClose}
     >
+      <style>{`
+        @media print {
+          html, body {
+            margin: 0 !important;
+            padding: 0 !important;
+            height: auto !important;
+            min-height: 0 !important;
+            overflow: visible !important;
+            background: #ffffff !important;
+          }
+          body > *:not(#invoice-print-portal-root) {
+            display: none !important;
+            visibility: hidden !important;
+          }
+          #invoice-print-portal-root {
+            position: static !important;
+            display: block !important;
+            width: 100% !important;
+            height: auto !important;
+            padding: 0 !important;
+            margin: 0 !important;
+            background: #ffffff !important;
+          }
+          #invoice-print-portal-root,
+          #invoice-print-portal-root * {
+            visibility: visible !important;
+          }
+          #invoice-print-portal-root .no-print,
+          #invoice-print-portal-root .no-print * {
+            display: none !important;
+            visibility: hidden !important;
+          }
+        }
+      `}</style>
       <div
         className="print-modal-shell bg-white rounded-2xl border border-slate-200 max-w-5xl w-full max-h-[94vh] flex flex-col overflow-hidden shadow-2xl"
         onClick={(e) => e.stopPropagation()}
@@ -250,6 +286,7 @@ export default function InvoicePrintModal({
           />
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

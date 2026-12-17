@@ -404,9 +404,9 @@ async function resolveOrCreateCustomer(client, { shopId, firmId, customerId, new
     return res.rows[0];
   }
 
-  if (newCustomer && (newCustomer.name || newCustomer.full_name) && (newCustomer.mobile || newCustomer.phone)) {
-    const cleanName = String(newCustomer.full_name || newCustomer.name).trim();
+  if (newCustomer && (newCustomer.mobile || newCustomer.phone)) {
     const cleanPhone = String(newCustomer.mobile || newCustomer.phone).trim();
+    const cleanName = String(newCustomer.full_name || newCustomer.name || '').trim() || `Customer (${cleanPhone})`;
     const cleanCity = String(newCustomer.village_city || newCustomer.city || '').trim() || null;
     const cleanState = String(newCustomer.state || 'Maharashtra').trim();
 
@@ -479,6 +479,15 @@ async function resolveOrCreateCustomer(client, { shopId, firmId, customerId, new
     );
     return walkinRes.rows[0];
   }
+
+  const fallbackWalkin = await client.query(
+    `SELECT * FROM customers WHERE shop_id = $1 AND phone = '0000000000' LIMIT 1`,
+    [shopId]
+  );
+  if (fallbackWalkin.rows.length > 0) return fallbackWalkin.rows[0];
+  const err = new Error('Customer details are required');
+  err.statusCode = 400;
+  throw err;
 }
 
 async function resolveOrCreateManualCycleUnit(client, { shopId, firmId, item }) {
