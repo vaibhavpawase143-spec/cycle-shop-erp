@@ -829,7 +829,7 @@ function SalesRegisterContent({ activeShop }) {
                 <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900 space-y-1">
                   <p className="font-bold">{t.impactSummary}</p>
                   <p>&bull; Sold cycle frame(s) {(deleteTarget.frames || []).join(', ')} will be restored to <strong>AVAILABLE</strong>.</p>
-                  <p>&bull; Customer Udhar balance &amp; payment ledger entries ({formatINR(deleteTarget.grand_total)}) will be reversed.</p>
+                  <p>&bull; Customer Due balance &amp; payment ledger entries ({formatINR(deleteTarget.grand_total)}) will be reversed.</p>
                   <p>&bull; An immutable <strong>INVOICE_DELETED</strong> audit log will be recorded.</p>
                 </div>
                 <div className="flex justify-end gap-2">

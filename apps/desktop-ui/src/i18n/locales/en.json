@@ -47,7 +47,7 @@
     "roundOff": "Round Off", "grandTotal": "Grand Total", "paymentSplit": "Payment Split", "cash": "Cash (₹)", "upi": "UPI (₹)", "bank": "Bank Transfer (₹)",
     "adjustAdvance": "Adjust Advance (₹)", "createBill": "Create Bill", "searchCustomers": "Customer search", "fullName": "Full Name *", "mobile": "10-digit Mobile *",
     "walkIn": "Walk-in", "existingCustomer": "Search Existing", "newCustomer": "+ Quick New Customer", "billingCart": "Billing Cart", "selectStock": "Select From Stock",
-    "addCycle": "Add Cycle Row", "billSummary": "Bill Summary & Split Payment", "fillCash": "Fill Full Cash", "fullySettled": "Fully Settled", "creditBalance": "Credit / Udhar Balance:"
+    "addCycle": "Add Cycle Row", "billSummary": "Bill Summary & Split Payment", "fillCash": "Fill Full Cash", "fullySettled": "Fully Settled", "creditBalance": "Credit / Due Balance:"
   },
   "stock": {
     "title": "Stock & Frame No. Management", "available": "Available Stock", "tracker": "Frame & E-Cycle Tracker",

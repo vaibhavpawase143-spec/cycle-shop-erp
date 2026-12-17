@@ -138,10 +138,10 @@ export default function PaymentEntryModal({
         });
         pushToast({
           type: 'success',
-          title: mr ? 'उधार रक्कम जमा झाली!' : 'Udhar Recovered!',
+          title: mr ? 'उधार रक्कम जमा झाली!' : 'Due Recovered!',
           message: mr
             ? `${formatINR(data.recovered_amount)} जमा • उर्वरित उधार: ${formatINR(data.remaining_udhar)}`
-            : `Recovered ${formatINR(data.recovered_amount)} • Remaining Udhar: ${formatINR(data.remaining_udhar)}`,
+            : `Recovered ${formatINR(data.recovered_amount)} • Remaining Due: ${formatINR(data.remaining_udhar)}`,
         });
         window.dispatchEvent(new Event('cyclepro:data-updated'));
         onSaved?.();
@@ -261,7 +261,7 @@ export default function PaymentEntryModal({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <p className="text-[10px] font-bold uppercase text-amber-800">
-                    {mr ? 'पायरी १: एकूण मागील थकित उधार' : 'Step 1: Total Previous Pending Udhar'}
+                    {mr ? 'पायरी १: एकूण मागील थकित उधार' : 'Step 1: Total Previous Pending Due'}
                   </p>
                   <p className="text-lg font-extrabold text-rose-700">
                     {loadingUdhar ? (mr ? 'लोड होत आहे...' : 'Loading...') : formatINR(previousUdhar)}
@@ -274,7 +274,7 @@ export default function PaymentEntryModal({
                     className="inline-flex items-center gap-1 rounded-lg bg-[#0F3D91] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" />
-                    {mr ? 'पूर्ण रक्कम भरा' : 'Full Udhar'} ({formatINR(previousUdhar)})
+                    {mr ? 'पूर्ण रक्कम भरा' : 'Full Due'} ({formatINR(previousUdhar)})
                   </button>
                 )}
               </div>
@@ -673,7 +673,7 @@ export default function PaymentEntryModal({
               }`}
             >
               <span className="font-semibold">
-                {mr ? 'पायरी २: थेट उधार हिशोब' : 'Step 2: Live Udhar Calculation'}
+                {mr ? 'पायरी २: थेट उधार हिशोब' : 'Step 2: Live Due Calculation'}
               </span>
               <span className="font-mono font-bold">
                 {mr ? 'मागील उधार' : 'Previous'} ({formatINR(previousUdhar)}) − {mr ? 'आता जमा' : 'Paid Now'} ({formatINR(totalSplitAmount)}) ={' '}

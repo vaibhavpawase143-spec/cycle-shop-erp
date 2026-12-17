@@ -118,7 +118,7 @@ function buildInvoiceShareContext(invoice, shopNameFallback = 'CyclePro Showroom
     `Grand Total: *${formatINR(grandTotal)}*`,
     ...(invoice.estimate_no
       ? []
-      : [`Paid: ${formatINR(paidAmount)}`, `Udhar Balance: *${formatINR(udharBalance)}*`]),
+      : [`Paid: ${formatINR(paidAmount)}`, `Due Balance: *${formatINR(udharBalance)}*`]),
     '',
     'Thank you for riding with us!',
   ];

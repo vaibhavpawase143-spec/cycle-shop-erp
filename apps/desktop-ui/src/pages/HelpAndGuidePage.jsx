@@ -67,7 +67,7 @@ const WALKTHROUGH_MODULES = [
     stepsEn: [
       'Press F2 or open POS Billing. Scan a cycle QR sticker or type the Frame Number to add it to cart.',
       'Fill shop-defined Custom Dynamic Bill Fields (configured in Settings -> Billing & Invoice).',
-      'Enter Split Payments (Cash / UPI / Bank / Card); any remaining amount is posted to Customer Udhar.',
+      'Enter Split Payments (Cash / UPI / Bank / Card); any remaining amount is posted to Customer Due.',
       'Save & Print A4/80mm Thermal invoice or click "Send Bill on WhatsApp" for one-click sharing.',
     ],
     stepsMr: [
@@ -81,12 +81,12 @@ const WALKTHROUGH_MODULES = [
     id: 4,
     duration: '5 min',
     route: '/sales/quotations',
-    titleEn: '4. Kaccha Bill (Estimations), Customer Udhar Ledger & Payments',
+    titleEn: '4. Kaccha Bill (Estimations), Customer Due Ledger & Payments',
     titleMr: '४. कच्चे बिल (अंदाजपत्रक), ग्राहक उधार खातेवही आणि देयके',
     stepsEn: [
       'Open Sales -> Quotations / Kaccha Bill (or press F8 in POS) to create price estimates without deducting stock.',
       'Convert any open Estimation into a confirmed tax/non-GST invoice with one click.',
-      'Open Customers or Ledger & Payments to view customer ageing and record Udhar recovery receipts.',
+      'Open Customers or Ledger & Payments to view customer ageing and record Due recovery receipts.',
     ],
     stepsMr: [
       'स्टॉक कमी न करता ग्राहकांना कोटेशन देण्यासाठी विक्री -> कच्चे बिल (किंवा F8) वापरा.',

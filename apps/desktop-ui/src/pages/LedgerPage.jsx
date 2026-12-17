@@ -188,7 +188,7 @@ function LedgerContent({ activeShop }) {
             <IndianRupee className="w-4 h-4 text-sky-600" />
           </div>
           <p className="text-xl font-bold text-slate-900">{formatINRCompact(summary.total_customer_receivable)}</p>
-          <p className="text-[11px] text-slate-500">{language === 'mr' ? 'ग्राहकाला उधारी बाकी' : 'Customer Udhar due'}</p>
+          <p className="text-[11px] text-slate-500">{language === 'mr' ? 'ग्राहकाला उधारी बाकी' : 'Customer Due'}</p>
         </div>
 
         <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-1">

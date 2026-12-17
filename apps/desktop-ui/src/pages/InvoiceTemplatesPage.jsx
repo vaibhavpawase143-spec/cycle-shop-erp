@@ -725,7 +725,7 @@ function InvoiceTemplatesContent({ activeShop }) {
 
           {/* 5. Footer, UPI QR, Bank & Terms */}
           <AccordionSection
-            title={tr("5. Footer, UPI QR, Bank, Udhar & Terms")}
+            title={tr("5. Footer, UPI QR, Bank, Due & Terms")}
             subtitle="Signatures, Amount in Words, HSN Summary & Payment QR"
             isOpen={openSections.footer}
             onToggle={() => toggleSection('footer')}
@@ -736,7 +736,7 @@ function InvoiceTemplatesContent({ activeShop }) {
                 ['show_hsn_summary', 'HSN Tax Summary Table'],
                 ['show_bank_details', 'Show Bank & IFSC'],
                 ['show_upi_qr', 'Show Dynamic UPI QR'],
-                ['show_previous_udhar', 'Show Customer Total Udhar'],
+                ['show_previous_udhar', 'Show Customer Total Due'],
                 ['show_customer_sign', "Customer's Signature"],
                 ['show_auth_sign', 'Authorized Signatory'],
               ].map(([k, label]) => (

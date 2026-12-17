@@ -1446,7 +1446,7 @@ function PosBillingContent({ activeShop }) {
                         <span className="text-slate-500 font-mono">({customer.mobile})</span>
                       </span>
                       <span className="text-[11px]">
-                        {Number(customer.current_balance) > 0 && <span className="mr-2 font-semibold text-red-600">Udhar: {formatINR(customer.current_balance)}</span>}
+                        {Number(customer.current_balance) > 0 && <span className="mr-2 font-semibold text-red-600">{language === 'mr' ? 'उधार:' : 'Due:'} {formatINR(customer.current_balance)}</span>}
                         {Number(customer.advance_balance) > 0 && <span className="font-semibold text-emerald-700">Advance: {formatINR(customer.advance_balance)}</span>}
                       </span>
                     </button>
@@ -1460,7 +1460,7 @@ function PosBillingContent({ activeShop }) {
                     <p className="font-bold text-[#0F3D91]">
                       {language === 'mr' ? 'जुना ग्राहक:' : 'Existing Customer:'} {selectedCustomer.full_name} ({selectedCustomer.mobile})
                     </p>
-                    <p className="text-[11px] text-slate-600">{selectedCustomer.state || shopState} &bull; Udhar: <strong>{formatINR(selectedCustomer.current_balance)}</strong> &bull; Advance: <strong>{formatINR(selectedCustomer.advance_balance)}</strong></p>
+                    <p className="text-[11px] text-slate-600">{selectedCustomer.state || shopState} &bull; {language === 'mr' ? 'उधार:' : 'Due:'} <strong>{formatINR(selectedCustomer.current_balance)}</strong> &bull; Advance: <strong>{formatINR(selectedCustomer.advance_balance)}</strong></p>
                   </div>
                   <button
                     type="button"
@@ -2346,7 +2346,7 @@ function PosBillingContent({ activeShop }) {
                     }
                     className="rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800 hover:bg-amber-100 cursor-pointer"
                   >
-                    {language === 'mr' ? 'उधार' : 'Udhar'}
+                    {language === 'mr' ? 'उधार' : 'Due'}
                   </button>
                 </div>
               </div>

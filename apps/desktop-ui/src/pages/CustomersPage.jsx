@@ -19,7 +19,7 @@ import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
 
 const DETAIL_TABS = [
   { id: 'profile', label: 'Profile' },
-  { id: 'ledger', label: 'Ledger & Udhar Ageing' },
+  { id: 'ledger', label: 'Ledger & Due Ageing' },
   { id: 'advance', label: 'Advance & Refund' },
   { id: 'warranty', label: 'Warranty History' },
 ];
@@ -258,7 +258,7 @@ function CustomersContent({ activeShop }) {
   const pendingUdhar = Number(selectedCustomer?.current_balance || 0);
   const waMessage = selectedCustomer
     ? tr(
-        'Namaste {{customer}} ji, gentle reminder from {{shop}}. Your pending cycle balance (Udhar) is ₹{{balance}}. कृपया आपली थकीत रक्कम लवकरात लवकर जमा करावी. Thank you!',
+        'Namaste {{customer}} ji, gentle reminder from {{shop}}. Your pending cycle balance (Due) is ₹{{balance}}. कृपया आपली थकीत रक्कम लवकरात लवकर जमा करावी. Thank you!',
         {
           customer: selectedCustomer.full_name,
           shop: activeShop?.name || 'CyclePro Shop',
@@ -371,7 +371,7 @@ function CustomersContent({ activeShop }) {
                       <span className="rounded bg-slate-200 px-2 py-0.5 text-[10px] font-semibold text-slate-700">{tr("Walk-in")}</span>
                     )}
                     {Number(c.current_balance || 0) > 0 && (
-                      <span className="rounded bg-red-50 border border-red-200 px-2 py-0.5 text-[10px] font-bold text-red-700">{tr("Udhar: ₹")}{Number(c.current_balance).toLocaleString('en-IN')}
+                      <span className="rounded bg-red-50 border border-red-200 px-2 py-0.5 text-[10px] font-bold text-red-700">{tr("Due: ₹")}{Number(c.current_balance).toLocaleString('en-IN')}
                       </span>
                     )}
                     {Number(c.advance_balance || 0) > 0 && (
@@ -425,7 +425,7 @@ function CustomersContent({ activeShop }) {
                       to={`/ledger?tab=payments&receive=1&customerId=${selectedCustomer.id}`}
                       className="rounded-lg bg-[#0F3D91] px-3.5 py-1.5 font-semibold text-white hover:bg-[#0c3176]"
                     >
-                      {tr("+ Receive Udhar")}
+                      {tr("+ Receive Due")}
                     </Link>
                     <a
                       href={waLink}
@@ -746,7 +746,7 @@ function CustomersContent({ activeShop }) {
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Opening Udhar (₹)")}</label>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Opening Due (₹)")}</label>
                     <input
                       type="number"
                       placeholder="0.00"

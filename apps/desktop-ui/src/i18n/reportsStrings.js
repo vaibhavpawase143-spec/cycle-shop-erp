@@ -61,7 +61,7 @@ const extra = {
       'purchase-due-msme': 'MSME 45-Day Due Bills',
       'daily-cashbook': 'Daily Cashbook / Daybook',
       'profit-loss': 'Profit & Loss (P&L) Statement',
-      'customer-receivables': 'Customer Receivables (Udhar Ageing)',
+      'customer-receivables': 'Customer Receivables (Due Ageing)',
       'supplier-payables': 'Supplier Payables',
       'expense-summary': 'Expense Category Summary',
       'gstr1-outward': 'GSTR-1 (Outward Supplies)',
