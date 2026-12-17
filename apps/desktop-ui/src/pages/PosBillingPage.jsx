@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   CreditCard,
   Eye,
+  MapPin,
   MessageCircle,
   MessageSquare,
   PackageSearch,
@@ -44,6 +45,7 @@ function createEmptyManualRow(billingMode = 'GST') {
     battery_no: '',
     motor_no: '',
     hsn_code: '87120010',
+    qty: 1,
     selling_price: '',
     item_discount: '',
     gst_rate: billingMode === 'GST' ? '5' : '0',
@@ -91,9 +93,12 @@ function PosBillingContent({ activeShop }) {
   const [customerHighlightIdx, setCustomerHighlightIdx] = useState(0);
   const [customerDropdownOpen, setCustomerDropdownOpen] = useState(false);
   const [selectedCustomer, setSelectedCustomer] = useState(null);
+  const [showCustomerAddress, setShowCustomerAddress] = useState(false);
   const [newCustomer, setNewCustomer] = useState({
     full_name: '',
     mobile: '',
+    address: '',
+    pincode: '',
     city: '',
     state: 'Maharashtra',
     gstin: '',
@@ -623,6 +628,7 @@ function PosBillingContent({ activeShop }) {
       battery_no: unit.battery_no,
       motor_no: unit.motor_no,
       hsn_code: unit.hsn_code || '87120010',
+      qty: 1,
       selling_price: String(Number(unit.selling_price || unit.mrp || 0) || ''),
       item_discount: '',
       gst_rate: String(Number(unit.gst_rate ?? 5)),
@@ -786,14 +792,18 @@ function PosBillingContent({ activeShop }) {
   let subtotal = 0;
   let itemDiscounts = 0;
   let rawGst = 0;
+  let totalCartPcs = 0;
   for (const row of activeRows) {
+    const rowQty = invoiceType === 'WHOLESALE' ? Math.max(1, parseInt(row.qty, 10) || 1) : 1;
     const sp = Math.max(0, Number(row.selling_price) || 0);
-    const idisc = Math.min(sp, Math.max(0, Number(row.item_discount) || 0));
-    const net = sp - idisc;
+    const gross = sp * rowQty;
+    const idisc = Math.min(gross, Math.max(0, Number(row.item_discount) || 0));
+    const net = gross - idisc;
     const gstPct = billingMode === 'GST' ? Math.max(0, Number(row.gst_rate) || 0) : 0;
-    subtotal += sp;
+    subtotal += gross;
     itemDiscounts += idisc;
     rawGst += (net * gstPct) / 100;
+    totalCartPcs += rowQty;
   }
   const afterItemDisc = Math.max(0, subtotal - itemDiscounts);
   const billDisc =
@@ -827,6 +837,17 @@ function PosBillingContent({ activeShop }) {
 
   async function handleSaveInvoice(e) {
     e.preventDefault();
+    const activeMobileDigits = String(
+      selectedCustomer ? selectedCustomer.mobile : newCustomer.mobile || ''
+    ).replace(/\D/g, '');
+    if (!isEditMode && activeMobileDigits.length < 10) {
+      setError(
+        language === 'mr'
+          ? 'कृपया ग्राहकाचा १०-अंकी मोबाईल क्रमांक टाका (अनिवार्य).'
+          : 'Customer Mobile No. (10 digits) is required.'
+      );
+      return;
+    }
     if (activeRows.length === 0) {
       setError('Enter at least one cycle selling price or select a cycle from stock');
       return;
@@ -839,27 +860,80 @@ function PosBillingContent({ activeShop }) {
         invoice_type: invoiceType,
         billing_mode: billingMode,
         place_of_supply: targetState,
-        is_walkin: customerMode === 'walkin',
+        is_walkin: !selectedCustomer && !newCustomer.full_name?.trim() && !newCustomer.mobile?.trim(),
         customer_id: customerMode === 'existing' ? selectedCustomer?.id : undefined,
-        new_customer: customerMode === 'new' ? newCustomer : undefined,
+        new_customer:
+          !selectedCustomer && (newCustomer.mobile?.trim() || newCustomer.full_name?.trim())
+            ? {
+                ...newCustomer,
+                address: [
+                  newCustomer.address?.trim(),
+                  newCustomer.pincode?.trim() ? `Pin: ${newCustomer.pincode.trim()}` : '',
+                ]
+                  .filter(Boolean)
+                  .join(', '),
+              }
+            : undefined,
         custom_field_values: customFieldValues,
-        items: activeRows.map((c) => ({
-          cycle_unit_id: c.cycle_unit_id || undefined,
-          is_manual: Boolean(c.is_manual),
-          brand_name: c.brand_name?.trim() || 'Showroom Cycle',
-          model_name:
-            c.model_name?.trim() || (c.is_electric ? 'E-Cycle (Manual)' : 'Complete Bicycle'),
-          frame_number: c.frame_number?.trim() || undefined,
-          size: c.size?.trim() || '26T',
-          color: c.color?.trim() || '',
-          is_electric: Boolean(c.is_electric),
-          battery_no: c.battery_no?.trim() || undefined,
-          motor_no: c.motor_no?.trim() || undefined,
-          hsn_code: c.hsn_code || (c.is_electric ? '87116010' : '87120010'),
-          selling_price: Math.max(0, Number(c.selling_price) || 0),
-          item_discount: Math.max(0, Number(c.item_discount) || 0),
-          gst_rate: billingMode === 'GST' ? Math.max(0, Number(c.gst_rate) || 0) : 0,
-        })),
+        items: (() => {
+          const usedUnitIds = new Set(activeRows.map((r) => r.cycle_unit_id).filter(Boolean));
+          const expandedItems = [];
+          for (const c of activeRows) {
+            const rowQty = invoiceType === 'WHOLESALE' ? Math.max(1, parseInt(c.qty, 10) || 1) : 1;
+            const unitSp = Math.max(0, Number(c.selling_price) || 0);
+            const totalDisc = Math.min(unitSp * rowQty, Math.max(0, Number(c.item_discount) || 0));
+            const perUnitDisc = Number((totalDisc / rowQty).toFixed(2));
+            const gstRateVal = billingMode === 'GST' ? Math.max(0, Number(c.gst_rate) || 0) : 0;
+            const baseFrame = c.frame_number?.trim() || '';
+
+            const extraStockPool = c.cycle_unit_id && rowQty > 1 && c.variant_id
+              ? availableUnits.filter(
+                  (u) => u.variant_id === c.variant_id && !usedUnitIds.has(u.id)
+                )
+              : [];
+
+            for (let k = 0; k < rowQty; k += 1) {
+              let unitIdForCopy = k === 0 ? c.cycle_unit_id || undefined : undefined;
+              let manualFlag = Boolean(c.is_manual);
+              let frameForCopy = k === 0 ? baseFrame || undefined : (baseFrame ? `${baseFrame}-${k + 1}` : undefined);
+
+              if (k > 0 && c.cycle_unit_id) {
+                const nextStock = extraStockPool.shift();
+                if (nextStock) {
+                  usedUnitIds.add(nextStock.id);
+                  unitIdForCopy = nextStock.id;
+                  frameForCopy = nextStock.frame_number;
+                  manualFlag = false;
+                } else {
+                  unitIdForCopy = undefined;
+                  frameForCopy = undefined;
+                  manualFlag = true;
+                }
+              }
+
+              expandedItems.push({
+                cycle_unit_id: unitIdForCopy,
+                is_manual: manualFlag,
+                brand_name: c.brand_name?.trim() || 'Showroom Cycle',
+                model_name:
+                  c.model_name?.trim() || (c.is_electric ? 'E-Cycle (Manual)' : 'Complete Bicycle'),
+                frame_number: frameForCopy,
+                size: c.size?.trim() || '26T',
+                color: c.color?.trim() || '',
+                is_electric: Boolean(c.is_electric),
+                battery_no: k === 0 ? c.battery_no?.trim() || undefined : undefined,
+                motor_no: k === 0 ? c.motor_no?.trim() || undefined : undefined,
+                hsn_code: c.hsn_code || (c.is_electric ? '87116010' : '87120010'),
+                selling_price: unitSp,
+                item_discount: k === rowQty - 1
+                  ? Number((totalDisc - perUnitDisc * (rowQty - 1)).toFixed(2))
+                  : perUnitDisc,
+                gst_rate: gstRateVal,
+              });
+            }
+          }
+          return expandedItems;
+        })(),
         discount_type: discountType,
         discount_value: Number(discountValue) || 0,
         additional_charges: Number(additionalCharges) || 0,
@@ -910,7 +984,8 @@ function PosBillingContent({ activeShop }) {
       setCustomFieldValues({});
       setSelectedCustomer(null);
       setCustomerMode('walkin');
-      setNewCustomer({ full_name: '', mobile: '', city: '', state: shopState, gstin: '' });
+      setShowCustomerAddress(false);
+      setNewCustomer({ full_name: '', mobile: '', address: '', pincode: '', city: '', state: shopState, gstin: '' });
       setCustomerQuery('');
       emitDataUpdated('sales');
       loadBillingContext(invoiceType);
@@ -950,7 +1025,7 @@ function PosBillingContent({ activeShop }) {
           unit_id: row.cycle_unit_id || undefined,
           description: [row.brand_name, row.model_name].filter(Boolean).join(' ') || row.model_name || 'Cycle',
           frame_number: row.frame_number || undefined,
-          qty: 1,
+          qty: invoiceType === 'WHOLESALE' ? Math.max(1, parseInt(row.qty, 10) || 1) : 1,
           unit_price: Number(row.selling_price || 0),
           discount: Number(row.item_discount || 0),
           gst_rate: Number(row.gst_rate ?? 5),
@@ -972,7 +1047,8 @@ function PosBillingContent({ activeShop }) {
     setCustomerMode('walkin');
     setCustomerQuery('');
     setCustomerOptions([]);
-    setNewCustomer({ full_name: '', mobile: '', city: '', state: shopState, gstin: '' });
+    setShowCustomerAddress(false);
+    setNewCustomer({ full_name: '', mobile: '', address: '', pincode: '', city: '', state: shopState, gstin: '' });
     setCustomFieldValues({});
     setSplitPayments((current) => ({ ...current, cash_amount: '', upi_amount: '', bank_amount: '', card_amount: '' }));
     setDiscountValue('');
@@ -1034,39 +1110,36 @@ function PosBillingContent({ activeShop }) {
         </div>
       )}
 
-      {/* Top POS Bar */}
-      <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <Link to="/sales" className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50">
+      {/* Top POS Bar (Single Compact Row) */}
+      <div className="bg-white rounded-xl border border-slate-200 px-3.5 py-2 flex items-center justify-between gap-2 overflow-x-auto">
+        <div className="flex items-center gap-2 shrink-0">
+          <Link to="/sales" className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50">
             <ArrowLeft className="w-4 h-4" />
           </Link>
-          <div>
-            <h2 className="text-base font-bold text-slate-900">{t.title} ({invoiceNo})</h2>
-            <p className="text-xs text-slate-500">
-              {t.subtitle}
-            </p>
-          </div>
+          <h2 className="text-sm font-bold text-slate-900 whitespace-nowrap">
+            POS Billing ({invoiceNo})
+          </h2>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 text-xs">
+        <div className="flex items-center gap-1.5 text-xs shrink-0">
           <button
             type="button"
             onClick={handleNewBill}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-50"
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
           >
             + New Bill ({posShortcuts.new_bill || 'F2'})
           </button>
-          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 font-semibold">
-            {['RETAIL', 'WHOLESALE'].map((t) => (
+          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 font-semibold whitespace-nowrap">
+            {['RETAIL', 'WHOLESALE'].map((itemType) => (
               <button
-                key={t}
+                key={itemType}
                 type="button"
-                onClick={() => setInvoiceType(t)}
-                className={`px-3 py-1 rounded-md cursor-pointer ${
-                  invoiceType === t ? 'bg-[#0F3D91] text-white' : 'text-slate-600'
+                onClick={() => setInvoiceType(itemType)}
+                className={`px-2.5 py-1 rounded-md cursor-pointer ${
+                  invoiceType === itemType ? 'bg-[#0F3D91] text-white' : 'text-slate-600'
                 }`}
               >
-                {t === 'RETAIL' ? 'Retail (RET)' : 'Wholesale (WHO)'}
+                {itemType === 'RETAIL' ? 'Retail (RET)' : 'Wholesale (WHO)'}
               </button>
             ))}
           </div>
@@ -1074,7 +1147,7 @@ function PosBillingContent({ activeShop }) {
           <select
             value={billingMode}
             onChange={(e) => setBillingMode(e.target.value)}
-            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold"
+            className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-semibold"
           >
             <option value="GST">{t.gstInvoice}</option>
             <option value="COMPOSITION">{t.compositionBill}</option>
@@ -1086,14 +1159,14 @@ function PosBillingContent({ activeShop }) {
               value={selectedTemplateId}
               onChange={(e) => {
                 setSelectedTemplateId(e.target.value);
-                const found = invoiceTemplates.find((t) => t.id === e.target.value);
+                const found = invoiceTemplates.find((tpl) => tpl.id === e.target.value);
                 if (found?.paper_size) setPaperSize(found.paper_size);
               }}
-              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold"
+              className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-semibold max-w-[150px] xl:max-w-[205px] truncate"
             >
-              {invoiceTemplates.map((t) => (
-                <option key={t.id} value={t.id}>
-                  Print: {t.template_name} ({t.paper_size}){t.is_default ? ' ★' : ''}
+              {invoiceTemplates.map((tpl) => (
+                <option key={tpl.id} value={tpl.id}>
+                  Print: {tpl.template_name} ({tpl.paper_size}){tpl.is_default ? ' ★' : ''}
                 </option>
               ))}
             </select>
@@ -1101,7 +1174,7 @@ function PosBillingContent({ activeShop }) {
             <select
               value={paperSize}
               onChange={(e) => setPaperSize(e.target.value)}
-              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold"
+              className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-semibold"
             >
               <option value="A4">{t.printA4}</option>
               <option value="A5">{t.printA5}</option>
@@ -1224,17 +1297,17 @@ function PosBillingContent({ activeShop }) {
       <form
         ref={formRef}
         onSubmit={handleSaveInvoice}
-        className="grid grid-cols-1 min-[1180px]:grid-cols-12 gap-4 text-xs items-start"
+        className="grid grid-cols-1 min-[1100px]:grid-cols-[minmax(0,1fr)_350px] xl:grid-cols-[minmax(0,1fr)_380px] gap-4 text-xs items-start"
       >
-        {/* Left 8 Cols: Customer Bar + Inline Billing Cart */}
-        <div className="min-[1180px]:col-span-8 space-y-4 min-w-0">
-          {/* Customer Details */}
-          <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
+        {/* Left Wide Panel: Customer Bar + Inline Billing Cart */}
+        <div className="space-y-4 min-w-0">
+          {/* Customer Details (Compact Row + Address Pin Icon) */}
+          <div className="bg-white rounded-xl border border-slate-200 px-3.5 py-2.5 space-y-2">
             <div className="space-y-2 relative">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2.5 items-end">
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    {language === 'mr' ? 'ग्राहकाचे नाव (पर्यायी)' : 'Customer Name (Optional)'}
+                    {language === 'mr' ? 'ग्राहकाचे नाव' : 'Customer Name'}
                   </label>
                   <input
                     data-pos-nav="true"
@@ -1269,17 +1342,18 @@ function PosBillingContent({ activeShop }) {
                         }
                       }
                     }}
-                    placeholder={language === 'mr' ? 'नाव शोधा किंवा नवीन टाइप करा...' : 'Search old customer or enter new name...'}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                    placeholder={language === 'mr' ? 'ग्राहकाचे नाव किंवा शोधा...' : 'Search or enter customer name...'}
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
                     aria-label="Customer Name"
                   />
                 </div>
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    {language === 'mr' ? 'मोबाईल क्रमांक (पर्यायी)' : 'Mobile No. (Optional)'}
+                    {language === 'mr' ? 'मोबाईल क्र.' : 'Mobile No.'} <span className="text-red-600">*</span>
                   </label>
                   <input
                     data-pos-nav="true"
+                    required={!isEditMode}
                     value={selectedCustomer ? selectedCustomer.mobile : newCustomer.mobile}
                     onFocus={() => {
                       setCustomerDropdownOpen(true);
@@ -1311,11 +1385,25 @@ function PosBillingContent({ activeShop }) {
                         }
                       }
                     }}
-                    placeholder={language === 'mr' ? '१०-अंकी मोबाईल क्र.' : '10-digit mobile number...'}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                    placeholder={language === 'mr' ? '१०-अंकी मोबाईल क्र. *' : '10-digit mobile number *'}
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono"
                     aria-label="Customer Mobile Number"
                   />
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setShowCustomerAddress((v) => !v)}
+                  title={language === 'mr' ? 'पत्ता व पिनकोड जोडा' : 'Add Customer Address & Pin Code'}
+                  aria-label="Toggle Customer Address and Pin Code"
+                  className={`h-[30px] px-2.5 rounded-lg border inline-flex items-center gap-1 text-xs font-semibold cursor-pointer ${
+                    showCustomerAddress || newCustomer.address || newCustomer.pincode
+                      ? 'border-[#0F3D91] bg-blue-50 text-[#0F3D91]'
+                      : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  <MapPin className="w-3.5 h-3.5" />
+                  <span className="hidden xl:inline">{language === 'mr' ? 'पत्ता' : 'Address'}</span>
+                </button>
               </div>
 
               {customerDropdownOpen && (customerOptions.length > 0 || customerSearchLoading) && (
@@ -1369,33 +1457,44 @@ function PosBillingContent({ activeShop }) {
                 </div>
               )}
 
-              {!selectedCustomer && customerMode === 'new' && (
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 pt-1">
+              {showCustomerAddress && !selectedCustomer && (
+                <div className="grid grid-cols-1 sm:grid-cols-[1fr_140px_110px_150px] gap-2 pt-1.5 border-t border-slate-100">
+                  <input
+                    data-pos-nav="true"
+                    onKeyDown={handleGenericEnterJump}
+                    value={newCustomer.address}
+                    onChange={(e) => setNewCustomer({ ...newCustomer, address: e.target.value })}
+                    placeholder={language === 'mr' ? 'पूर्ण पत्ता (Address)...' : 'Full Address...'}
+                    className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                    aria-label="Customer Address"
+                  />
                   <input
                     data-pos-nav="true"
                     onKeyDown={handleGenericEnterJump}
                     value={newCustomer.city}
                     onChange={(e) => setNewCustomer({ ...newCustomer, city: e.target.value })}
-                    placeholder="Village / City (optional)"
-                    className="rounded-lg border border-slate-300 px-2.5 py-1.5"
+                    placeholder={language === 'mr' ? 'गाव / शहर' : 'Village / City'}
+                    className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                  />
+                  <input
+                    data-pos-nav="true"
+                    onKeyDown={handleGenericEnterJump}
+                    maxLength={6}
+                    value={newCustomer.pincode}
+                    onChange={(e) => setNewCustomer({ ...newCustomer, pincode: e.target.value.replace(/\D/g, '').slice(0, 6) })}
+                    placeholder={language === 'mr' ? 'पिनकोड' : 'Pin Code'}
+                    className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono"
+                    aria-label="Customer Pin Code"
                   />
                   <input
                     data-pos-nav="true"
                     onKeyDown={handleGenericEnterJump}
                     value={newCustomer.gstin}
                     onChange={(e) => setNewCustomer({ ...newCustomer, gstin: e.target.value.toUpperCase() })}
-                    placeholder="Customer GSTIN (optional)"
-                    className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono uppercase"
+                    placeholder="GSTIN (optional)"
+                    className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono uppercase"
                   />
                 </div>
-              )}
-
-              {!selectedCustomer && customerMode === 'walkin' && (
-                <p className="text-[11px] text-slate-500">
-                  {language === 'mr'
-                    ? 'वॉक-इन ग्राहकासाठी रिकामे सोडा किंवा जुन्या ग्राहकासाठी क्लिक/टाइप करा.'
-                    : 'Leave blank for a Walk-in Customer, or click/type above to pick an existing customer or add a new one.'}
-                </p>
               )}
 
               {isEditMode && (
@@ -1487,13 +1586,18 @@ function PosBillingContent({ activeShop }) {
           )}
 
           {/* Inline Billing Cart & Manual Entry with Autocomplete */}
-          <div className="bg-white rounded-xl border border-slate-200 overflow-visible">
+          <div className="bg-white rounded-xl border border-slate-200 overflow-visible min-h-[360px] flex flex-col">
             <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 font-bold text-slate-800">
+              <div className="flex flex-wrap items-center gap-2 font-bold text-slate-800">
                 <Bike className="w-4 h-4 text-[#0F3D91]" />
                 <span>
-                  {t.billingCart} ({activeRows.length} {activeRows.length === 1 ? 'Cycle' : 'Cycles'} &bull; PCS)
+                  {t.billingCart} ({totalCartPcs} {totalCartPcs === 1 ? 'Cycle' : 'Cycles'} &bull; PCS)
                 </span>
+                {invoiceType === 'WHOLESALE' && (
+                  <span className="rounded-full bg-indigo-50 border border-indigo-200 px-2 py-0.5 text-[10px] font-bold text-indigo-700">
+                    Wholesale Qty Enabled
+                  </span>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -1611,23 +1715,32 @@ function PosBillingContent({ activeShop }) {
               </div>
             )}
 
-            <div className="overflow-visible">
-              <table className="w-full text-left">
-                <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase text-[10px]">
+            <div className="overflow-x-auto overflow-y-visible flex-1">
+              <table className="w-full text-left border-collapse">
+                <thead className="bg-slate-100 border-y border-slate-200 text-slate-600 uppercase text-[10px] font-bold">
                   <tr>
-                    <th className="py-2.5 px-3">{t.cycleDetails}</th>
-                    <th className="py-2.5 px-2">{t.price}</th>
-                    <th className="py-2.5 px-2">{t.discount}</th>
-                    <th className="py-2.5 px-2">{t.gst}</th>
-                    <th className="py-2.5 px-3 text-right">{t.lineTotal}</th>
-                    <th className="py-2.5 px-2" />
+                    <th className="py-2.5 px-2 text-center w-8">#</th>
+                    <th className="py-2.5 px-2 min-w-[110px]">{language === 'mr' ? 'ब्रँड' : 'Brand'}</th>
+                    <th className="py-2.5 px-2 min-w-[140px]">{language === 'mr' ? 'मॉडेल' : 'Model'}</th>
+                    <th className="py-2.5 px-2 min-w-[155px]">{language === 'mr' ? 'फ्रेम / चेसिस नं.' : 'Frame / Serial No.'}</th>
+                    <th className="py-2.5 px-2 w-20">{language === 'mr' ? 'साईज' : 'Size'}</th>
+                    {invoiceType === 'WHOLESALE' && (
+                      <th className="py-2.5 px-2 text-center w-16">Qty</th>
+                    )}
+                    <th className="py-2.5 px-2 text-right w-28">{t.price}</th>
+                    <th className="py-2.5 px-2 text-right w-20">{t.discount}</th>
+                    <th className="py-2.5 px-2 text-right w-16">{t.gst}</th>
+                    <th className="py-2.5 px-3 text-right w-28">{t.lineTotal}</th>
+                    <th className="py-2.5 px-2 w-8" />
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {cart.map((row, idx) => {
+                    const rowQty = invoiceType === 'WHOLESALE' ? Math.max(1, parseInt(row.qty, 10) || 1) : 1;
                     const sp = Math.max(0, Number(row.selling_price) || 0);
-                    const idisc = Math.min(sp, Math.max(0, Number(row.item_discount) || 0));
-                    const net = sp - idisc;
+                    const gross = sp * rowQty;
+                    const idisc = Math.min(gross, Math.max(0, Number(row.item_discount) || 0));
+                    const net = gross - idisc;
                     const gstAmt = billingMode === 'GST' ? (net * (Number(row.gst_rate) || 0)) / 100 : 0;
                     const lineTotal = net + gstAmt;
 
@@ -1678,139 +1791,170 @@ function PosBillingContent({ activeShop }) {
                       }
                     };
 
-                    return (
-                      <tr key={row.row_key || row.cycle_unit_id || idx} className="align-top">
-                        <td className="py-2.5 px-3 relative">
-                          {row.is_manual ? (
-                            <div className="space-y-1.5 min-w-[260px]">
-                              <div className="grid grid-cols-2 gap-1.5">
-                                <input
-                                  data-pos-nav="true"
-                                  data-row-brand={idx}
-                                  value={row.brand_name}
-                                  onFocus={() =>
-                                    setActiveDropdown({ rowIdx: idx, field: 'brand', highlightIdx: 0, hasNavigated: false })
-                                  }
-                                  onBlur={() =>
-                                    setTimeout(
-                                      () => setActiveDropdown((d) => (d.rowIdx === idx && d.field === 'brand' ? { rowIdx: null, field: null, highlightIdx: 0, hasNavigated: false } : d)),
-                                      150
-                                    )
-                                  }
-                                  onChange={(e) => {
-                                    updateCartRow(idx, { brand_name: e.target.value, cycle_unit_id: null });
-                                    setActiveDropdown({ rowIdx: idx, field: 'brand', highlightIdx: 0, hasNavigated: false });
-                                  }}
-                                  onKeyDown={(e) => handleRowAutocompleteKeyDown(e, 'brand')}
-                                  placeholder={t.brandExample}
-                                  className="rounded border border-slate-300 px-2 py-1.5 text-xs"
-                                />
-                                <input
-                                  data-pos-nav="true"
-                                  data-row-model={idx}
-                                  value={row.model_name}
-                                  onFocus={() =>
-                                    setActiveDropdown({ rowIdx: idx, field: 'model', highlightIdx: 0, hasNavigated: false })
-                                  }
-                                  onBlur={() =>
-                                    setTimeout(
-                                      () => setActiveDropdown((d) => (d.rowIdx === idx && d.field === 'model' ? { rowIdx: null, field: null, highlightIdx: 0, hasNavigated: false } : d)),
-                                      150
-                                    )
-                                  }
-                                  onChange={(e) => {
-                                    updateCartRow(idx, { model_name: e.target.value, cycle_unit_id: null });
-                                    setActiveDropdown({ rowIdx: idx, field: 'model', highlightIdx: 0, hasNavigated: false });
-                                  }}
-                                  onKeyDown={(e) => handleRowAutocompleteKeyDown(e, 'model')}
-                                  placeholder={row.brand_name ? `${row.brand_name} ${language === 'mr' ? 'मॉडेल...' : 'Model...'}` : t.modelExample}
-                                  className="rounded border border-slate-300 px-2 py-1.5 text-xs font-medium"
-                                />
-                              </div>
-
-                              {/* Autocomplete Dropdown (ArrowUp/ArrowDown + Enter selects & jumps!) */}
-                              {isRowDropdownOpen && suggestions.length > 0 && (
-                                <div className="absolute left-3 right-3 z-30 mt-0.5 rounded-lg border border-slate-200 bg-white shadow-xl max-h-52 overflow-y-auto divide-y divide-slate-100">
-                                  {suggestions.map((sug, sIdx) =>
-                                    sug.kind === 'BRAND' ? (
-                                      <button
-                                        key={sug.key}
-                                        type="button"
-                                        onMouseDown={(e) => {
-                                          e.preventDefault();
-                                          applySuggestionToRow(idx, sug);
-                                        }}
-                                        className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 cursor-pointer ${
-                                          sIdx === activeDropdown.highlightIdx
-                                            ? 'bg-blue-50'
-                                            : 'hover:bg-slate-50'
-                                        }`}
-                                      >
-                                        <div className="min-w-0 flex items-center gap-2">
-                                          <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-indigo-100 text-indigo-800">
-                                            BRAND
-                                          </span>
-                                          <span className="font-semibold text-slate-900 truncate">
-                                            {sug.brand_name}
-                                          </span>
-                                        </div>
-                                        <div className="text-right shrink-0">
-                                          <div className="text-[10px] text-slate-500">
-                                            {sug.model_count} Models &bull; {sug.stock_count} Stock
-                                          </div>
-                                          <div className="text-[9px] text-[#0F3D91] font-semibold">
-                                            Next: Model &crarr;
-                                          </div>
-                                        </div>
-                                      </button>
-                                    ) : (
-                                      <button
-                                        key={sug.key}
-                                        type="button"
-                                        onMouseDown={(e) => {
-                                          e.preventDefault();
-                                          applySuggestionToRow(idx, sug);
-                                        }}
-                                        className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 cursor-pointer ${
-                                          sIdx === activeDropdown.highlightIdx
-                                            ? 'bg-blue-50'
-                                            : 'hover:bg-slate-50'
-                                        }`}
-                                      >
-                                        <div className="min-w-0">
-                                          <div className="flex items-center gap-1.5">
-                                            <span
-                                              className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
-                                                sug.kind === 'STOCK'
-                                                  ? 'bg-emerald-100 text-emerald-800'
-                                                  : 'bg-blue-100 text-blue-800'
-                                              }`}
-                                            >
-                                              {sug.kind === 'STOCK' ? sug.frame_number : 'CATALOG'}
-                                            </span>
-                                            <span className="font-semibold text-slate-900 truncate">
-                                              {sug.brand_name} {sug.model_name}
-                                            </span>
-                                            {sug.is_electric && <Zap className="w-3 h-3 text-emerald-600 shrink-0" />}
-                                          </div>
-                                          <div className="text-[10px] text-slate-500">
-                                            {sug.size} {sug.color ? `• ${sug.color}` : ''} • HSN {sug.hsn_code}
-                                            {sug.kind === 'CATALOG' ? ` • Stock: ${sug.available_stock} PCS` : ''}
-                                          </div>
-                                        </div>
-                                        <div className="text-right shrink-0">
-                                          <div className="font-bold text-slate-900 tabular-nums">
-                                            {formatINR(sug.selling_price)}
-                                          </div>
-                                          <div className="text-[9px] text-[#0F3D91] font-semibold">Next: Price &crarr;</div>
-                                        </div>
-                                      </button>
-                                    )
-                                  )}
+                    const renderAutocompleteDropdown = () => {
+                      if (!isRowDropdownOpen || suggestions.length === 0) return null;
+                      return (
+                        <div className="absolute left-0 top-full min-w-[300px] z-40 mt-1 rounded-lg border border-slate-200 bg-white shadow-xl max-h-52 overflow-y-auto divide-y divide-slate-100">
+                          {suggestions.map((sug, sIdx) =>
+                            sug.kind === 'BRAND' ? (
+                              <button
+                                key={sug.key}
+                                type="button"
+                                onMouseDown={(e) => {
+                                  e.preventDefault();
+                                  applySuggestionToRow(idx, sug);
+                                }}
+                                className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 cursor-pointer ${
+                                  sIdx === activeDropdown.highlightIdx ? 'bg-blue-50' : 'hover:bg-slate-50'
+                                }`}
+                              >
+                                <div className="min-w-0 flex items-center gap-2">
+                                  <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-indigo-100 text-indigo-800">
+                                    BRAND
+                                  </span>
+                                  <span className="font-semibold text-slate-900 truncate">{sug.brand_name}</span>
                                 </div>
-                              )}
+                                <div className="text-right shrink-0">
+                                  <div className="text-[10px] text-slate-500">
+                                    {sug.model_count} Models &bull; {sug.stock_count} Stock
+                                  </div>
+                                  <div className="text-[9px] text-[#0F3D91] font-semibold">Next: Model &crarr;</div>
+                                </div>
+                              </button>
+                            ) : (
+                              <button
+                                key={sug.key}
+                                type="button"
+                                onMouseDown={(e) => {
+                                  e.preventDefault();
+                                  applySuggestionToRow(idx, sug);
+                                }}
+                                className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 cursor-pointer ${
+                                  sIdx === activeDropdown.highlightIdx ? 'bg-blue-50' : 'hover:bg-slate-50'
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1.5">
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                                        sug.kind === 'STOCK'
+                                          ? 'bg-emerald-100 text-emerald-800'
+                                          : 'bg-blue-100 text-blue-800'
+                                      }`}
+                                    >
+                                      {sug.kind === 'STOCK' ? sug.frame_number : 'CATALOG'}
+                                    </span>
+                                    <span className="font-semibold text-slate-900 truncate">
+                                      {sug.brand_name} {sug.model_name}
+                                    </span>
+                                    {sug.is_electric && <Zap className="w-3 h-3 text-emerald-600 shrink-0" />}
+                                  </div>
+                                  <div className="text-[10px] text-slate-500">
+                                    {sug.size} {sug.color ? `• ${sug.color}` : ''} • HSN {sug.hsn_code}
+                                    {sug.kind === 'CATALOG' ? ` • Stock: ${sug.available_stock} PCS` : ''}
+                                  </div>
+                                </div>
+                                <div className="text-right shrink-0">
+                                  <div className="font-bold text-slate-900 tabular-nums">
+                                    {formatINR(sug.selling_price)}
+                                  </div>
+                                  <div className="text-[9px] text-[#0F3D91] font-semibold">Next: Price &crarr;</div>
+                                </div>
+                              </button>
+                            )
+                          )}
+                        </div>
+                      );
+                    };
 
-                              <div className="flex flex-wrap items-center gap-1.5">
+                    return (
+                      <tr key={row.row_key || row.cycle_unit_id || idx} className="align-top hover:bg-slate-50/70">
+                        <td className="py-2.5 px-2 text-center font-mono text-slate-500 font-semibold pt-3">
+                          {idx + 1}
+                        </td>
+
+                        {/* Brand */}
+                        <td className="py-2 px-1.5 relative">
+                          {row.is_manual ? (
+                            <>
+                              <input
+                                data-pos-nav="true"
+                                data-row-brand={idx}
+                                value={row.brand_name}
+                                onFocus={() =>
+                                  setActiveDropdown({ rowIdx: idx, field: 'brand', highlightIdx: 0, hasNavigated: false })
+                                }
+                                onBlur={() =>
+                                  setTimeout(
+                                    () =>
+                                      setActiveDropdown((d) =>
+                                        d.rowIdx === idx && d.field === 'brand'
+                                          ? { rowIdx: null, field: null, highlightIdx: 0, hasNavigated: false }
+                                          : d
+                                      ),
+                                    150
+                                  )
+                                }
+                                onChange={(e) => {
+                                  updateCartRow(idx, { brand_name: e.target.value, cycle_unit_id: null });
+                                  setActiveDropdown({ rowIdx: idx, field: 'brand', highlightIdx: 0, hasNavigated: false });
+                                }}
+                                onKeyDown={(e) => handleRowAutocompleteKeyDown(e, 'brand')}
+                                placeholder={t.brandExample}
+                                className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs"
+                              />
+                              {activeDropdown.field === 'brand' && renderAutocompleteDropdown()}
+                            </>
+                          ) : (
+                            <span className="inline-block pt-1.5 font-semibold text-slate-800">{row.brand_name}</span>
+                          )}
+                        </td>
+
+                        {/* Model */}
+                        <td className="py-2 px-1.5 relative">
+                          {row.is_manual ? (
+                            <>
+                              <input
+                                data-pos-nav="true"
+                                data-row-model={idx}
+                                value={row.model_name}
+                                onFocus={() =>
+                                  setActiveDropdown({ rowIdx: idx, field: 'model', highlightIdx: 0, hasNavigated: false })
+                                }
+                                onBlur={() =>
+                                  setTimeout(
+                                    () =>
+                                      setActiveDropdown((d) =>
+                                        d.rowIdx === idx && d.field === 'model'
+                                          ? { rowIdx: null, field: null, highlightIdx: 0, hasNavigated: false }
+                                          : d
+                                      ),
+                                    150
+                                  )
+                                }
+                                onChange={(e) => {
+                                  updateCartRow(idx, { model_name: e.target.value, cycle_unit_id: null });
+                                  setActiveDropdown({ rowIdx: idx, field: 'model', highlightIdx: 0, hasNavigated: false });
+                                }}
+                                onKeyDown={(e) => handleRowAutocompleteKeyDown(e, 'model')}
+                                placeholder={row.brand_name ? `${row.brand_name} Model...` : t.modelExample}
+                                className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs font-medium"
+                              />
+                              {activeDropdown.field === 'model' && renderAutocompleteDropdown()}
+                            </>
+                          ) : (
+                            <div className="pt-1.5">
+                              <span className="font-semibold text-slate-900">{row.model_name}</span>
+                              <span className="block text-[10px] text-slate-500 font-mono">HSN: {row.hsn_code}</span>
+                            </div>
+                          )}
+                        </td>
+
+                        {/* Frame / Serial + E-Cycle Toggle */}
+                        <td className="py-2 px-1.5 relative">
+                          {row.is_manual ? (
+                            <div className="space-y-1">
+                              <div className="flex items-center gap-1">
                                 <input
                                   data-pos-nav="true"
                                   value={row.frame_number}
@@ -1819,7 +1963,12 @@ function PosBillingContent({ activeShop }) {
                                   }
                                   onBlur={() =>
                                     setTimeout(
-                                      () => setActiveDropdown((d) => (d.rowIdx === idx && d.field === 'frame' ? { rowIdx: null, field: null, highlightIdx: 0, hasNavigated: false } : d)),
+                                      () =>
+                                        setActiveDropdown((d) =>
+                                          d.rowIdx === idx && d.field === 'frame'
+                                            ? { rowIdx: null, field: null, highlightIdx: 0, hasNavigated: false }
+                                            : d
+                                        ),
                                       150
                                     )
                                   }
@@ -1829,15 +1978,7 @@ function PosBillingContent({ activeShop }) {
                                   }}
                                   onKeyDown={(e) => handleRowAutocompleteKeyDown(e, 'frame')}
                                   placeholder={t.frameAuto}
-                                  className="flex-1 min-w-[120px] rounded border border-slate-300 px-2 py-1 text-[11px] font-mono uppercase"
-                                />
-                                <input
-                                  data-pos-nav="true"
-                                  onKeyDown={handleGenericEnterJump}
-                                  value={row.size}
-                                  onChange={(e) => updateCartRow(idx, { size: e.target.value })}
-                                  placeholder={t.sizeExample}
-                                  className="w-16 rounded border border-slate-300 px-2 py-1 text-[11px]"
+                                  className="flex-1 min-w-[110px] rounded border border-slate-300 px-2 py-1.5 text-[11px] font-mono uppercase"
                                 />
                                 <button
                                   type="button"
@@ -1847,26 +1988,26 @@ function PosBillingContent({ activeShop }) {
                                       hsn_code: !row.is_electric ? '87116010' : '87120010',
                                     })
                                   }
-                                  className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[10px] font-semibold cursor-pointer ${
+                                  className={`shrink-0 inline-flex items-center gap-0.5 rounded border px-1.5 py-1.5 text-[10px] font-semibold cursor-pointer ${
                                     row.is_electric
                                       ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
-                                      : 'border-slate-300 text-slate-600'
+                                      : 'border-slate-300 text-slate-500 hover:text-slate-700'
                                   }`}
                                   title={t.toggleECycle}
                                 >
                                   <Zap className="w-3 h-3" />
-                                  {row.is_electric ? 'E-Cycle' : 'Cycle'}
                                 </button>
                               </div>
+                              {activeDropdown.field === 'frame' && renderAutocompleteDropdown()}
                               {row.is_electric && (
-                                <div className="grid grid-cols-2 gap-1.5">
+                                <div className="grid grid-cols-2 gap-1">
                                   <input
                                     data-pos-nav="true"
                                     onKeyDown={handleGenericEnterJump}
                                     value={row.battery_no}
                                     onChange={(e) => updateCartRow(idx, { battery_no: e.target.value })}
                                     placeholder={t.batteryOptional}
-                                    className="rounded border border-slate-300 px-2 py-1 text-[11px] font-mono"
+                                    className="rounded border border-slate-300 px-1.5 py-1 text-[10px] font-mono"
                                   />
                                   <input
                                     data-pos-nav="true"
@@ -1874,27 +2015,64 @@ function PosBillingContent({ activeShop }) {
                                     value={row.motor_no}
                                     onChange={(e) => updateCartRow(idx, { motor_no: e.target.value })}
                                     placeholder={t.motorOptional}
-                                    className="rounded border border-slate-300 px-2 py-1 text-[11px] font-mono"
+                                    className="rounded border border-slate-300 px-1.5 py-1 text-[10px] font-mono"
                                   />
                                 </div>
                               )}
                             </div>
                           ) : (
-                            <div>
+                            <div className="pt-1">
                               <span className="inline-block rounded bg-blue-50 px-1.5 py-0.5 font-mono font-bold text-[#0F3D91]">
                                 {row.frame_number}
                               </span>
-                              <p className="font-semibold text-slate-900 mt-0.5">
-                                {row.brand_name} {row.model_name}
-                              </p>
-                              <p className="text-[10px] text-slate-500 font-mono">
-                                HSN: {row.hsn_code}
-                                {row.battery_no ? ` • Bat: ${row.battery_no}` : ''}
-                              </p>
+                              {row.battery_no && (
+                                <span className="block text-[10px] text-slate-500 font-mono mt-0.5">
+                                  Bat: {row.battery_no}
+                                </span>
+                              )}
                             </div>
                           )}
                         </td>
-                        <td className="py-2.5 px-2">
+
+                        {/* Size */}
+                        <td className="py-2 px-1.5">
+                          {row.is_manual ? (
+                            <input
+                              data-pos-nav="true"
+                              onKeyDown={handleGenericEnterJump}
+                              value={row.size}
+                              onChange={(e) => updateCartRow(idx, { size: e.target.value })}
+                              placeholder={t.sizeExample}
+                              className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs text-center"
+                            />
+                          ) : (
+                            <span className="inline-block pt-1.5 text-xs text-slate-700">{row.size || '—'}</span>
+                          )}
+                        </td>
+
+                        {/* Wholesale Qty */}
+                        {invoiceType === 'WHOLESALE' && (
+                          <td className="py-2 px-1.5">
+                            <input
+                              type="number"
+                              min={1}
+                              max={200}
+                              step="1"
+                              data-pos-nav="true"
+                              onKeyDown={handleGenericEnterJump}
+                              value={row.qty ?? 1}
+                              onChange={(e) => {
+                                const val = Math.max(1, Math.min(200, parseInt(e.target.value, 10) || 1));
+                                updateCartRow(idx, { qty: val });
+                              }}
+                              aria-label="Wholesale Quantity"
+                              className="w-full rounded border border-indigo-300 bg-indigo-50/40 px-1.5 py-1.5 font-bold text-center text-[#0F3D91] tabular-nums"
+                            />
+                          </td>
+                        )}
+
+                        {/* Rate / Selling Price */}
+                        <td className="py-2 px-1.5">
                           <input
                             type="number"
                             min={0}
@@ -1905,10 +2083,12 @@ function PosBillingContent({ activeShop }) {
                             onKeyDown={handleGenericEnterJump}
                             value={row.selling_price}
                             onChange={(e) => updateCartRow(idx, { selling_price: sanitizeNumericInput(e.target.value) })}
-                            className="w-24 rounded border border-slate-300 px-2 py-1.5 font-semibold text-right tabular-nums"
+                            className="w-full min-w-[86px] rounded border border-slate-300 px-2 py-1.5 font-semibold text-right tabular-nums"
                           />
                         </td>
-                        <td className="py-2.5 px-2">
+
+                        {/* Discount */}
+                        <td className="py-2 px-1.5">
                           <input
                             type="number"
                             min={0}
@@ -1918,10 +2098,12 @@ function PosBillingContent({ activeShop }) {
                             onKeyDown={handleGenericEnterJump}
                             value={row.item_discount}
                             onChange={(e) => updateCartRow(idx, { item_discount: sanitizeNumericInput(e.target.value) })}
-                            className="w-20 rounded border border-slate-300 px-2 py-1.5 text-right tabular-nums"
+                            className="w-full rounded border border-slate-300 px-2 py-1.5 text-right tabular-nums"
                           />
                         </td>
-                        <td className="py-2.5 px-2">
+
+                        {/* GST % */}
+                        <td className="py-2 px-1.5">
                           <input
                             type="number"
                             min={0}
@@ -1932,13 +2114,17 @@ function PosBillingContent({ activeShop }) {
                             disabled={billingMode !== 'GST'}
                             value={billingMode === 'GST' ? row.gst_rate : ''}
                             onChange={(e) => updateCartRow(idx, { gst_rate: sanitizeNumericInput(e.target.value) })}
-                            className="w-16 rounded border border-slate-300 px-2 py-1.5 text-right tabular-nums disabled:bg-slate-100"
+                            className="w-full rounded border border-slate-300 px-1.5 py-1.5 text-right tabular-nums disabled:bg-slate-100"
                           />
                         </td>
-                        <td className="py-2.5 px-3 text-right font-bold text-slate-900 tabular-nums whitespace-nowrap pt-3.5">
+
+                        {/* Line Amount */}
+                        <td className="py-2 px-3 text-right font-bold text-slate-900 tabular-nums whitespace-nowrap pt-3.5">
                           {formatINR(lineTotal, { decimals: 2 })}
                         </td>
-                        <td className="py-2.5 px-2 text-right pt-3">
+
+                        {/* Delete */}
+                        <td className="py-2 px-2 text-center pt-3">
                           <button
                             type="button"
                             onClick={() => removeCartRow(idx)}
@@ -1952,13 +2138,34 @@ function PosBillingContent({ activeShop }) {
                     );
                   })}
                 </tbody>
+                <tfoot className="bg-slate-50 border-t-2 border-slate-200 text-xs font-bold text-slate-800">
+                  <tr>
+                    <td colSpan={invoiceType === 'WHOLESALE' ? 5 : 4} className="py-2.5 px-3">
+                      {language === 'mr' ? `एकूण नग: ${totalCartPcs} PCS` : `Total Units: ${totalCartPcs} PCS`}
+                    </td>
+                    {invoiceType === 'WHOLESALE' && (
+                      <td className="py-2.5 px-2 text-center text-[#0F3D91] tabular-nums">{totalCartPcs}</td>
+                    )}
+                    <td className="py-2.5 px-2 text-right tabular-nums">{formatINR(subtotal, { decimals: 2 })}</td>
+                    <td className="py-2.5 px-2 text-right text-emerald-700 tabular-nums">
+                      {itemDiscounts > 0 ? `-${formatINR(itemDiscounts, { decimals: 2 })}` : '—'}
+                    </td>
+                    <td className="py-2.5 px-2 text-right text-slate-600 tabular-nums">
+                      {billingMode === 'GST' ? formatINR(totalTax, { decimals: 2 }) : '0'}
+                    </td>
+                    <td className="py-2.5 px-3 text-right text-[#0F3D91] tabular-nums">
+                      {formatINR(preRoundTotal, { decimals: 2 })}
+                    </td>
+                    <td />
+                  </tr>
+                </tfoot>
               </table>
             </div>
           </div>
         </div>
 
-        {/* Right 4 Cols: Totals & Split Payment Settlement */}
-        <div className="min-[1180px]:col-span-4 space-y-4 min-w-0">
+        {/* Right Summary Panel: Totals & Split Payment Settlement */}
+        <div className="space-y-4 min-w-0 min-[1100px]:sticky min-[1100px]:top-4">
           <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
             <h3 className="font-bold text-slate-900 flex items-center gap-1.5">
               <CreditCard className="w-4 h-4 text-[#0F3D91]" />
