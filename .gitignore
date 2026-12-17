@@ -17,6 +17,9 @@ build/
 *.exe
 backups/
 qa-artifacts/
+apps/local-api/updates/
+apps/local-api/uploads/
+apps/local-api/vps-backup-state.json
 
 # OS files
 .DS_Store

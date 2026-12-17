@@ -1,0 +1,15 @@
+[Unit]
+Description=CyclePro ERP Central Backup VPS Server
+After=network.target
+
+[Service]
+Type=simple
+User=<VPS_SSH_USER>
+WorkingDirectory=/srv/cyclepro/development
+ExecStart=/usr/bin/node /srv/cyclepro/development/src/server.js
+Restart=always
+RestartSec=5
+Environment=NODE_ENV=production
+
+[Install]
+WantedBy=multi-user.target

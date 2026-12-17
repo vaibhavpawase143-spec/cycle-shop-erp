@@ -6,6 +6,8 @@ const net = require('net');
 const crypto = require('crypto');
 const { spawn, execFileSync } = require('child_process');
 const { app, BrowserWindow, dialog, ipcMain, screen, session, shell } = require('electron');
+const { autoUpdater } = require('electron-updater');
+const { createBackupManager } = require('./backupManager');
 
 if (process.platform === 'win32') {
   app.setAppUserModelId('com.cyclepro.erp');
@@ -23,6 +25,9 @@ let pgStartedByElectron = false;
 let activePgBinDir = null;
 let activePgDataDir = null;
 let activeApiPort = Number(process.env.PORT || 5055);
+let backupManager = null;
+let updateCheckTimer = null;
+let lastUpdatePayload = { state: 'idle' };
 
 const DEFAULT_PORTABLE_PG_PORT = 55433;
 const PORTABLE_PG_USER = 'cyclepro';
@@ -525,6 +530,116 @@ function loadAppUi(userDataDir) {
   appendLog(userDataDir, 'Loaded CyclePro ERP main UI.');
 }
 
+function sendUpdateStatus(payload) {
+  lastUpdatePayload = { ...payload, timestamp: new Date().toISOString() };
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
+    mainWindow.webContents.send('update-status', lastUpdatePayload);
+  }
+}
+
+function isUpdaterSupported() {
+  return app.isPackaged && !process.env.PORTABLE_EXECUTABLE_DIR && process.platform === 'win32';
+}
+
+function stopBackgroundServicesForUpdate(userDataDir) {
+  if (backupManager) backupManager.stopScheduler();
+  if (apiProcess && !apiProcess.killed) {
+    try {
+      apiProcess.kill();
+    } catch {
+      // ignore
+    }
+  }
+  if (pgStartedByElectron && activePgBinDir && activePgDataDir) {
+    try {
+      execFileSync(pgExe(activePgBinDir, 'pg_ctl'), ['-D', activePgDataDir, '-m', 'fast', 'stop'], {
+        stdio: 'ignore',
+        windowsHide: true,
+        timeout: 8000,
+      });
+    } catch {
+      // ignore
+    }
+  }
+  appendLog(userDataDir, 'Stopped local-api and portable PostgreSQL cleanly before update install.');
+}
+
+function initAutoUpdater(userDataDir) {
+  if (!isUpdaterSupported()) {
+    appendLog(userDataDir, 'Auto-updater disabled (unpackaged or portable mode).');
+    return;
+  }
+
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = false;
+  autoUpdater.allowPrerelease = false;
+  // Unsigned test builds: allow update check/install when no publisher signature is configured.
+  // Production releases should sign with WIN_CSC_LINK so publisher verification is enforced.
+  autoUpdater.verifyUpdateCodeSignature = () => Promise.resolve(null);
+
+  autoUpdater.on('checking-for-update', () => {
+    sendUpdateStatus({ state: 'checking', message: 'Checking for updates...' });
+  });
+
+  autoUpdater.on('update-available', (info) => {
+    sendUpdateStatus({
+      state: 'available',
+      version: info?.version || '',
+      releaseNotes: typeof info?.releaseNotes === 'string' ? info.releaseNotes : '',
+      message: `Version ${info?.version || ''} is available.`,
+    });
+  });
+
+  autoUpdater.on('update-not-available', () => {
+    sendUpdateStatus({ state: 'up-to-date', version: app.getVersion(), message: 'You are on the latest version.' });
+  });
+
+  autoUpdater.on('download-progress', (progress) => {
+    sendUpdateStatus({
+      state: 'downloading',
+      percent: Math.round(Number(progress?.percent || 0)),
+      bytesPerSecond: progress?.bytesPerSecond || 0,
+      message: `Downloading update (${Math.round(Number(progress?.percent || 0))}%)...`,
+    });
+  });
+
+  autoUpdater.on('update-downloaded', async (info) => {
+    sendUpdateStatus({
+      state: 'installing',
+      version: info?.version || '',
+      message: 'Creating pre-update backup and preparing installer...',
+    });
+    try {
+      if (backupManager) {
+        await backupManager.runBackup({ trigger: 'pre-update', timeoutMs: 10000 });
+      }
+    } catch {
+      // Never block update if offline or backup upload times out
+    }
+    stopBackgroundServicesForUpdate(userDataDir);
+    setTimeout(() => {
+      autoUpdater.quitAndInstall(false, true);
+    }, 300);
+  });
+
+  autoUpdater.on('error', (err) => {
+    appendLog(userDataDir, `[electron-updater] Error: ${err?.message || err}`);
+    sendUpdateStatus({
+      state: 'error',
+      message: err?.message || 'Failed to check or download update.',
+    });
+  });
+
+  setTimeout(() => {
+    autoUpdater.checkForUpdates().catch(() => {});
+  }, 15000).unref();
+
+  updateCheckTimer = setInterval(() => {
+    autoUpdater.checkForUpdates().catch(() => {});
+  }, 4 * 60 * 60 * 1000);
+  updateCheckTimer.unref();
+}
+
 async function startNormalApp(userDataDir) {
   createWindow(userDataDir, { loadSplash: true });
   appendLog(userDataDir, 'Splash BrowserWindow created.');
@@ -543,6 +658,18 @@ async function startNormalApp(userDataDir) {
       throw new Error(`Local API server did not respond on http://127.0.0.1:${activeApiPort}/health within 30 seconds. Check ${path.join(userDataDir, 'logs', 'local-api.log')}`);
     }
     appendLog(userDataDir, `local-api healthy on port ${activeApiPort} in ${Date.now() - tApi}ms.`);
+
+    backupManager = createBackupManager({
+      userDataDir,
+      getPgBinDir: () => activePgBinDir || resolvePostgresBinDir(userDataDir),
+      getEnvPath: () => path.join(userDataDir, '.env'),
+      parseEnvFile,
+      getAppVersion: () => app.getVersion(),
+      appendLog,
+    });
+    backupManager.startScheduler();
+    initAutoUpdater(userDataDir);
+
     loadAppUi(userDataDir);
   } catch (err) {
     appendLog(userDataDir, `Startup failed: ${err.stack || err.message}`);
@@ -611,6 +738,68 @@ ipcMain.on('get-api-base-url', (event) => {
   event.returnValue = `http://127.0.0.1:${activeApiPort}/api`;
 });
 
+ipcMain.handle('get-app-version', () => app.getVersion());
+
+ipcMain.handle('check-for-updates', async () => {
+  if (!isUpdaterSupported()) {
+    const msg = 'Auto-updater is only active in the installed Windows app.';
+    sendUpdateStatus({ state: 'unsupported', version: app.getVersion(), message: msg });
+    return { ok: false, unsupported: true, message: msg };
+  }
+  try {
+    const result = await autoUpdater.checkForUpdates();
+    return { ok: true, version: result?.updateInfo?.version || app.getVersion(), status: lastUpdatePayload };
+  } catch (err) {
+    const msg = err?.message || 'Update check failed';
+    sendUpdateStatus({ state: 'error', message: msg });
+    return { ok: false, error: msg };
+  }
+});
+
+ipcMain.handle('download-and-install-update', async () => {
+  if (!isUpdaterSupported()) {
+    return { ok: false, error: 'Auto-updater is only active in the installed Windows app.' };
+  }
+  try {
+    await autoUpdater.downloadUpdate();
+    return { ok: true };
+  } catch (err) {
+    const msg = err?.message || 'Update download failed';
+    sendUpdateStatus({ state: 'error', message: msg });
+    return { ok: false, error: msg };
+  }
+});
+
+ipcMain.handle('get-cloud-backup-status', () => {
+  if (!backupManager) return { ok: false, error: 'Backup manager not initialized' };
+  return { ok: true, ...backupManager.getStatus() };
+});
+
+ipcMain.handle('save-cloud-backup-config', (_event, cfg) => {
+  if (!backupManager) return { ok: false, error: 'Backup manager not initialized' };
+  return { ok: true, config: backupManager.saveConfig(cfg || {}) };
+});
+
+ipcMain.handle('register-vps-shop', async (_event, payload) => {
+  if (!backupManager) return { ok: false, error: 'Backup manager not initialized' };
+  try {
+    const res = await backupManager.registerShopWithVps(payload || {});
+    return { ok: true, ...res };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Shop registration failed' };
+  }
+});
+
+ipcMain.handle('run-cloud-backup-now', async () => {
+  if (!backupManager) return { ok: false, error: 'Backup manager not initialized' };
+  return backupManager.runBackup({ trigger: 'manual', timeoutMs: 20000 });
+});
+
+ipcMain.handle('flush-pending-cloud-backups', async () => {
+  if (!backupManager) return { ok: false, error: 'Backup manager not initialized' };
+  return { ok: true, ...(await backupManager.flushPendingBackups({ timeoutMs: 15000 })) };
+});
+
 ipcMain.handle('open-user-manual', async () => {
   const manualPath = resolveUserManualPath();
   if (!manualPath) return { ok: false, error: 'Manual PDF not found' };
@@ -673,6 +862,8 @@ app.on('window-all-closed', () => {
 });
 
 app.on('will-quit', () => {
+  if (backupManager) backupManager.stopScheduler();
+  if (updateCheckTimer) clearInterval(updateCheckTimer);
   if (apiProcess && !apiProcess.killed) {
     try {
       apiProcess.kill();

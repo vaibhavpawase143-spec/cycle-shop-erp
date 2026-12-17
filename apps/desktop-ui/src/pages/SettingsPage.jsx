@@ -18,6 +18,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
+import CloudBackupUpdatePanel from '../components/settings/CloudBackupUpdatePanel';
 import apiClient from '../api/client';
 import { useSettings } from '../context/SettingsContext';
 import { useLanguage } from '../i18n/LanguageContext';
@@ -288,13 +289,23 @@ function SettingsContent({ reloadProfile }) {
           )}
 
           {activeSection === 'offline_sync' && (
-            <OfflineSyncPanel
-              offlineSync={shopSettings?.offline_sync}
-              systemInfo={systemInfo}
-              canManage={canManage}
-              saving={saving}
-              onSave={(patch) => runAction(() => updateShopSection('offline_sync', patch))}
-            />
+            <>
+              <CloudBackupUpdatePanel
+                shopProfile={{
+                  shop_name: shopSettings?.shop_profile?.shop_name || shopSettings?.shop_profile?.name,
+                  owner_name: shopSettings?.shop_profile?.owner_name,
+                  city: shopSettings?.shop_profile?.city,
+                  phone: shopSettings?.shop_profile?.phone,
+                }}
+              />
+              <OfflineSyncPanel
+                offlineSync={shopSettings?.offline_sync}
+                systemInfo={systemInfo}
+                canManage={canManage}
+                saving={saving}
+                onSave={(patch) => runAction(() => updateShopSection('offline_sync', patch))}
+              />
+            </>
           )}
 
           {activeSection === 'notifications' && (

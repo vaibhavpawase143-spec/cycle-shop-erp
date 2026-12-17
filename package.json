@@ -11,7 +11,8 @@
     "build:ui": "npm --prefix apps/desktop-ui run build",
     "electron:dev": "electron .",
     "build:win": "npm run build:manual && npm --prefix apps/desktop-ui run build && electron-builder --win nsis",
-    "build:win:portable": "npm run build:manual && npm --prefix apps/desktop-ui run build && electron-builder --win portable"
+    "build:win:portable": "npm run build:manual && npm --prefix apps/desktop-ui run build && electron-builder --win portable",
+    "release:desktop": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release-desktop.ps1"
   },
   "devDependencies": {
     "electron": "^33.2.0",
@@ -52,7 +53,9 @@
       {
         "from": "database",
         "to": "database",
-        "filter": ["*.sql"]
+        "filter": [
+          "*.sql"
+        ]
       },
       {
         "from": "docs/CyclePro_ERP_User_Manual.pdf",
@@ -69,14 +72,23 @@
     ],
     "win": {
       "signAndEditExecutable": false,
+      "verifyUpdateCodeSignature": false,
       "target": [
         {
           "target": "nsis",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ],
       "requestedExecutionLevel": "asInvoker"
     },
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://<UPDATE_DOMAIN>/desktop/"
+      }
+    ],
     "nsis": {
       "oneClick": true,
       "perMachine": false,
@@ -90,5 +102,8 @@
     "portable": {
       "artifactName": "CyclePro-ERP-Portable-${version}.exe"
     }
+  },
+  "dependencies": {
+    "electron-updater": "6.8.11"
   }
 }

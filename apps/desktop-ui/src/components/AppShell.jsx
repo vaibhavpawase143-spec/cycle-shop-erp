@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
+import UpdateAvailableBanner from './UpdateAvailableBanner';
 import {
   BarChart3,
   Bell,
@@ -892,6 +893,8 @@ export default function AppShell({ children }) {
           </button>
         </div>
       </header>
+
+      <UpdateAvailableBanner />
 
       {/* Free Trial Demo Company Mode Banner */}
       {!licenseInfo?.is_read_only && licenseInfo?.account_type === 'TRIAL_DEMO' && (

@@ -1,0 +1,64 @@
+# Nginx configuration for CyclePro ERP Releases & Central Backup API
+# Replace <UPDATE_DOMAIN> and <BACKUP_API_DOMAIN> with your real DNS names.
+
+server {
+    listen 80;
+    server_name <UPDATE_DOMAIN> <BACKUP_API_DOMAIN>;
+    return 301 https://$host$request_uri;
+}
+
+# 1. Public Read-Only Desktop Update Host
+server {
+    listen 443 ssl http2;
+    server_name <UPDATE_DOMAIN>;
+
+    ssl_certificate     /etc/letsencrypt/live/<UPDATE_DOMAIN>/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/<UPDATE_DOMAIN>/privkey.pem;
+
+    root /srv/cyclepro/releases;
+
+    # Never serve private backups or backend code
+    location ~ ^/(backups|development) {
+        return 403;
+    }
+
+    location = /desktop/latest.yml {
+        add_header Cache-Control "no-cache, no-store, must-revalidate";
+        try_files $uri =404;
+    }
+
+    location /desktop/ {
+        autoindex off;
+        try_files $uri =404;
+    }
+}
+
+# 2. Central Shop Backup API Reverse Proxy
+server {
+    listen 443 ssl http2;
+    server_name <BACKUP_API_DOMAIN>;
+
+    ssl_certificate     /etc/letsencrypt/live/<BACKUP_API_DOMAIN>/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/<BACKUP_API_DOMAIN>/privkey.pem;
+
+    client_max_body_size 260M;
+
+    # Explicitly block direct file access
+    location ~ ^/(backups|development) {
+        return 403;
+    }
+
+    location /api/v1/ {
+        proxy_pass http://127.0.0.1:4100;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 300s;
+    }
+
+    location = /health {
+        proxy_pass http://127.0.0.1:4100/health;
+    }
+}
