@@ -1828,6 +1828,102 @@ async function convertBulkUnit(req, res) {
   }
 }
 
+async function generateSerialsFromBulk(req, res) {
+  const { shop_id: shopId, firm_id: tokenFirmId } = req.user;
+  const { variant_id, count: rawCount, prefix: rawPrefix = '' } = req.body || {};
+  const count = Number(rawCount);
+  if (!variant_id || !Number.isInteger(count) || count < 1 || count > 200) {
+    return res.status(400).json({ error: 'variant_id and whole-number count (1-200) are required' });
+  }
+
+  try {
+    const result = await withShopRls(shopId, async (client) => {
+      const firmId = await resolveDefaultFirmId(client, shopId, tokenFirmId);
+      const shopRes = await client.query(`SELECT code AS shop_code FROM shops WHERE id = $1 LIMIT 1`, [shopId]);
+      const shopCode = shopRes.rows[0]?.shop_code || 'SHOP';
+
+      const vRes = await client.query(
+        `SELECT v.id, COALESCE(v.sku_code, v.sku) AS sku,
+                COALESCE(v.size, v.wheel_size) AS size, v.color,
+                v.default_selling_price, v.mrp,
+                COALESCE(v.bulk_qty, 0)::int AS bulk_qty,
+                m.name AS model_name, b.name AS brand_name
+         FROM cycle_variants v
+         JOIN cycle_models m ON m.id = v.model_id
+         LEFT JOIN brands b ON b.id = m.brand_id
+         WHERE v.id = $1 AND v.shop_id = $2
+         FOR UPDATE OF v`,
+        [variant_id, shopId]
+      );
+      if (vRes.rows.length === 0) {
+        const err = new Error('Cycle variant not found');
+        err.statusCode = 404;
+        throw err;
+      }
+      const v = vRes.rows[0];
+      if (count > v.bulk_qty) {
+        const err = new Error(`Insufficient bulk stock: requested ${count}, available ${v.bulk_qty}`);
+        err.statusCode = 400;
+        throw err;
+      }
+
+      const upRes = await client.query(
+        `UPDATE cycle_variants
+         SET bulk_qty = COALESCE(bulk_qty, 0) - $1, updated_at = NOW()
+         WHERE id = $2 AND shop_id = $3
+         RETURNING COALESCE(bulk_qty, 0)::int AS remaining_bulk_qty`,
+        [count, variant_id, shopId]
+      );
+      const remainingBulkQty = upRes.rows[0]?.remaining_bulk_qty ?? 0;
+
+      const shortModel = String(v.model_name || 'CYC')
+        .toUpperCase()
+        .replace(/[^A-Z0-9]+/g, '')
+        .slice(0, 8) || 'CYC';
+      const yy = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }).slice(2, 4);
+      const defaultPrefix = `CP-${shortModel}-${yy}`;
+      const frames = await generateSequentialFrames(client, shopId, String(rawPrefix || '').trim() || defaultPrefix, count);
+
+      const sellingPrice = Number(v.default_selling_price ?? v.mrp ?? 0);
+      const mrp = Number(v.mrp ?? 0);
+      const targetFirmId = firmId;
+      const insertedUnits = [];
+
+      for (const frameNo of frames) {
+        const unitId = crypto.randomUUID();
+        const ins = await client.query(
+          `INSERT INTO cycle_units (
+             id, shop_id, firm_id, variant_id, frame_number,
+             purchase_price, selling_price, mrp, status, sync_status
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'AVAILABLE', 'PENDING')
+           RETURNING *`,
+          [unitId, shopId, targetFirmId, variant_id, frameNo, 0, sellingPrice, mrp]
+        );
+        insertedUnits.push({
+          ...ins.rows[0],
+          brand_name: v.brand_name,
+          model_name: v.model_name,
+          sku: v.sku,
+          size: v.size,
+          color: v.color,
+          qr_payload: `CP|${shopCode}|${frameNo}`,
+        });
+      }
+
+      return {
+        generated_count: insertedUnits.length,
+        remaining_bulk_qty: remainingBulkQty,
+        shop_code: shopCode,
+        units: insertedUnits,
+      };
+    });
+    return res.status(201).json(result);
+  } catch (err) {
+    return res.status(err.statusCode || 500).json({ error: err.message || 'Failed to generate serials from bulk stock' });
+  }
+}
+
 module.exports = {
   generateSequentialFrames,
   getAvailableStock,
@@ -1843,4 +1939,5 @@ module.exports = {
   listUnitReplacements,
   replaceEcyclePart,
   convertBulkUnit,
+  generateSerialsFromBulk,
 };

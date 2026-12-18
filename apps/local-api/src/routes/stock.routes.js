@@ -14,6 +14,7 @@ const {
   listUnitReplacements,
   replaceEcyclePart,
   convertBulkUnit,
+  generateSerialsFromBulk,
 } = require('../controllers/stock.controller');
 
 const router = express.Router();
@@ -29,6 +30,7 @@ router.post('/opening', addOpeningStock);
 router.post('/bulk', bulkAddStock);
 router.post('/bulk-add', bulkAddStock);
 router.post('/convert-bulk-unit', convertBulkUnit);
+router.post('/generate-serials-from-bulk', generateSerialsFromBulk);
 router.get('/adjustments', listAdjustments);
 router.post('/adjust', adjustStock);
 router.post('/reconcile', reconcileStock);

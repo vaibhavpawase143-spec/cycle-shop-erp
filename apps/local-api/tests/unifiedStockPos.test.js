@@ -429,7 +429,85 @@ async function run() {
     assert.strictEqual(Number(invAWho.data.invoice.cgst_amount) + Number(invAWho.data.invoice.sgst_amount), 3500);
     assert.strictEqual(Number(invAWho.data.invoice.grand_total), 73500);
 
-    // Close FY 26-27 and verify 403 on RET, WHO, and convert-bulk-unit
+    // -----------------------------------------------------------------------
+    // SCENARIO G: Import 20 BULK -> Generate 5 Serials & QR -> Retail & Wholesale
+    // -----------------------------------------------------------------------
+    const varG = await createVariant(auth, { brandId, catId, modelName: 'Test Sprint Bulk20 G', sku: 'TEST-SPRINT-G' });
+    await requestJson(
+      'POST',
+      '/stock/opening',
+      { variant_id: varG, stock_mode: 'BULK', quantity: 20, purchase_price: 7000, selling_price: 10000, mrp: 12000 },
+      auth
+    );
+    const gen5 = await requestJson(
+      'POST',
+      '/stock/generate-serials-from-bulk',
+      { variant_id: varG, count: 5 },
+      auth
+    );
+    assert.strictEqual(gen5.status, 201, `Generate 5 failed: ${JSON.stringify(gen5.data)}`);
+    assert.strictEqual(gen5.data.generated_count, 5);
+    assert.strictEqual(gen5.data.remaining_bulk_qty, 15);
+    assert.strictEqual(gen5.data.units.length, 5);
+    assert.ok(gen5.data.units[0].qr_payload.startsWith(`CP|${gen5.data.shop_code}|`), 'QR payload must match CP|SHOP|FRAME');
+
+    // Requesting 16 (> remaining 15) must fail 400 and leave bulk_qty = 15
+    const gen16Fail = await requestJson(
+      'POST',
+      '/stock/generate-serials-from-bulk',
+      { variant_id: varG, count: 16 },
+      auth
+    );
+    assert.strictEqual(gen16Fail.status, 400);
+    const gMid = await getVariantStockCounts(pool, shopId, varG);
+    assert.deepStrictEqual(gMid, { bulk_qty: 15, AVAILABLE: 5, SOLD_WHOLESALE: 0, SOLD_RETAIL: 0, total_available: 20 });
+
+    // Sell 1 via Retail (units[0]) and 2 via Wholesale (units[1], units[2])
+    const gRet = await requestJson(
+      'POST',
+      '/sales/invoices',
+      { invoice_type: 'RETAIL', is_walkin: true, items: [{ cycle_unit_id: gen5.data.units[0].id, qty: 1, selling_price: 10000, gst_rate: 5 }] },
+      auth
+    );
+    assert.strictEqual(gRet.status, 201);
+    const gWho = await requestJson(
+      'POST',
+      '/sales/invoices',
+      {
+        invoice_type: 'WHOLESALE',
+        is_walkin: true,
+        items: [
+          {
+            variant_id: varG,
+            qty: 2,
+            selected_unit_ids: [gen5.data.units[1].id, gen5.data.units[2].id],
+            selling_price: 10000,
+            gst_rate: 5,
+          },
+        ],
+      },
+      auth
+    );
+    assert.strictEqual(gWho.status, 201);
+    const gAfterSales = await getVariantStockCounts(pool, shopId, varG);
+    assert.deepStrictEqual(gAfterSales, { bulk_qty: 13, AVAILABLE: 4, SOLD_WHOLESALE: 0, SOLD_RETAIL: 1, total_available: 17 });
+
+    // Cross-shop isolation: another trial shop cannot generate serials for Shop A's variant
+    const trialB = await requestJson('POST', '/auth/start-free-trial', {});
+    const shopBId = trialB.data.shop?.id || trialB.data.user?.shop_id || trialB.data.shop_id;
+    try {
+      const crossShopGen = await requestJson(
+        'POST',
+        '/stock/generate-serials-from-bulk',
+        { variant_id: varG, count: 1 },
+        { Authorization: `Bearer ${trialB.data.token}` }
+      );
+      assert.strictEqual(crossShopGen.status, 404);
+    } finally {
+      if (shopBId) await pool.query(`DELETE FROM shops WHERE id = $1`, [shopBId]).catch(() => {});
+    }
+
+    // Close FY 26-27 and verify 403 on RET, WHO, convert-bulk-unit, and generate-serials-from-bulk
     const closeFy = await requestJson('POST', `/financial-years/${fy2627Id}/close`, {}, auth);
     assert.strictEqual(closeFy.status, 200);
 
@@ -456,6 +534,14 @@ async function run() {
       { ...auth, 'X-Financial-Year-Id': fy2627Id }
     );
     assert.strictEqual(closedConv.status, 403);
+
+    const closedGenSerial = await requestJson(
+      'POST',
+      '/stock/generate-serials-from-bulk',
+      { variant_id: varG, count: 1 },
+      { ...auth, 'X-Financial-Year-Id': fy2627Id }
+    );
+    assert.strictEqual(closedGenSerial.status, 403);
 
     console.log('ALL UNIFIED STOCK & POS SCENARIOS (A-F) PASSED!');
   } finally {

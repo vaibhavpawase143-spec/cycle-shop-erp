@@ -70,6 +70,11 @@ function StockContent({ activeShop }) {
   const [statusFilter, setStatusFilter] = useState('');
   const [adjustments, setAdjustments] = useState([]);
 
+  // Generate QR / Serials from Bulk Stock
+  const [genSerialModalOpen, setGenSerialModalOpen] = useState(false);
+  const [genSerialForm, setGenSerialForm] = useState({ variant_id: '', count: '', prefix: '' });
+  const [genSerialBusy, setGenSerialBusy] = useState(false);
+
   // Unit Detail Drawer + E-Cycle Part Replacement
   const [selectedUnit, setSelectedUnit] = useState(null);
   const [unitEdit, setUnitEdit] = useState({
@@ -757,6 +762,23 @@ function StockContent({ activeShop }) {
                     )}
                     <td className="px-4 py-3 text-right">
                       <div className="inline-flex items-center justify-end gap-1.5">
+                        {Number(v.bulk_qty || 0) > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setGenSerialForm({
+                                variant_id: v.variant_id,
+                                count: String(Number(v.bulk_qty || 1)),
+                                prefix: '',
+                              });
+                              setGenSerialModalOpen(true);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-blue-300 bg-blue-50 px-2.5 py-1 text-xs font-semibold text-[#0F3D91] hover:bg-blue-100 cursor-pointer"
+                          >
+                            <QrCode className="w-3.5 h-3.5" />
+                            Generate QR / Serials ({v.bulk_qty})
+                          </button>
+                        )}
                         <button
                           type="button"
                           disabled={!Number(v.available_count)}
@@ -846,6 +868,25 @@ function StockContent({ activeShop }) {
             >
               {t.filter}
             </button>
+            {variantSummary.some((v) => Number(v.bulk_qty || 0) > 0) && (
+              <button
+                type="button"
+                onClick={() => {
+                  const firstBulk = variantSummary.find((v) => Number(v.bulk_qty || 0) > 0);
+                  if (!firstBulk) return;
+                  setGenSerialForm({
+                    variant_id: firstBulk.variant_id,
+                    count: String(Number(firstBulk.bulk_qty || 1)),
+                    prefix: '',
+                  });
+                  setGenSerialModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-blue-300 bg-blue-50 px-4 py-2 text-xs font-semibold text-[#0F3D91] hover:bg-blue-100 cursor-pointer"
+              >
+                <QrCode className="w-4 h-4" />
+                Generate QR / Serials from Bulk
+              </button>
+            )}
             {selectedUnitIds.length > 0 && (
               <button
                 type="button"
@@ -1936,6 +1977,122 @@ function StockContent({ activeShop }) {
           }
         }}
       />
+      {genSerialModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md border border-slate-200 overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900">Generate QR / Serials from Bulk Stock</h3>
+              <button
+                type="button"
+                onClick={() => setGenSerialModalOpen(false)}
+                className="text-slate-400 hover:text-slate-700 text-lg leading-none cursor-pointer"
+              >
+                &times;
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!genSerialForm.variant_id) return;
+                setGenSerialBusy(true);
+                try {
+                  const { data } = await apiClient.post('/stock/generate-serials-from-bulk', {
+                    variant_id: genSerialForm.variant_id,
+                    count: Number(genSerialForm.count || 0),
+                    prefix: genSerialForm.prefix.trim() || undefined,
+                  });
+                  setGenSerialModalOpen(false);
+                  emitDataUpdated('stock');
+                  await loadStockData();
+                  if (Array.isArray(data.units) && data.units.length > 0) {
+                    setSelectedUnitIds(data.units.map((u) => u.id));
+                    setLabelPrintMode('qr');
+                    setBulkQrUnits(data.units);
+                  }
+                  notify('success', `Generated ${data.generated_count} serial(s) & QR labels from bulk stock.`);
+                } catch (err) {
+                  notify('error', err.response?.data?.error || 'Failed to generate serials from bulk stock.');
+                } finally {
+                  setGenSerialBusy(false);
+                }
+              }}
+              className="p-5 space-y-3"
+            >
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Model / Variant (Bulk Pool)</label>
+                <select
+                  value={genSerialForm.variant_id}
+                  onChange={(e) => {
+                    const found = variantSummary.find((v) => v.variant_id === e.target.value);
+                    setGenSerialForm({
+                      ...genSerialForm,
+                      variant_id: e.target.value,
+                      count: found ? String(Number(found.bulk_qty || 1)) : '1',
+                    });
+                  }}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
+                >
+                  {variantSummary
+                    .filter((v) => Number(v.bulk_qty || 0) > 0)
+                    .map((v) => (
+                      <option key={v.variant_id} value={v.variant_id}>
+                        {v.brand_name} {v.model_name} ({v.size || 'Std'}) — Bulk: {v.bulk_qty}
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  How many cycles to tag?
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  max={
+                    Number(
+                      variantSummary.find((v) => v.variant_id === genSerialForm.variant_id)?.bulk_qty || 200
+                    )
+                  }
+                  required
+                  value={genSerialForm.count}
+                  onChange={(e) => setGenSerialForm({ ...genSerialForm, count: e.target.value })}
+                  placeholder="e.g. 20"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Optional Serial Prefix
+                </label>
+                <input
+                  type="text"
+                  value={genSerialForm.prefix}
+                  onChange={(e) => setGenSerialForm({ ...genSerialForm, prefix: e.target.value.toUpperCase() })}
+                  placeholder="Auto (CP-MODEL-26)"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono uppercase"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setGenSerialModalOpen(false)}
+                  className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={genSerialBusy}
+                  className="rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0c3176] disabled:opacity-50 cursor-pointer"
+                >
+                  {genSerialBusy ? 'Generating...' : 'Generate & Print QR'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       <BulkQrPrintModal
         units={bulkQrUnits}
         initialMode={labelPrintMode}
