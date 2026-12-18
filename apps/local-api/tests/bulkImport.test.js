@@ -373,6 +373,41 @@ async function run() {
     assert.strictEqual(custUndo.status, 200);
     assert.strictEqual(custUndo.data.undone, true);
 
+    // 7. DB-existing duplicate Frame No. rejection (not just in-file duplicates)
+    const dbDupWb = new ExcelJS.Workbook();
+    await dbDupWb.xlsx.load(stockTplV2.buffer);
+    const dbDupWs = dbDupWb.getWorksheet('Import_Data');
+    dbDupWs.addRow([seededBrand, seededCat, archerKey, '29T', 'Black', '', 'FRAME', 'KYS-ARC-26-0002', 1, 11000, 14500, 15000]);
+    const dbDupPreview = await uploadXlsx('/bulk-import/STOCK/preview', {
+      buffer: Buffer.from(await dbDupWb.xlsx.writeBuffer()),
+      headers: authA,
+    });
+    assert.strictEqual(dbDupPreview.status, 200);
+    assert.strictEqual(dbDupPreview.data.counts.duplicate, 1, 'DB-existing frame must be flagged DUPLICATE');
+    assert.ok(String(dbDupPreview.data.rows[0].errors[0]).includes('already exists in stock'));
+
+    // 8. Closed/Previous Financial Year returns 403 on POST /api/bulk-import/:module/commit
+    const fyListRes = await requestRaw('GET', '/financial-years', null, authA);
+    const activeFyId = fyListRes.data.active_fy?.id || fyListRes.data.financial_years?.[0]?.id;
+    const ownerPass = tA.data.credentials?.password || tA.data.password || 'Demo@1234';
+    if (activeFyId) {
+      const closeRes = await requestRaw(
+        'POST',
+        `/financial-years/${activeFyId}/close`,
+        { owner_password: ownerPass, next_code: '27-28' },
+        authA
+      );
+      if (closeRes.status === 200) {
+        const closedBulkWrite = await requestRaw(
+          'POST',
+          '/bulk-import/STOCK/commit',
+          { rows: stockPreview.data.rows },
+          { ...authA, 'X-Financial-Year-Id': activeFyId }
+        );
+        assert.strictEqual(closedBulkWrite.status, 403, 'Closed FY must return 403 on /api/bulk-import/STOCK/commit');
+      }
+    }
+
     console.log('ALL PHASE 3 REAL-DATA EXCEL BULK IMPORT TESTS PASSED!');
   } finally {
     if (shopIdA || shopIdB) {
