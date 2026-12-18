@@ -308,6 +308,11 @@ export default function BulkImportWizardModal({ open, onClose, moduleName, title
                   Catalog updated since download — review highlighted dropdowns or download a fresh template.
                 </div>
               )}
+              {previewData.skipped_sample_count > 0 && (
+                <div className="flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-semibold text-[#0F3D91]">
+                  {previewData.skipped_sample_count} sample row(s) skipped automatically (containing [SAMPLE]). Uncheck &quot;Skip sample rows&quot; in Step 2 only if you intentionally edited them.
+                </div>
+              )}
 
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex items-center gap-2">
@@ -405,8 +410,14 @@ export default function BulkImportWizardModal({ open, onClose, moduleName, title
                               className="w-full rounded border border-slate-300 px-2 py-1 text-xs bg-white font-mono"
                             />
                           </td>
-                          <td className="py-1.5 px-2.5 text-[11px] text-rose-700">
-                            {Array.isArray(r.errors) && r.errors.length > 0 ? r.errors.join('; ') : 'Ready'}
+                          <td className="py-1.5 px-2.5 text-[11px]">
+                            {Array.isArray(r.errors) && r.errors.length > 0 ? (
+                              <span className="text-rose-700">{r.errors.join('; ')}</span>
+                            ) : Array.isArray(r.warnings) && r.warnings.length > 0 ? (
+                              <span className="text-amber-700 font-semibold">Warning: {r.warnings.join('; ')}</span>
+                            ) : (
+                              <span className="text-emerald-700">Ready</span>
+                            )}
                           </td>
                         </tr>
                       );

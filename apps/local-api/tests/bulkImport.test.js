@@ -3,6 +3,7 @@ const assert = require('assert');
 const http = require('http');
 const crypto = require('crypto');
 const ExcelJS = require('exceljs');
+const JSZip = require('jszip');
 
 const API_BASE = process.env.QA_API_BASE || 'http://127.0.0.1:5000/api';
 
@@ -188,15 +189,43 @@ async function run() {
     const seededBrand = String(masLookups.getCell('A2').value || 'Hero');
     const seededCat = String(masLookups.getCell('B2').value || 'MTB');
 
-    masWs.addRow([seededBrand, seededCat, 'Keysto Archer 29 SS', '29T', 'Black', '87120010', 5, 14500, 12500, 11000]);
-    masWs.addRow([seededBrand, seededCat, 'Keysto Insane 29x2.40 SS', '29T', 'Blue', '87120010', 5, 16500, 14000, 12500]);
-    masWs.addRow(['UnknownBrandXYZ', seededCat, 'Ghost Cycle', '26T', 'Red', '87120010', 5, 9000, 8000, 7000]);
+    masWs.addRow([seededBrand, seededCat, 'Keysto Archer 29 SS', '29T', 'Black', '87120010', '5%', 'Rs. 14,500', '12,500', '11,000']);
+    masWs.addRow([seededBrand, seededCat, 'Keysto Insane 29x2.40 SS', '29T', 'Blue', '87120010', 0, 16500, 17000, 12500]); // 0% GST valid, wholesale > MRP warning
+    masWs.addRow(['UnknownBrandXYZ', seededCat, 'Ghost Cycle', '26T', 'Red', '87120010', '', 9000, 8000, 7000]);
+
+    // Check _Lookups States = 36 (with Andaman and Nicobar Islands), zero duplicate Brands, and standard <dataValidations> (no x14)
+    const stateVals = [];
+    for (let r = 2; r <= 50; r += 1) {
+      const sv = String(masLookups.getCell(`H${r}`).value || '').trim();
+      if (sv) stateVals.push(sv);
+    }
+    assert.strictEqual(stateVals.length, 36, `Expected 36 Indian States+UTs, got ${stateVals.length}`);
+    assert.ok(stateVals.includes('Andaman and Nicobar Islands'), 'States must include Andaman and Nicobar Islands');
+
+    const brandVals = [];
+    for (let r = 2; r <= 100; r += 1) {
+      const bv = String(masLookups.getCell(`A${r}`).value || '').trim();
+      if (bv) brandVals.push(bv.toLowerCase());
+    }
+    assert.strictEqual(new Set(brandVals).size, brandVals.length, '_Lookups!Brands must have 0 duplicates');
 
     const masBuf = Buffer.from(await masWb.xlsx.writeBuffer());
+    const masZip = await JSZip.loadAsync(masBuf);
+    const sheet1Xml = await masZip.file('xl/worksheets/sheet1.xml').async('string');
+    assert.ok(sheet1Xml.includes('<dataValidations'), 'sheet1.xml must use standard OOXML <dataValidations>');
+    assert.ok(!sheet1Xml.includes('x14:dataValidations'), 'sheet1.xml must NOT emit x14:dataValidations');
+
+    // Wrong-module upload guard: MASTERS file uploaded on STOCK -> 400 with clear message
+    const wrongMod = await uploadXlsx('/bulk-import/STOCK/preview', { buffer: masBuf, headers: authA });
+    assert.strictEqual(wrongMod.status, 400);
+    assert.ok(String(wrongMod.data.error).includes('MASTERS Excel template'), `Unexpected error: ${wrongMod.data.error}`);
+
     const masPreview = await uploadXlsx('/bulk-import/MASTERS/preview', { buffer: masBuf, headers: authA });
     assert.strictEqual(masPreview.status, 200);
+    assert.strictEqual(masPreview.data.skipped_sample_count, 1, 'Expected 1 [SAMPLE] row skipped');
     assert.strictEqual(masPreview.data.counts.valid, 2);
     assert.strictEqual(masPreview.data.counts.error, 1);
+    assert.ok(masPreview.data.rows[1].warnings?.includes('Wholesale Price exceeds MRP'), 'Expected Wholesale > MRP warning');
 
     const masCommit = await requestRaw(
       'POST',
@@ -386,7 +415,19 @@ async function run() {
     assert.strictEqual(dbDupPreview.data.counts.duplicate, 1, 'DB-existing frame must be flagged DUPLICATE');
     assert.ok(String(dbDupPreview.data.rows[0].errors[0]).includes('already exists in stock'));
 
-    // 8. Closed/Previous Financial Year returns 403 on POST /api/bulk-import/:module/commit
+    // 8. Legacy Bulk Add Cycles & Opening Stock checks (dup reject + invalid qty reject + closed-FY 403)
+    const badOpening = await requestRaw('POST', '/stock/opening', { variant_id: archerVar.variant_id, quantity: 0 }, authA);
+    assert.strictEqual(badOpening.status, 400, 'Opening Stock with qty 0 must return 400');
+
+    const dupBulkAdd = await requestRaw(
+      'POST',
+      '/stock/bulk-add',
+      { variant_id: archerVar.variant_id, units: [{ frame_number: 'KYS-ARC-26-0002' }] },
+      authA
+    );
+    assert.strictEqual(dupBulkAdd.status, 409, 'Bulk Add Cycles with DB-existing frame must return 409');
+
+    // 9. Closed/Previous Financial Year returns 403 on POST /api/bulk-import/:module/commit & /stock/opening
     const fyListRes = await requestRaw('GET', '/financial-years', null, authA);
     const activeFyId = fyListRes.data.active_fy?.id || fyListRes.data.financial_years?.[0]?.id;
     const ownerPass = tA.data.credentials?.password || tA.data.password || 'Demo@1234';
@@ -405,6 +446,14 @@ async function run() {
           { ...authA, 'X-Financial-Year-Id': activeFyId }
         );
         assert.strictEqual(closedBulkWrite.status, 403, 'Closed FY must return 403 on /api/bulk-import/STOCK/commit');
+
+        const closedOpeningWrite = await requestRaw(
+          'POST',
+          '/stock/opening',
+          { variant_id: archerVar.variant_id, stock_mode: 'BULK', quantity: 1 },
+          { ...authA, 'X-Financial-Year-Id': activeFyId }
+        );
+        assert.strictEqual(closedOpeningWrite.status, 403, 'Closed FY must return 403 on /api/stock/opening');
       }
     }
 

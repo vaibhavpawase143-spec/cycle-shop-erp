@@ -2,7 +2,7 @@ const crypto = require('crypto');
 const ExcelJS = require('exceljs');
 const { withShopRls } = require('../middleware/authRls');
 const { recordAuditLog } = require('../utils/auditLogger');
-const { GSTIN_REGEX, getStateNameByCode } = require('../utils/indianTaxValidators');
+const { GSTIN_REGEX, GST_STATE_CODE_MAP, getStateNameByCode } = require('../utils/indianTaxValidators');
 const { validateStrictSupplier, cleanIndianMobile, MOBILE_10_REGEX } = require('../utils/supplierValidator');
 const { resolveActiveFinancialYear } = require('./financialYears.service');
 
@@ -10,14 +10,27 @@ const VALID_MODULES = ['SUPPLIERS', 'MASTERS', 'STOCK', 'CUSTOMERS'];
 const GST_SLABS = ['0', '5', '12', '18', '28'];
 const ENTRY_TYPES = ['FRAME', 'BULK'];
 const CUSTOMER_TYPES = ['Retail', 'Wholesale'];
-const INDIAN_STATES = [
-  'Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chandigarh', 'Chhattisgarh',
-  'Dadra and Nagar Haveli and Daman and Diu', 'Delhi', 'Goa', 'Gujarat', 'Haryana',
-  'Himachal Pradesh', 'Jammu and Kashmir', 'Jharkhand', 'Karnataka', 'Kerala', 'Ladakh',
-  'Lakshadweep', 'Madhya Pradesh', 'Maharashtra', 'Manipur', 'Meghalaya', 'Mizoram',
-  'Nagaland', 'Odisha', 'Puducherry', 'Punjab', 'Rajasthan', 'Sikkim', 'Tamil Nadu',
-  'Telangana', 'Tripura', 'Uttar Pradesh', 'Uttarakhand', 'West Bengal',
-];
+const INDIAN_STATES = Object.values(GST_STATE_CODE_MAP).sort();
+
+function parseCleanNumber(raw) {
+  if (raw === undefined || raw === null) return NaN;
+  const cleaned = String(raw)
+    .replace(/(?:rs\.?|inr)/gi, '')
+    .replace(/[₹%,\s]/g, '')
+    .trim();
+  if (cleaned === '') return NaN;
+  return Number(cleaned);
+}
+
+function dedupeRowsByLowerName(rows, getKey = (r) => r.name) {
+  const map = new Map();
+  for (const r of rows) {
+    const key = String(getKey(r) || '').trim().toLowerCase();
+    if (!key) continue;
+    if (!map.has(key)) map.set(key, r);
+  }
+  return Array.from(map.values());
+}
 
 function sanitizeFormulaCell(val) {
   if (val === null || val === undefined) return '';
@@ -180,16 +193,29 @@ async function getCatalogSnapshot(client, shopId, firmId) {
     ),
   ]);
 
-  const brands = brandsRes.rows;
-  const categories = catsRes.rows;
-  const variants = varsRes.rows.map((v) => ({
+  const brands = dedupeRowsByLowerName(brandsRes.rows, (b) => b.name);
+  const categories = dedupeRowsByLowerName(catsRes.rows, (c) => c.name);
+  const rawVariants = varsRes.rows.map((v) => ({
     ...v,
-    model_key: `${v.brand_name || 'Generic'} | ${v.model_name} | ${v.size} | ${v.color}`,
+    model_key: `${String(v.brand_name || 'Generic').trim()} | ${String(v.model_name).trim()} | ${String(v.size).trim()} | ${String(v.color).trim()}`,
   }));
-  const suppliers = supsRes.rows;
-  const sizes = Array.from(new Set([...variants.map((v) => v.size), '14T', '16T', '20T', '24T', '26T', '27.5T', '29T', '700C'])).filter(Boolean).sort();
-  const colors = Array.from(new Set([...variants.map((v) => v.color), 'Black', 'Blue', 'Red', 'Green', 'Silver', 'White', 'Grey'])).filter(Boolean).sort();
-  const models = Array.from(new Set(variants.map((v) => v.model_name))).filter(Boolean).sort();
+  const variants = dedupeRowsByLowerName(rawVariants, (v) => v.model_key);
+  const suppliers = dedupeRowsByLowerName(
+    supsRes.rows,
+    (s) => `${s.name}::${s.branch_name || ''}`
+  );
+  const sizes = dedupeRowsByLowerName(
+    [...variants.map((v) => v.size), '14T', '16T', '20T', '24T', '26T', '27.5T', '29T', '700C'].filter(Boolean).map((x) => ({ v: String(x).trim() })),
+    (x) => x.v
+  ).map((x) => x.v).sort();
+  const colors = dedupeRowsByLowerName(
+    [...variants.map((v) => v.color), 'Black', 'Blue', 'Red', 'Green', 'Silver', 'White', 'Grey'].filter(Boolean).map((x) => ({ v: String(x).trim() })),
+    (x) => x.v
+  ).map((x) => x.v).sort();
+  const models = dedupeRowsByLowerName(
+    variants.map((v) => ({ v: String(v.model_name || '').trim() })).filter((x) => x.v),
+    (x) => x.v
+  ).map((x) => x.v).sort();
 
   const versionPayload = JSON.stringify({
     firmId: firmId || shopId,
@@ -393,17 +419,17 @@ async function generateTemplateWorkbook(shopId, firmId, moduleName) {
   // _Lookups (hidden + protected)
   const wsLookups = wb.addWorksheet('_Lookups', { state: 'veryHidden' });
   const lookupCols = [
-    { header: 'Brands', values: snap.brands.map((b) => b.name) },
-    { header: 'Categories', values: snap.categories.map((c) => c.name) },
-    { header: 'Models', values: snap.models },
-    { header: 'Model_Keys', values: snap.variants.map((v) => v.model_key) },
-    { header: 'Sizes', values: snap.sizes },
-    { header: 'Colors', values: snap.colors },
-    { header: 'Suppliers', values: snap.suppliers.map((s) => s.name) },
-    { header: 'States', values: INDIAN_STATES },
-    { header: 'GST_Slabs', values: GST_SLABS },
-    { header: 'Entry_Types', values: ENTRY_TYPES },
-    { header: 'Customer_Types', values: CUSTOMER_TYPES },
+    { header: 'Brands', defName: 'LookupBrands', values: snap.brands.map((b) => String(b.name || '').trim()) },
+    { header: 'Categories', defName: 'LookupCategories', values: snap.categories.map((c) => String(c.name || '').trim()) },
+    { header: 'Models', defName: 'LookupModels', values: snap.models },
+    { header: 'Model_Keys', defName: 'LookupModelKeys', values: snap.variants.map((v) => v.model_key) },
+    { header: 'Sizes', defName: 'LookupSizes', values: snap.sizes },
+    { header: 'Colors', defName: 'LookupColors', values: snap.colors },
+    { header: 'Suppliers', defName: 'LookupSuppliers', values: dedupeRowsByLowerName(snap.suppliers.map((s) => ({ name: String(s.name || '').trim() })), (x) => x.name).map((x) => x.name) },
+    { header: 'States', defName: 'LookupStates', values: INDIAN_STATES },
+    { header: 'GST_Slabs', defName: 'LookupGstSlabs', values: GST_SLABS },
+    { header: 'Entry_Types', defName: 'LookupEntryTypes', values: ENTRY_TYPES },
+    { header: 'Customer_Types', defName: 'LookupCustomerTypes', values: CUSTOMER_TYPES },
   ];
   wsLookups.getRow(1).values = lookupCols.map((l) => l.header);
   const maxLen = Math.max(1, ...lookupCols.map((l) => l.values.length));
@@ -411,6 +437,13 @@ async function generateTemplateWorkbook(shopId, firmId, moduleName) {
     wsLookups.getRow(r + 2).values = lookupCols.map((l) => l.values[r] || '');
   }
   await wsLookups.protect(crypto.randomBytes(8).toString('hex'), { selectLockedCells: true });
+
+  // Highlight sample row (row 2) in soft amber so users immediately recognize it
+  const sampleRow = wsData.getRow(2);
+  sampleRow.eachCell((cell) => {
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF9C3' } };
+    cell.font = { italic: true, color: { argb: 'FF78350F' } };
+  });
 
   // _Meta (hidden)
   const wsMeta = wb.addWorksheet('_Meta', { state: 'veryHidden' });
@@ -426,13 +459,14 @@ async function generateTemplateWorkbook(shopId, firmId, moduleName) {
   wsReadme.getColumn(1).width = 32;
   wsReadme.getColumn(2).width = 75;
   wsReadme.addRow(['CyclePro ERP — Bulk Import Guide', `Module: ${upper} | Catalog Version: ${snap.catalogVersion}`]);
+  wsReadme.addRow(['Sample Row (Yellow)', 'Delete the yellow [SAMPLE] row or remove the [SAMPLE] prefix before uploading if you edit it.']);
   wsReadme.addRow(['Red Columns (*)', 'Compulsory fields. Rows missing required red columns will be rejected cleanly.']);
   wsReadme.addRow(['Grey Columns', 'Optional fields. For Suppliers, ONLY Branch Name and Opening Payable are optional.']);
   wsReadme.addRow(['Formats', 'GSTIN: 15-char (27AAXPT1234A1Z5) | IFSC: AAAA0XXXXXX | Udyam: UDYAM-MH-01-0001234 | Mobile: 10 digits']);
   wsReadme.addRow(['Stock Entry Types', 'FRAME = serialized cycle with unique Frame No. (Qty=1) | BULK = non-serialized SKD qty (Qty >= 1)']);
   wsReadme.addRow(['Hidden Sheets', 'Do NOT modify or delete _Lookups or _Meta sheets; they power live dropdowns & firm verification.']);
 
-  // Apply Excel DataValidation dropdowns on rows 2..500
+  // Define workbook-level Named Ranges so ExcelJS writes standard OOXML <dataValidations> (zero x14 warnings)
   const colLetterMap = {
     Brands: 'A',
     Categories: 'B',
@@ -447,18 +481,22 @@ async function generateTemplateWorkbook(shopId, firmId, moduleName) {
     Customer_Types: 'K',
   };
   const lenMap = Object.fromEntries(lookupCols.map((l) => [l.header, Math.max(1, l.values.length)]));
+  const defNameMap = Object.fromEntries(lookupCols.map((l) => [l.header, l.defName]));
+  for (const l of lookupCols) {
+    const letter = colLetterMap[l.header];
+    const endRow = lenMap[l.header] + 1;
+    wb.definedNames.add(`_Lookups!$${letter}$2:$${letter}$${endRow}`, l.defName);
+  }
 
   const bindDropdown = (colKey, lookupHeader) => {
     const colIdx = cols.findIndex((c) => c.key === colKey);
     if (colIdx < 0) return;
-    const letter = colLetterMap[lookupHeader];
-    const endRow = lenMap[lookupHeader] + 1;
-    const formula = `_Lookups!$${letter}$2:$${letter}$${endRow}`;
+    const defName = defNameMap[lookupHeader];
     for (let r = 2; r <= 200; r += 1) {
       wsData.getCell(r, colIdx + 1).dataValidation = {
         type: 'list',
         allowBlank: true,
-        formulae: [formula],
+        formulae: [defName],
         showErrorMessage: true,
         errorStyle: 'warning',
         errorTitle: 'Select from Catalog',
@@ -659,11 +697,12 @@ async function validateRowsForModule(client, shopId, snap, moduleName, mappedRow
       const modelName = String(row.model_name || '').trim();
       const size = String(row.size || '').trim();
       const color = String(row.color || 'Standard').trim();
-      const hsnCode = String(row.hsn_code || '').trim();
-      const gstRate = Number(row.gst_rate);
-      const mrp = Number(String(row.mrp || '').replace(/[₹,\s]/g, ''));
-      const wholesalePrice = row.wholesale_price ? Number(String(row.wholesale_price).replace(/[₹,\s]/g, '')) : mrp;
-      const purchaseRate = row.purchase_rate ? Number(String(row.purchase_rate).replace(/[₹,\s]/g, '')) : 0;
+      const hsnCode = String(row.hsn_code ?? '').trim();
+      const gstRate = parseCleanNumber(row.gst_rate);
+      const mrp = parseCleanNumber(row.mrp);
+      const wholesalePrice = row.wholesale_price !== '' && row.wholesale_price !== undefined ? parseCleanNumber(row.wholesale_price) : mrp;
+      const purchaseRate = row.purchase_rate !== '' && row.purchase_rate !== undefined ? parseCleanNumber(row.purchase_rate) : 0;
+      const warnings = [];
 
       if (!brand) errors.push('Brand is required');
       else if (!brandMap.has(brand.toLowerCase()) && !allowNewMasters) {
@@ -677,9 +716,12 @@ async function validateRowsForModule(client, shopId, snap, moduleName, mappedRow
       if (!size) errors.push('Size is required');
       if (!hsnCode) errors.push('HSN Code is required');
       if (!Number.isFinite(gstRate) || ![0, 5, 12, 18, 28].includes(gstRate)) {
-        errors.push('GST % must be one of 0, 5, 12, 18, 28');
+        errors.push('GST % is required and must be one of 0, 5, 12, 18, 28');
       }
       if (!Number.isFinite(mrp) || mrp <= 0) errors.push('MRP / Retail Price must be > 0');
+      if (Number.isFinite(wholesalePrice) && Number.isFinite(mrp) && wholesalePrice > mrp) {
+        warnings.push('Wholesale Price exceeds MRP');
+      }
 
       const norm = {
         brand,
@@ -701,18 +743,19 @@ async function validateRowsForModule(client, shopId, snap, moduleName, mappedRow
       if (errors.length === 0) seenKeys.add(dupKey);
 
       if (errors.length > 0) {
-        results.push({ row_number: i + 1, status: 'ERROR', errors, normalized: norm, raw: row });
+        results.push({ row_number: i + 1, status: 'ERROR', errors, warnings, normalized: norm, raw: row });
       } else if (varMap.has(dupKey)) {
         results.push({
           row_number: i + 1,
           status: 'DUPLICATE',
           existing_id: varMap.get(dupKey),
           errors: ['Variant already exists in Masters'],
+          warnings,
           normalized: norm,
           raw: row,
         });
       } else {
-        results.push({ row_number: i + 1, status: 'VALID', errors: [], normalized: norm, raw: row });
+        results.push({ row_number: i + 1, status: 'VALID', errors: [], warnings, normalized: norm, raw: row });
       }
     }
     return results;
@@ -738,9 +781,9 @@ async function validateRowsForModule(client, shopId, snap, moduleName, mappedRow
       const entryType = String(row.entry_type || 'FRAME').trim().toUpperCase();
       const frameNo = String(row.frame_number || '').trim().toUpperCase();
       const rawQty = String(row.quantity ?? '').trim();
-      const purchaseRate = Number(String(row.purchase_rate || '').replace(/[₹,\s]/g, ''));
-      const sellingPrice = row.selling_price ? Number(String(row.selling_price).replace(/[₹,\s]/g, '')) : 0;
-      const mrp = row.mrp ? Number(String(row.mrp).replace(/[₹,\s]/g, '')) : 0;
+      const purchaseRate = parseCleanNumber(row.purchase_rate);
+      const sellingPrice = row.selling_price !== '' && row.selling_price !== undefined ? parseCleanNumber(row.selling_price) : 0;
+      const mrp = row.mrp !== '' && row.mrp !== undefined ? parseCleanNumber(row.mrp) : 0;
 
       if (!['FRAME', 'BULK'].includes(entryType)) {
         errors.push('Entry Type must be FRAME or BULK');
@@ -927,6 +970,15 @@ async function previewBulkImport(shopId, firmId, moduleName, { buffer, originalN
   }
 
   return withShopRls(shopId, async (client) => {
+    if (meta.template_type && meta.template_type !== upper) {
+      throw Object.assign(
+        new Error(
+          `This is a ${meta.template_type} Excel template. Please upload it on ${meta.template_type} -> Bulk Import (Excel) (or download the ${upper} template here).`
+        ),
+        { statusCode: 400 }
+      );
+    }
+
     const resolvedFirmId = await resolveFirmId(client, shopId, firmId);
     if (meta.firm_id && resolvedFirmId && meta.firm_id !== resolvedFirmId) {
       throw Object.assign(
@@ -939,6 +991,7 @@ async function previewBulkImport(shopId, firmId, moduleName, { buffer, originalN
     const isStale = Boolean(meta.catalog_version && meta.catalog_version !== snap.catalogVersion);
 
     const filtered = skipSampleRows ? rawRows.filter((r) => !isSampleMarkerRow(r)) : rawRows;
+    const skippedSampleCount = rawRows.length - filtered.length;
     const mapped = filtered.map(mapRawRow);
     const rowResults = await validateRowsForModule(client, shopId, snap, upper, mapped, { allowNewMasters });
 
@@ -955,6 +1008,7 @@ async function previewBulkImport(shopId, firmId, moduleName, { buffer, originalN
       catalog_version: snap.catalogVersion,
       template_catalog_version: meta.catalog_version || null,
       is_stale_template: isStale,
+      skipped_sample_count: skippedSampleCount,
       counts,
       rows: rowResults,
       lookups: {

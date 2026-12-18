@@ -32,14 +32,16 @@ const TABS = [
   { id: 'tracker', label: 'Frame & E-Cycle Tracker' },
   { id: 'damaged', label: 'Damaged / Returned' },
   { id: 'reconcile', label: 'Physical Reconciliation' },
-  { id: 'bulk', label: 'Bulk Import' },
 ];
 
 function StockContent({ activeShop }) {
   const [searchParams] = useSearchParams();
   const { language } = useLanguage();
   const t = STOCK_STRINGS[language] || STOCK_STRINGS.en;
-  const [activeTab, setActiveTab] = useState(searchParams.get('tab') || 'available');
+  const initialTabParam = searchParams.get('tab');
+  const [activeTab, setActiveTab] = useState(
+    initialTabParam && initialTabParam !== 'bulk' ? initialTabParam : 'available'
+  );
   const [feedback, setFeedback] = useState({ type: '', text: '' });
   const [bulkStockOpen, setBulkStockOpen] = useState(false);
   const [bulkQrUnits, setBulkQrUnits] = useState([]);
@@ -122,7 +124,7 @@ function StockContent({ activeShop }) {
   const [reconcileResult, setReconcileResult] = useState(null);
 
   // Bulk Import
-  const [excelImportOpen, setExcelImportOpen] = useState(false);
+  const [excelImportOpen, setExcelImportOpen] = useState(initialTabParam === 'bulk');
   const bulkFileInputRef = useRef(null);
   const [masterVariants, setMasterVariants] = useState([]);
   const [autoCreateMissing, setAutoCreateMissing] = useState(false);
@@ -596,6 +598,7 @@ function StockContent({ activeShop }) {
           <button
             type="button"
             onClick={() => setExcelImportOpen(true)}
+            title="Upload .xlsx / .csv spreadsheet with live catalog dropdowns"
             className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
           >
             &uarr; Bulk Import (Excel)
@@ -603,6 +606,7 @@ function StockContent({ activeShop }) {
           <button
             type="button"
             onClick={() => setBulkStockOpen(true)}
+            title="Quick manual entry for multiple frame numbers of one model"
             className="inline-flex items-center gap-1.5 rounded-lg border border-[#0F3D91] bg-blue-50 px-3.5 py-2 text-xs font-semibold text-[#0F3D91] hover:bg-blue-100 cursor-pointer"
           >
             <Layers className="w-4 h-4" />
@@ -619,6 +623,7 @@ function StockContent({ activeShop }) {
           <button
             type="button"
             onClick={() => setOpeningModalOpen(true)}
+            title="Add single cycle or wholesale bulk box opening stock"
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
           >
             <Plus className="w-4 h-4" />
