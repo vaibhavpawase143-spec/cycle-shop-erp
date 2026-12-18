@@ -103,6 +103,12 @@ const HEADER_ALIASES = {
   selling_price: 'selling_price',
   wholesale_price: 'wholesale_price',
   purchase_rate: 'purchase_rate',
+  cycle_type: 'cycle_type',
+  is_e_cycle: 'cycle_type',
+  is_electric: 'cycle_type',
+  battery_spec: 'battery_spec',
+  battery_spec_e_cycle: 'battery_spec',
+  battery_capacity: 'battery_spec',
   // Stock
   model_variant: 'model_key',
   model_key: 'model_key',
@@ -118,8 +124,20 @@ const HEADER_ALIASES = {
   qty: 'quantity',
   quantity: 'quantity',
   battery_no: 'battery_no',
+  battery_serial: 'battery_no',
+  battery_serial_no: 'battery_no',
+  e_cycle_battery_no: 'battery_no',
   motor_no: 'motor_no',
+  motor_serial: 'motor_no',
+  motor_serial_no: 'motor_no',
+  e_cycle_motor_no: 'motor_no',
   charger_no: 'charger_no',
+  charger_serial: 'charger_no',
+  charger_serial_no: 'charger_no',
+  e_cycle_charger_no: 'charger_no',
+  controller_no: 'controller_no',
+  controller_serial: 'controller_no',
+  controller_serial_no: 'controller_no',
   // Customers
   customer_name: 'customer_name',
   full_name: 'customer_name',
@@ -163,7 +181,7 @@ async function getCatalogSnapshot(client, shopId, firmId) {
       [shopId]
     ),
     client.query(
-      `SELECT id, name FROM categories WHERE shop_id = $1 AND COALESCE(is_active, TRUE) = TRUE ORDER BY name ASC`,
+      `SELECT id, name, COALESCE(is_e_cycle_category, FALSE) AS is_e_cycle_category FROM categories WHERE shop_id = $1 AND COALESCE(is_active, TRUE) = TRUE ORDER BY name ASC`,
       [shopId]
     ),
     client.query(
@@ -177,6 +195,7 @@ async function getCatalogSnapshot(client, shopId, firmId) {
               cm.id AS model_id,
               cm.name AS model_name,
               cm.hsn_code,
+              COALESCE(cm.is_electric, cm.is_e_cycle, FALSE) AS is_electric,
               COALESCE(cm.gst_rate, cv.default_gst_rate, 12.00) AS gst_rate,
               b.id AS brand_id,
               b.name AS brand_name,
@@ -198,12 +217,19 @@ async function getCatalogSnapshot(client, shopId, firmId) {
   ]);
 
   const brands = dedupeRowsByLowerName(brandsRes.rows, (b) => b.name);
-  const categories = dedupeRowsByLowerName(catsRes.rows, (c) => c.name);
+  const rawCategories = dedupeRowsByLowerName(catsRes.rows, (c) => c.name);
+  const hasCanonicalECycle = rawCategories.some((c) => c.name.trim().toLowerCase() === 'e-cycles');
+  const categories = rawCategories.filter(
+    (c) => !(hasCanonicalECycle && c.name.trim().toLowerCase() === 'electric cycles (e-cycles)')
+  );
   const rawVariants = varsRes.rows.map((v) => ({
     ...v,
     model_key: `${String(v.brand_name || 'Generic').trim()} | ${String(v.model_name).trim()} | ${String(v.size).trim()} | ${String(v.color).trim()}`,
   }));
   const variants = dedupeRowsByLowerName(rawVariants, (v) => v.model_key);
+  const eCycleVariants = variants.filter(
+    (v) => v.is_electric || /e-cycle|electric/i.test(String(v.category_name || ''))
+  );
   const suppliers = dedupeRowsByLowerName(
     supsRes.rows,
     (s) => `${s.name}::${s.branch_name || ''}`
@@ -235,7 +261,9 @@ async function getCatalogSnapshot(client, shopId, firmId) {
     catalogVersion,
     brands,
     categories,
+    rawCategories,
     variants,
+    eCycleVariants,
     suppliers,
     sizes,
     colors,
@@ -243,7 +271,8 @@ async function getCatalogSnapshot(client, shopId, firmId) {
   };
 }
 
-function getModuleColumns(moduleName) {
+function getModuleColumns(moduleName, templateVariant = '') {
+  const variantUpper = String(templateVariant || '').toUpperCase();
   switch (moduleName) {
     case 'SUPPLIERS':
       return [
@@ -272,8 +301,30 @@ function getModuleColumns(moduleName) {
         { key: 'mrp', header: 'MRP / Retail Price *', required: true, width: 18 },
         { key: 'wholesale_price', header: 'Wholesale Price', required: false, width: 16 },
         { key: 'purchase_rate', header: 'Purchase Rate', required: false, width: 16 },
+        { key: 'cycle_type', header: 'Cycle Type', required: false, width: 14 },
+        { key: 'battery_spec', header: 'Battery Spec (E-Cycle)', required: false, width: 22 },
       ];
     case 'STOCK':
+      if (variantUpper === 'ECYCLE') {
+        return [
+          { key: 'model_key', header: 'Model / Variant *', required: true, width: 48 },
+          { key: 'entry_type', header: 'Entry Type *', required: true, width: 14 },
+          { key: 'frame_number', header: 'Frame No.', required: false, width: 22 },
+          { key: 'battery_no', header: 'Battery Serial No.', required: false, width: 22 },
+          { key: 'motor_no', header: 'Motor Serial No.', required: false, width: 22 },
+          { key: 'charger_no', header: 'Charger Serial No.', required: false, width: 22 },
+          { key: 'controller_no', header: 'Controller No.', required: false, width: 20 },
+          { key: 'quantity', header: 'Qty', required: false, width: 10 },
+          { key: 'purchase_rate', header: 'Purchase Rate *', required: true, width: 15 },
+          { key: 'selling_price', header: 'Selling Price', required: false, width: 14 },
+          { key: 'mrp', header: 'MRP', required: false, width: 12 },
+          { key: 'supplier_name', header: 'Supplier Name', required: false, width: 34 },
+          { key: 'brand', header: 'Auto: Brand', required: false, width: 18 },
+          { key: 'category', header: 'Auto: Category', required: false, width: 20 },
+          { key: 'size', header: 'Auto: Size', required: false, width: 12 },
+          { key: 'color', header: 'Auto: Color', required: false, width: 14 },
+        ];
+      }
       return [
         { key: 'model_key', header: 'Model / Variant *', required: true, width: 48 },
         { key: 'entry_type', header: 'Entry Type *', required: true, width: 14 },
@@ -287,6 +338,10 @@ function getModuleColumns(moduleName) {
         { key: 'category', header: 'Auto: Category', required: false, width: 20 },
         { key: 'size', header: 'Auto: Size', required: false, width: 12 },
         { key: 'color', header: 'Auto: Color', required: false, width: 14 },
+        { key: 'battery_no', header: 'Battery Serial No.', required: false, width: 20 },
+        { key: 'motor_no', header: 'Motor Serial No.', required: false, width: 20 },
+        { key: 'charger_no', header: 'Charger Serial No.', required: false, width: 20 },
+        { key: 'controller_no', header: 'Controller No.', required: false, width: 18 },
       ];
     case 'CUSTOMERS':
       return [
@@ -327,8 +382,9 @@ async function getBulkImportMeta(shopId, firmId, moduleName) {
   });
 }
 
-async function generateTemplateWorkbook(shopId, firmId, moduleName) {
+async function generateTemplateWorkbook(shopId, firmId, moduleName, { variant = '' } = {}) {
   const upper = String(moduleName || '').toUpperCase();
+  const variantUpper = upper === 'STOCK' && String(variant || '').trim().toUpperCase() === 'ECYCLE' ? 'ECYCLE' : '';
   if (!VALID_MODULES.includes(upper)) {
     throw Object.assign(new Error('Invalid bulk import module'), { statusCode: 400 });
   }
@@ -342,7 +398,7 @@ async function generateTemplateWorkbook(shopId, firmId, moduleName) {
   wb.creator = 'CyclePro ERP';
   wb.created = new Date();
 
-  const cols = getModuleColumns(upper);
+  const cols = getModuleColumns(upper, variantUpper);
   const wsData = wb.addWorksheet('Import_Data', {
     views: [{ state: 'frozen', ySplit: 1 }],
   });
@@ -391,21 +447,30 @@ async function generateTemplateWorkbook(shopId, firmId, moduleName) {
       mrp: 9500,
       wholesale_price: 7800,
       purchase_rate: 7200,
+      cycle_type: 'Normal',
+      battery_spec: '',
     });
   } else if (upper === 'STOCK') {
+    const sampleVar = variantUpper === 'ECYCLE' ? snap.eCycleVariants[0] || firstVar : firstVar;
     wsData.addRow({
-      brand: firstVar?.brand_name || snap.brands[0]?.name || 'Hero',
-      category: firstVar?.category_name || snap.categories[0]?.name || 'MTB',
-      model_key: firstVar?.model_key || 'Hero | Hero Sprint 26T | 26T | Black',
-      size: firstVar?.size || '26T',
-      color: firstVar?.color || 'Black',
+      brand: sampleVar?.brand_name || snap.brands[0]?.name || 'Hero',
+      category: sampleVar?.category_name || (variantUpper === 'ECYCLE' ? 'E-Cycles' : snap.categories[0]?.name || 'MTB'),
+      model_key:
+        sampleVar?.model_key ||
+        (variantUpper === 'ECYCLE' ? 'Hero Lectro | Hero Lectro C6 | 26T | Black' : 'Hero | Hero Sprint 26T | 26T | Black'),
+      size: sampleVar?.size || '26T',
+      color: sampleVar?.color || 'Black',
       supplier_name: firstSup?.name || '',
       entry_type: 'FRAME',
-      frame_number: '[SAMPLE] FRM-0001',
+      frame_number: variantUpper === 'ECYCLE' ? '[SAMPLE] EFR-0001' : '[SAMPLE] FRM-0001',
+      battery_no: variantUpper === 'ECYCLE' ? 'BAT-2026-0001' : '',
+      motor_no: variantUpper === 'ECYCLE' ? 'MOT-2026-0001' : '',
+      charger_no: variantUpper === 'ECYCLE' ? 'CHG-2026-0001' : '',
+      controller_no: variantUpper === 'ECYCLE' ? 'CTRL-2026-0001' : '',
       quantity: 1,
-      purchase_rate: 7200,
-      selling_price: 9500,
-      mrp: 10500,
+      purchase_rate: variantUpper === 'ECYCLE' ? 24500 : 7200,
+      selling_price: variantUpper === 'ECYCLE' ? 29500 : 9500,
+      mrp: variantUpper === 'ECYCLE' ? 32000 : 10500,
     });
   } else if (upper === 'CUSTOMERS') {
     wsData.addRow({
@@ -438,6 +503,12 @@ async function generateTemplateWorkbook(shopId, firmId, moduleName) {
     { header: 'Model_Categories', defName: 'LookupModelCategories', values: snap.variants.map((v) => String(v.category_name || '').trim()) },
     { header: 'Model_Sizes', defName: 'LookupModelSizes', values: snap.variants.map((v) => String(v.size || '').trim()) },
     { header: 'Model_Colors', defName: 'LookupModelColors', values: snap.variants.map((v) => String(v.color || '').trim()) },
+    { header: 'Cycle_Types', defName: 'LookupCycleTypes', values: ['Normal', 'E-Cycle'] },
+    {
+      header: 'ECycle_Model_Keys',
+      defName: 'LookupECycleModelKeys',
+      values: (snap.eCycleVariants.length > 0 ? snap.eCycleVariants : snap.variants).map((v) => v.model_key),
+    },
   ];
   wsLookups.getRow(1).values = lookupCols.map((l) => l.header);
   const maxLen = Math.max(1, ...lookupCols.map((l) => l.values.length));
@@ -457,6 +528,7 @@ async function generateTemplateWorkbook(shopId, firmId, moduleName) {
   const wsMeta = wb.addWorksheet('_Meta', { state: 'veryHidden' });
   wsMeta.getRow(1).values = ['key', 'value'];
   wsMeta.addRow(['template_type', upper]);
+  wsMeta.addRow(['template_variant', variantUpper || 'STANDARD']);
   wsMeta.addRow(['firm_id', snap.firmId]);
   wsMeta.addRow(['catalog_version', snap.catalogVersion]);
   wsMeta.addRow(['generated_at', new Date().toISOString()]);
@@ -498,6 +570,8 @@ async function generateTemplateWorkbook(shopId, firmId, moduleName) {
     Model_Categories: 'M',
     Model_Sizes: 'N',
     Model_Colors: 'O',
+    Cycle_Types: 'P',
+    ECycle_Model_Keys: 'Q',
   };
   const lenMap = Object.fromEntries(lookupCols.map((l) => [l.header, Math.max(1, l.values.length)]));
   const defNameMap = Object.fromEntries(lookupCols.map((l) => [l.header, l.defName]));
@@ -530,16 +604,17 @@ async function generateTemplateWorkbook(shopId, firmId, moduleName) {
     bindDropdown('size', 'Sizes');
     bindDropdown('color', 'Colors');
     bindDropdown('gst_rate', 'GST_Slabs');
+    bindDropdown('cycle_type', 'Cycle_Types');
   } else if (upper === 'STOCK') {
-    bindDropdown('model_key', 'Model_Keys');
+    bindDropdown('model_key', variantUpper === 'ECYCLE' ? 'ECycle_Model_Keys' : 'Model_Keys');
     bindDropdown('entry_type', 'Entry_Types');
     bindDropdown('supplier_name', 'Suppliers');
     const autoColIndices = [
-      { col: 9, def: 'LookupModelBrands' },
-      { col: 10, def: 'LookupModelCategories' },
-      { col: 11, def: 'LookupModelSizes' },
-      { col: 12, def: 'LookupModelColors' },
-    ];
+      { col: cols.findIndex((c) => c.key === 'brand') + 1, def: 'LookupModelBrands' },
+      { col: cols.findIndex((c) => c.key === 'category') + 1, def: 'LookupModelCategories' },
+      { col: cols.findIndex((c) => c.key === 'size') + 1, def: 'LookupModelSizes' },
+      { col: cols.findIndex((c) => c.key === 'color') + 1, def: 'LookupModelColors' },
+    ].filter((x) => x.col > 0);
     for (let r = 3; r <= 200; r += 1) {
       for (const ac of autoColIndices) {
         const cell = wsData.getCell(r, ac.col);
@@ -713,7 +788,16 @@ async function validateRowsForModule(client, shopId, snap, moduleName, mappedRow
 
   if (moduleName === 'MASTERS') {
     const brandMap = new Map(snap.brands.map((b) => [b.name.trim().toLowerCase(), b]));
-    const catMap = new Map(snap.categories.map((c) => [c.name.trim().toLowerCase(), c]));
+    const catSource = snap.rawCategories || snap.categories;
+    const catMap = new Map(catSource.map((c) => [c.name.trim().toLowerCase(), c]));
+    const eCycleCatAlias = catSource.find((c) =>
+      ['e-cycles', 'electric cycles (e-cycles)'].includes(c.name.trim().toLowerCase())
+    );
+    if (eCycleCatAlias) {
+      for (const alias of ['e-cycles', 'e-cycle', 'electric cycles', 'electric cycle', 'electric cycles (e-cycles)']) {
+        if (!catMap.has(alias)) catMap.set(alias, eCycleCatAlias);
+      }
+    }
     const varMap = new Map(
       snap.variants.map((v) => [
         `${(v.brand_name || '').toLowerCase()}::${v.model_name.toLowerCase()}::${v.size.toLowerCase()}::${(v.color || 'Standard').toLowerCase()}`,
@@ -725,11 +809,19 @@ async function validateRowsForModule(client, shopId, snap, moduleName, mappedRow
       const row = mappedRows[i];
       const errors = [];
       const brand = String(row.brand || '').trim();
-      const category = String(row.category || '').trim();
+      const rawCategory = String(row.category || '').trim();
+      const matchedCatObj = rawCategory ? catMap.get(rawCategory.toLowerCase()) : null;
+      const category = matchedCatObj ? matchedCatObj.name : rawCategory;
       const modelName = String(row.model_name || '').trim();
       const size = String(row.size || '').trim();
       const color = String(row.color || 'Standard').trim();
-      const hsnCode = String(row.hsn_code ?? '').trim();
+      const cycleTypeRaw = String(row.cycle_type || '').trim().toUpperCase();
+      const isElectric =
+        ['E-CYCLE', 'ECYCLE', 'ELECTRIC', 'YES', 'TRUE', '1'].includes(cycleTypeRaw) ||
+        Boolean(matchedCatObj?.is_e_cycle_category) ||
+        /e-cycle|electric/i.test(category);
+      const batterySpec = String(row.battery_spec || '').trim() || null;
+      const hsnCode = String(row.hsn_code ?? '').trim() || (isElectric ? '87116010' : '');
       const gstRate = parseCleanNumber(row.gst_rate);
       const mrp = parseCleanNumber(row.mrp);
       const wholesalePrice = row.wholesale_price !== '' && row.wholesale_price !== undefined ? parseCleanNumber(row.wholesale_price) : mrp;
@@ -766,6 +858,9 @@ async function validateRowsForModule(client, shopId, snap, moduleName, mappedRow
         mrp,
         wholesale_price: Number.isFinite(wholesalePrice) ? wholesalePrice : mrp,
         purchase_rate: Number.isFinite(purchaseRate) ? purchaseRate : 0,
+        is_electric: isElectric,
+        cycle_type: isElectric ? 'E-Cycle' : 'Normal',
+        battery_spec: batterySpec,
       };
       const dupKey = `${brand.toLowerCase()}::${modelName.toLowerCase()}::${size.toLowerCase()}::${color.toLowerCase()}`;
       if (errors.length === 0 && seenKeys.has(dupKey)) {
@@ -795,10 +890,17 @@ async function validateRowsForModule(client, shopId, snap, moduleName, mappedRow
 
   if (moduleName === 'STOCK') {
     const existingFramesRes = await client.query(
-      `SELECT UPPER(TRIM(frame_number)) AS frame_number FROM cycle_units WHERE shop_id = $1`,
+      `SELECT UPPER(TRIM(frame_number)) AS frame_number,
+              UPPER(TRIM(COALESCE(battery_serial, battery_no, ''))) AS battery_no,
+              UPPER(TRIM(COALESCE(motor_serial, motor_no, ''))) AS motor_no
+       FROM cycle_units WHERE shop_id = $1`,
       [shopId]
     );
-    const dbFrameSet = new Set(existingFramesRes.rows.map((r) => r.frame_number));
+    const dbFrameSet = new Set(existingFramesRes.rows.map((r) => r.frame_number).filter(Boolean));
+    const dbBatterySet = new Set(existingFramesRes.rows.map((r) => r.battery_no).filter(Boolean));
+    const dbMotorSet = new Set(existingFramesRes.rows.map((r) => r.motor_no).filter(Boolean));
+    const seenBatteries = new Set();
+    const seenMotors = new Set();
     const supMap = new Map(snap.suppliers.map((s) => [s.name.trim().toLowerCase(), s.id]));
 
     for (let i = 0; i < mappedRows.length; i += 1) {
@@ -812,6 +914,10 @@ async function validateRowsForModule(client, shopId, snap, moduleName, mappedRow
       const supplierInput = String(row.supplier_name || '').trim();
       const entryType = String(row.entry_type || 'FRAME').trim().toUpperCase();
       const frameNo = String(row.frame_number || '').trim().toUpperCase();
+      const batteryNo = String(row.battery_no || '').trim().toUpperCase();
+      const motorNo = String(row.motor_no || '').trim().toUpperCase();
+      const chargerNo = String(row.charger_no || '').trim().toUpperCase();
+      const controllerNo = String(row.controller_no || '').trim().toUpperCase();
       const rawQty = String(row.quantity ?? '').trim();
       const purchaseRate = parseCleanNumber(row.purchase_rate);
       const sellingPrice = row.selling_price !== '' && row.selling_price !== undefined ? parseCleanNumber(row.selling_price) : 0;
@@ -848,7 +954,16 @@ async function validateRowsForModule(client, shopId, snap, moduleName, mappedRow
             `Brand mismatch: "${modelKeyInput}" belongs to Brand "${matchedVariant.brand_name}", not "${brandInput}"`
           );
         }
-        if (catInput && matchedVariant.category_name && matchedVariant.category_name.toLowerCase() !== catInput.toLowerCase()) {
+        const isECycleAlias = (a, b) => {
+          const eCycleNames = ['e-cycles', 'electric cycles (e-cycles)'];
+          return eCycleNames.includes(a.toLowerCase()) && eCycleNames.includes(b.toLowerCase());
+        };
+        if (
+          catInput &&
+          matchedVariant.category_name &&
+          matchedVariant.category_name.toLowerCase() !== catInput.toLowerCase() &&
+          !isECycleAlias(matchedVariant.category_name, catInput)
+        ) {
           errors.push(
             `Category mismatch: "${modelKeyInput}" belongs to Category "${matchedVariant.category_name}", not "${catInput}"`
           );
@@ -891,6 +1006,24 @@ async function validateRowsForModule(client, shopId, snap, moduleName, mappedRow
         } else {
           seenKeys.add(frameNo);
         }
+        if (batteryNo) {
+          if (seenBatteries.has(batteryNo)) {
+            errors.push(`Duplicate Battery Serial No. "${batteryNo}" inside this file`);
+          } else if (dbBatterySet.has(batteryNo)) {
+            errors.push(`Battery Serial No. "${batteryNo}" already exists in stock`);
+          } else {
+            seenBatteries.add(batteryNo);
+          }
+        }
+        if (motorNo) {
+          if (seenMotors.has(motorNo)) {
+            errors.push(`Duplicate Motor Serial No. "${motorNo}" inside this file`);
+          } else if (dbMotorSet.has(motorNo)) {
+            errors.push(`Motor Serial No. "${motorNo}" already exists in stock`);
+          } else {
+            seenMotors.add(motorNo);
+          }
+        }
       } else if (entryType === 'BULK') {
         if (frameNo) {
           warnings.push(`Frame No. "${frameNo}" ignored because Entry Type = BULK`);
@@ -914,11 +1047,16 @@ async function validateRowsForModule(client, shopId, snap, moduleName, mappedRow
         supplier_name: supplierInput,
         entry_type: entryType,
         frame_number: entryType === 'FRAME' ? frameNo : '',
+        battery_no: entryType === 'FRAME' ? batteryNo : '',
+        motor_no: entryType === 'FRAME' ? motorNo : '',
+        charger_no: entryType === 'FRAME' ? chargerNo : '',
+        controller_no: entryType === 'FRAME' ? controllerNo : '',
         quantity: qty,
         purchase_rate: purchaseRate,
         selling_price: sellingPrice > 0 ? sellingPrice : Number(matchedVariant?.selling_price || 0),
         mrp: mrp > 0 ? mrp : Number(matchedVariant?.mrp || 0),
         hsn_code: matchedVariant?.hsn_code || '87120010',
+        is_electric: Boolean(matchedVariant?.is_electric || batteryNo || motorNo || chargerNo || controllerNo),
       };
 
       const isDupDb = entryType === 'FRAME' && frameNo && dbFrameSet.has(frameNo) && errors.length === 1;
@@ -1199,25 +1337,29 @@ async function commitBulkImport(shopId, firmId, userId, moduleName, { rows = [],
           brandRow = { id: bId, name: n.brand, company_id: compId };
           snap.brands.push(brandRow);
         }
-        let catRow = snap.categories.find((c) => c.name.toLowerCase() === n.category.toLowerCase());
+        const catSource = snap.rawCategories || snap.categories;
+        let catRow = catSource.find((c) => c.name.toLowerCase() === n.category.toLowerCase());
         if (!catRow && allowNewMasters) {
           const cId = crypto.randomUUID();
-          await client.query(`INSERT INTO categories (id, shop_id, name, is_active) VALUES ($1, $2, $3, TRUE)`, [cId, shopId, n.category]);
+          await client.query(
+            `INSERT INTO categories (id, shop_id, name, is_e_cycle_category, is_active) VALUES ($1, $2, $3, $4, TRUE)`,
+            [cId, shopId, n.category, Boolean(n.is_electric)]
+          );
           catRow = { id: cId, name: n.category };
           snap.categories.push(catRow);
         }
         const modelId = crypto.randomUUID();
         await client.query(
-          `INSERT INTO cycle_models (id, shop_id, brand_id, category_id, name, hsn_code, gst_rate, variant_size, is_active)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE)`,
-          [modelId, shopId, brandRow.id, catRow.id, n.model_name, n.hsn_code, n.gst_rate, n.size]
+          `INSERT INTO cycle_models (id, shop_id, brand_id, category_id, name, hsn_code, gst_rate, variant_size, is_e_cycle, is_electric, is_active)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, TRUE)`,
+          [modelId, shopId, brandRow.id, catRow.id, n.model_name, n.hsn_code, n.gst_rate, n.size, Boolean(n.is_electric)]
         );
         const varId = crypto.randomUUID();
         const sku = `${n.brand.slice(0, 3).toUpperCase()}-${n.model_name.replace(/[^A-Z0-9]/gi, '').slice(0, 6).toUpperCase()}-${n.size}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
         await client.query(
-          `INSERT INTO cycle_variants (id, shop_id, model_id, sku, sku_code, wheel_size, size, color, mrp, default_selling_price, default_gst_rate, is_active)
-           VALUES ($1, $2, $3, $4, $4, $5, $5, $6, $7, $8, $9, TRUE)`,
-          [varId, shopId, modelId, sku, n.size, n.color, n.mrp, n.wholesale_price || n.mrp, n.gst_rate]
+          `INSERT INTO cycle_variants (id, shop_id, model_id, sku, sku_code, wheel_size, size, color, battery_spec, mrp, default_selling_price, default_gst_rate, is_active)
+           VALUES ($1, $2, $3, $4, $4, $5, $5, $6, $7, $8, $9, $10, TRUE)`,
+          [varId, shopId, modelId, sku, n.size, n.color, n.battery_spec || null, n.mrp, n.wholesale_price || n.mrp, n.gst_rate]
         );
         createdIds.push({ table: 'cycle_variants', id: varId }, { table: 'cycle_models', id: modelId });
         insertedCount += 1;
@@ -1234,9 +1376,10 @@ async function commitBulkImport(shopId, firmId, userId, moduleName, { rows = [],
           await client.query(
             `INSERT INTO cycle_units (
                id, shop_id, firm_id, supplier_id, variant_id, frame_number,
+               battery_no, battery_serial, motor_no, motor_serial, charger_no, charger_serial, controller_no,
                purchase_price, selling_price, mrp, status, sync_status
              )
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'AVAILABLE', 'PENDING')`,
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8, $8, $9, $9, $10, $11, $12, $13, 'AVAILABLE', 'PENDING')`,
             [
               unitId,
               shopId,
@@ -1244,6 +1387,10 @@ async function commitBulkImport(shopId, firmId, userId, moduleName, { rows = [],
               n.supplier_id,
               n.variant_id,
               n.frame_number,
+              n.battery_no || null,
+              n.motor_no || null,
+              n.charger_no || null,
+              n.controller_no || null,
               n.purchase_rate,
               n.selling_price || n.mrp || n.purchase_rate,
               n.mrp || n.selling_price || n.purchase_rate,

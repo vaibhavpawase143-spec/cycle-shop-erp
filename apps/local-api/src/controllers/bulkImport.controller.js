@@ -56,14 +56,17 @@ async function getMeta(req, res) {
 async function downloadTemplate(req, res) {
   try {
     const firmId = req.headers['x-firm-id'] || req.query.firm_id || req.user.firm_id || null;
+    const variant = String(req.query.variant || '').trim().toUpperCase();
     const { workbook, catalogVersion } = await bulkImportService.generateTemplateWorkbook(
       req.user.shop_id,
       firmId,
-      req.params.module
+      req.params.module,
+      { variant }
     );
     const mod = String(req.params.module || '').toLowerCase();
+    const suffix = mod === 'stock' && variant === 'ECYCLE' ? '-ecycle' : '';
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename="CyclePro-${mod}-template-${catalogVersion}.xlsx"`);
+    res.setHeader('Content-Disposition', `attachment; filename="CyclePro-${mod}${suffix}-template-${catalogVersion}.xlsx"`);
     res.setHeader('X-Catalog-Version', catalogVersion);
     const buf = await workbook.xlsx.writeBuffer();
     return res.send(Buffer.from(buf));

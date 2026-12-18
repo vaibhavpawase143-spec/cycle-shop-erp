@@ -83,6 +83,7 @@ function StockContent({ activeShop }) {
     battery_no: '',
     charger_no: '',
     motor_no: '',
+    controller_no: '',
     notes: '',
   });
   const [replacements, setReplacements] = useState([]);
@@ -107,6 +108,8 @@ function StockContent({ activeShop }) {
     battery_no: '',
     charger_no: '',
     motor_no: '',
+    controller_no: '',
+    is_e_cycle: false,
     purchase_price: '0',
     gst_amount: '0',
     transport_cost: '0',
@@ -216,6 +219,7 @@ function StockContent({ activeShop }) {
       battery_no: unit.battery_serial || unit.battery_no || '',
       charger_no: unit.charger_serial || unit.charger_no || '',
       motor_no: unit.motor_serial || unit.motor_no || '',
+      controller_no: unit.controller_no || '',
       notes: unit.notes || '',
     });
     loadReplacements(unit.id);
@@ -231,6 +235,7 @@ function StockContent({ activeShop }) {
         battery_no: unitEdit.battery_no,
         charger_no: unitEdit.charger_no,
         motor_no: unitEdit.motor_no,
+        controller_no: unitEdit.controller_no,
         notes: unitEdit.notes,
       });
       setSelectedUnit(null);
@@ -293,6 +298,7 @@ function StockContent({ activeShop }) {
         battery_no: '',
         charger_no: '',
         motor_no: '',
+        controller_no: '',
       }));
       await loadStockData();
       emitDataUpdated('stock');
@@ -968,11 +974,12 @@ function StockContent({ activeShop }) {
                         {u.frame_number}
                         {u.is_electric && <Zap className="w-3.5 h-3.5 text-amber-500" />}
                       </div>
-                      {(u.battery_serial || u.battery_no || u.charger_serial || u.charger_no || u.motor_serial || u.motor_no) && (
+                      {(u.battery_serial || u.battery_no || u.charger_serial || u.charger_no || u.motor_serial || u.motor_no || u.controller_no) && (
                         <p className="text-[11px] text-slate-500">
                           Bat: {u.battery_serial || u.battery_no || '—'} &bull; Chg:{' '}
                           {u.charger_serial || u.charger_no || '—'} &bull; Mot:{' '}
                           {u.motor_serial || u.motor_no || '—'}
+                          {u.controller_no ? ` • Ctrl: ${u.controller_no}` : ''}
                         </p>
                       )}
                     </td>
@@ -1597,6 +1604,15 @@ function StockContent({ activeShop }) {
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                 />
               </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Controller No. (E-Cycle)</label>
+                <input
+                  type="text"
+                  value={unitEdit.controller_no}
+                  onChange={(e) => setUnitEdit({ ...unitEdit, controller_no: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
               <button
                 type="submit"
                 className="w-full rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white cursor-pointer"
@@ -1716,7 +1732,17 @@ function StockContent({ activeShop }) {
               <select
                 required
                 value={openingForm.variant_id}
-                onChange={(e) => setOpeningForm({ ...openingForm, variant_id: e.target.value })}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  const v = variantSummary.find((item) => item.variant_id === nextId);
+                  const isElec = Boolean(v?.is_electric || v?.is_e_cycle);
+                  setOpeningForm((prev) => ({
+                    ...prev,
+                    variant_id: nextId,
+                    is_e_cycle: isElec,
+                    hsn_code: isElec ? '87116010' : prev.hsn_code === '87116010' ? '87120010' : prev.hsn_code,
+                  }));
+                }}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
               >
                 {variantSummary.map((v) => (
@@ -1725,6 +1751,25 @@ function StockContent({ activeShop }) {
                   </option>
                 ))}
               </select>
+            </div>
+            <div className="flex items-center justify-between rounded-lg border border-amber-200 bg-amber-50/60 px-3 py-2">
+              <span className="text-xs font-semibold text-amber-900">Cycle Type</span>
+              <div className="inline-flex rounded-lg border border-amber-300 bg-white p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setOpeningForm((prev) => ({ ...prev, is_e_cycle: false }))}
+                  className={`px-2.5 py-1 text-xs font-semibold rounded-md cursor-pointer ${!openingForm.is_e_cycle ? 'bg-slate-800 text-white' : 'text-slate-600'}`}
+                >
+                  Normal
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOpeningForm((prev) => ({ ...prev, is_e_cycle: true, hsn_code: prev.hsn_code === '87120010' ? '87116010' : prev.hsn_code }))}
+                  className={`px-2.5 py-1 text-xs font-semibold rounded-md cursor-pointer ${openingForm.is_e_cycle ? 'bg-amber-600 text-white' : 'text-slate-600'}`}
+                >
+                  E-Cycle
+                </button>
+              </div>
             </div>
             <div className="flex gap-2">
               <button
@@ -1828,14 +1873,15 @@ function StockContent({ activeShop }) {
                 />
               </div>
             </div>
-            <div className="grid grid-cols-3 gap-2">
+            {openingForm.is_e_cycle && (
+            <div className="grid grid-cols-2 gap-2 rounded-lg border border-amber-200 bg-amber-50/40 p-2.5">
               <div>
                 <label className="block text-[11px] font-medium text-slate-700 mb-1">{t.batterySerialE}</label>
                 <input
                   type="text"
                   value={openingForm.battery_no}
                   onChange={(e) => setOpeningForm({ ...openingForm, battery_no: e.target.value.toUpperCase() })}
-                  className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs font-mono"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-mono"
                 />
               </div>
               <div>
@@ -1844,7 +1890,7 @@ function StockContent({ activeShop }) {
                   type="text"
                   value={openingForm.charger_no}
                   onChange={(e) => setOpeningForm({ ...openingForm, charger_no: e.target.value.toUpperCase() })}
-                  className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs font-mono"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-mono"
                 />
               </div>
               <div>
@@ -1853,10 +1899,20 @@ function StockContent({ activeShop }) {
                   type="text"
                   value={openingForm.motor_no}
                   onChange={(e) => setOpeningForm({ ...openingForm, motor_no: e.target.value.toUpperCase() })}
-                  className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs font-mono"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 mb-1">Controller No.</label>
+                <input
+                  type="text"
+                  value={openingForm.controller_no}
+                  onChange={(e) => setOpeningForm({ ...openingForm, controller_no: e.target.value.toUpperCase() })}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-mono"
                 />
               </div>
             </div>
+            )}
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"

@@ -860,13 +860,18 @@ async function startFreeTrial(req, res) {
     await seedMasterDefaultsWithClient(client, shopId);
 
     const catBikeId = crypto.randomUUID();
-    const catEBikeId = crypto.randomUUID();
     await client.query(
       `INSERT INTO categories (id, shop_id, name, is_e_cycle_category, is_active)
-       VALUES ($1, $3, 'Standard Bicycles', FALSE, TRUE),
-              ($2, $3, 'Electric Cycles (E-Cycles)', TRUE, TRUE)`,
-      [catBikeId, catEBikeId, shopId]
+       VALUES ($1, $2, 'Standard Bicycles', FALSE, TRUE)
+       ON CONFLICT (shop_id, name) DO NOTHING`,
+      [catBikeId, shopId]
     );
+    const catLookupRes = await client.query(
+      `SELECT id, name FROM categories WHERE shop_id = $1 AND name IN ('Standard Bicycles', 'E-Cycles')`,
+      [shopId]
+    );
+    const resolvedBikeCatId = catLookupRes.rows.find((r) => r.name === 'Standard Bicycles')?.id || catBikeId;
+    const catEBikeId = catLookupRes.rows.find((r) => r.name === 'E-Cycles')?.id || resolvedBikeCatId;
 
     const compId = crypto.randomUUID();
     await client.query(
@@ -898,7 +903,7 @@ async function startFreeTrial(req, res) {
          ($1, $4, $5, $6, $9, 'Hero Sprint 26T', FALSE, FALSE, '87120010', 5.00, 12, 'PCS', '26T', 'Neon Red', 'SINGLE_SPEED', TRUE),
          ($2, $4, $5, $7, $9, 'Firefox Bad Attitude 29T', FALSE, FALSE, '87120010', 12.00, 12, 'PCS', '29T', 'Matte Black', 'MULTI_GEAR', TRUE),
          ($3, $4, $5, $8, $10, 'Tata Stryder E-Cycle', TRUE, TRUE, '87116010', 5.00, 24, 'PCS', '27.5T', 'Electric Blue', 'ELECTRIC', TRUE)`,
-      [m1Id, m2Id, m3Id, shopId, compId, bHeroId, bFireId, bTataId, catBikeId, catEBikeId]
+      [m1Id, m2Id, m3Id, shopId, compId, bHeroId, bFireId, bTataId, resolvedBikeCatId, catEBikeId]
     );
 
     const v1Id = crypto.randomUUID();

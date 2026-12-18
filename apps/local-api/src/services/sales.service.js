@@ -801,7 +801,7 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
         }
         const vRow = varRes.rows[0];
         const availRes = await client.query(
-          `SELECT id, variant_id, frame_number, battery_no, charger_no, motor_no,
+          `SELECT id, variant_id, frame_number, battery_no, charger_no, motor_no, controller_no,
                   status, landing_cost, selling_price, mrp
            FROM cycle_units
            WHERE variant_id = $1 AND shop_id = $2
@@ -877,7 +877,7 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
       let unit;
       if (item.cycle_unit_id) {
         const unitRes = await client.query(
-          `SELECT cu.id, cu.variant_id, cu.frame_number, cu.battery_no, cu.charger_no, cu.motor_no,
+          `SELECT cu.id, cu.variant_id, cu.frame_number, cu.battery_no, cu.charger_no, cu.motor_no, cu.controller_no,
                   cu.status, cu.landing_cost, cu.selling_price, cu.mrp,
                   cm.hsn_code, COALESCE(cm.gst_rate, cv.default_gst_rate, 12.00) AS default_gst_rate,
                   COALESCE(cm.warranty_months, 12) AS warranty_months,
@@ -1097,8 +1097,13 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
       totalLandingCost = toNumber(totalLandingCost + toNumber(u.landing_cost));
 
       const serialsBase =
-        u.is_electric || u.battery_no || u.charger_no || u.motor_no
-          ? { battery_no: u.battery_no || null, charger_no: u.charger_no || null, motor_no: u.motor_no || null }
+        u.is_electric || u.battery_no || u.charger_no || u.motor_no || u.controller_no
+          ? {
+              battery_no: u.battery_no || null,
+              charger_no: u.charger_no || null,
+              motor_no: u.motor_no || null,
+              controller_no: u.controller_no || null,
+            }
           : null;
       const serialsJson = line.is_wholesale_pool
         ? {
@@ -2736,7 +2741,7 @@ async function updateSalesInvoice({ shopId, userId, invoiceId, payload = {}, ipA
       let unit;
       if (item.cycle_unit_id) {
         const unitRes = await client.query(
-          `SELECT cu.id, cu.variant_id, cu.frame_number, cu.battery_no, cu.charger_no, cu.motor_no,
+          `SELECT cu.id, cu.variant_id, cu.frame_number, cu.battery_no, cu.charger_no, cu.motor_no, cu.controller_no,
                   cu.status, cu.landing_cost, cu.selling_price, cu.mrp,
                   cm.hsn_code, COALESCE(cm.gst_rate, cv.default_gst_rate, 12.00) AS default_gst_rate,
                   COALESCE(cm.warranty_months, 12) AS warranty_months,
@@ -2985,8 +2990,13 @@ async function updateSalesInvoice({ shopId, userId, invoiceId, payload = {}, ipA
     for (const line of calc.computedItems) {
       const u = line.unit;
       const serialsJson =
-        u.is_electric || u.battery_no || u.charger_no || u.motor_no
-          ? { battery_no: u.battery_no || null, charger_no: u.charger_no || null, motor_no: u.motor_no || null }
+        u.is_electric || u.battery_no || u.charger_no || u.motor_no || u.controller_no
+          ? {
+              battery_no: u.battery_no || null,
+              charger_no: u.charger_no || null,
+              motor_no: u.motor_no || null,
+              controller_no: u.controller_no || null,
+            }
           : null;
 
       await client.query(

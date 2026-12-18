@@ -42,18 +42,20 @@ export default function BulkImportWizardModal({ open, onClose, moduleName, title
 
   if (!open) return null;
 
-  const handleDownloadTemplate = async () => {
+  const handleDownloadTemplate = async (variant = '') => {
     setBusy(true);
     setError('');
     try {
-      const res = await apiClient.get(`/bulk-import/${moduleName}/template`, { responseType: 'blob' });
+      const qs = moduleName === 'STOCK' && variant === 'ecycle' ? '?variant=ecycle' : '';
+      const res = await apiClient.get(`/bulk-import/${moduleName}/template${qs}`, { responseType: 'blob' });
       const blob = new Blob([res.data], {
         type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `CyclePro-${moduleName.toLowerCase()}-template.xlsx`;
+      const suffix = moduleName === 'STOCK' && variant === 'ecycle' ? '-ecycle' : '';
+      a.download = `CyclePro-${moduleName.toLowerCase()}${suffix}-template.xlsx`;
       a.click();
       URL.revokeObjectURL(url);
       pushToast({ type: 'success', title: 'Template Downloaded', message: 'Fill Import_Data and upload in Step 2.' });
@@ -311,12 +313,23 @@ export default function BulkImportWizardModal({ open, onClose, moduleName, title
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={handleDownloadTemplate}
+                  onClick={() => handleDownloadTemplate()}
                   className="inline-flex items-center gap-2 rounded-xl bg-[#0F3D91] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#0c3176] disabled:opacity-50 cursor-pointer"
                 >
                   <Download className="w-4 h-4" />
                   {busy ? 'Generating...' : 'Download Fresh Template (.xlsx)'}
                 </button>
+                {moduleName === 'STOCK' && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleDownloadTemplate('ecycle')}
+                    className="inline-flex items-center gap-2 rounded-xl border border-amber-400 bg-amber-50 px-4 py-2.5 text-xs font-bold text-amber-900 hover:bg-amber-100 disabled:opacity-50 cursor-pointer"
+                  >
+                    <Download className="w-4 h-4 text-amber-700" />
+                    {busy ? 'Generating...' : 'Download E-Cycle Stock Template (.xlsx)'}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setStep(2)}
@@ -649,6 +662,39 @@ export default function BulkImportWizardModal({ open, onClose, moduleName, title
                                     }`}
                                   />
                                 </div>
+                                {n.entry_type !== 'BULK' &&
+                                  (n.is_electric || n.battery_no || n.motor_no || n.charger_no || n.controller_no) && (
+                                    <div className="grid grid-cols-2 gap-1 pt-1">
+                                      <input
+                                        value={n.battery_no ?? ''}
+                                        onChange={(e) => handleInlineCellEdit(idx, 'battery_no', e.target.value)}
+                                        placeholder="Battery Serial"
+                                        title="Battery Serial No."
+                                        className="w-full rounded border border-amber-300 bg-amber-50/40 px-1.5 py-0.5 text-[11px] font-mono"
+                                      />
+                                      <input
+                                        value={n.motor_no ?? ''}
+                                        onChange={(e) => handleInlineCellEdit(idx, 'motor_no', e.target.value)}
+                                        placeholder="Motor Serial"
+                                        title="Motor Serial No."
+                                        className="w-full rounded border border-amber-300 bg-amber-50/40 px-1.5 py-0.5 text-[11px] font-mono"
+                                      />
+                                      <input
+                                        value={n.charger_no ?? ''}
+                                        onChange={(e) => handleInlineCellEdit(idx, 'charger_no', e.target.value)}
+                                        placeholder="Charger Serial"
+                                        title="Charger Serial No."
+                                        className="w-full rounded border border-amber-300 bg-amber-50/40 px-1.5 py-0.5 text-[11px] font-mono"
+                                      />
+                                      <input
+                                        value={n.controller_no ?? ''}
+                                        onChange={(e) => handleInlineCellEdit(idx, 'controller_no', e.target.value)}
+                                        placeholder="Controller No."
+                                        title="Controller No."
+                                        className="w-full rounded border border-amber-300 bg-amber-50/40 px-1.5 py-0.5 text-[11px] font-mono"
+                                      />
+                                    </div>
+                                  )}
                               </div>
                             ) : (
                               <input
