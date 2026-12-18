@@ -62,7 +62,13 @@ function PosBillingContent({ activeShop, profile }) {
   const t = POS_STRINGS[language] || POS_STRINGS.en;
   const [searchParams, setSearchParams] = useSearchParams();
   const shopId = activeShop?.id || '';
-  const isOwner = Boolean(profile?.role === 'SHOP_OWNER' || profile?.is_owner);
+  const ownerRoleStr = String(profile?.user?.role || profile?.role || profile?.access?.role || '').toUpperCase();
+  const isOwner = Boolean(
+    profile?.access?.isOwner ||
+      profile?.access?.is_owner ||
+      profile?.is_owner ||
+      ['OWNER', 'SHOP_OWNER'].includes(ownerRoleStr)
+  );
   const formRef = useRef(null);
   const [loadingEditInvoice, setLoadingEditInvoice] = useState(false);
   const [editingInvoiceUnits, setEditingInvoiceUnits] = useState([]);
