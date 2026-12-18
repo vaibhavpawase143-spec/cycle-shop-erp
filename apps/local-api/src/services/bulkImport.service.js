@@ -271,10 +271,10 @@ function getModuleColumns(moduleName) {
       ];
     case 'STOCK':
       return [
-        { key: 'brand', header: 'Brand *', required: true, width: 18 },
-        { key: 'category', header: 'Category *', required: true, width: 18 },
+        { key: 'brand', header: 'Brand', required: false, width: 18 },
+        { key: 'category', header: 'Category', required: false, width: 18 },
         { key: 'model_key', header: 'Model / Variant *', required: true, width: 34 },
-        { key: 'size', header: 'Size *', required: true, width: 12 },
+        { key: 'size', header: 'Size', required: false, width: 12 },
         { key: 'color', header: 'Color', required: false, width: 14 },
         { key: 'supplier_name', header: 'Supplier Name', required: false, width: 24 },
         { key: 'entry_type', header: 'Entry Type *', required: true, width: 14 },
@@ -430,6 +430,10 @@ async function generateTemplateWorkbook(shopId, firmId, moduleName) {
     { header: 'GST_Slabs', defName: 'LookupGstSlabs', values: GST_SLABS },
     { header: 'Entry_Types', defName: 'LookupEntryTypes', values: ENTRY_TYPES },
     { header: 'Customer_Types', defName: 'LookupCustomerTypes', values: CUSTOMER_TYPES },
+    { header: 'Model_Brands', defName: 'LookupModelBrands', values: snap.variants.map((v) => String(v.brand_name || '').trim()) },
+    { header: 'Model_Categories', defName: 'LookupModelCategories', values: snap.variants.map((v) => String(v.category_name || '').trim()) },
+    { header: 'Model_Sizes', defName: 'LookupModelSizes', values: snap.variants.map((v) => String(v.size || '').trim()) },
+    { header: 'Model_Colors', defName: 'LookupModelColors', values: snap.variants.map((v) => String(v.color || '').trim()) },
   ];
   wsLookups.getRow(1).values = lookupCols.map((l) => l.header);
   const maxLen = Math.max(1, ...lookupCols.map((l) => l.values.length));
@@ -479,6 +483,10 @@ async function generateTemplateWorkbook(shopId, firmId, moduleName) {
     GST_Slabs: 'I',
     Entry_Types: 'J',
     Customer_Types: 'K',
+    Model_Brands: 'L',
+    Model_Categories: 'M',
+    Model_Sizes: 'N',
+    Model_Colors: 'O',
   };
   const lenMap = Object.fromEntries(lookupCols.map((l) => [l.header, Math.max(1, l.values.length)]));
   const defNameMap = Object.fromEntries(lookupCols.map((l) => [l.header, l.defName]));
@@ -519,6 +527,24 @@ async function generateTemplateWorkbook(shopId, firmId, moduleName) {
     bindDropdown('color', 'Colors');
     bindDropdown('supplier_name', 'Suppliers');
     bindDropdown('entry_type', 'Entry_Types');
+    for (let r = 3; r <= 200; r += 1) {
+      wsData.getCell(r, 1).value = {
+        formula: `IFERROR(INDEX(LookupModelBrands, MATCH($C${r}, LookupModelKeys, 0)), "")`,
+        result: '',
+      };
+      wsData.getCell(r, 2).value = {
+        formula: `IFERROR(INDEX(LookupModelCategories, MATCH($C${r}, LookupModelKeys, 0)), "")`,
+        result: '',
+      };
+      wsData.getCell(r, 4).value = {
+        formula: `IFERROR(INDEX(LookupModelSizes, MATCH($C${r}, LookupModelKeys, 0)), "")`,
+        result: '',
+      };
+      wsData.getCell(r, 5).value = {
+        formula: `IFERROR(INDEX(LookupModelColors, MATCH($C${r}, LookupModelKeys, 0)), "")`,
+        result: '',
+      };
+    }
   } else if (upper === 'CUSTOMERS') {
     bindDropdown('customer_type', 'Customer_Types');
     bindDropdown('state', 'States');
@@ -808,22 +834,22 @@ async function validateRowsForModule(client, shopId, snap, moduleName, mappedRow
       }
 
       if (!matchedVariant) {
-        errors.push(`Model / Variant "${modelKeyInput}" not found in active firm catalog.`);
+        errors.push(`Model / Variant "${modelKeyInput}" not found in active firm catalog`);
       } else {
         // Strict Brand + Category + Model + Size consistency check
         if (brandInput && matchedVariant.brand_name && matchedVariant.brand_name.toLowerCase() !== brandInput.toLowerCase()) {
           errors.push(
-            `Brand mismatch: "${modelKeyInput}" belongs to Brand "${matchedVariant.brand_name}", not "${brandInput}".`
+            `Brand mismatch: "${modelKeyInput}" belongs to Brand "${matchedVariant.brand_name}", not "${brandInput}"`
           );
         }
         if (catInput && matchedVariant.category_name && matchedVariant.category_name.toLowerCase() !== catInput.toLowerCase()) {
           errors.push(
-            `Category mismatch: "${modelKeyInput}" belongs to Category "${matchedVariant.category_name}", not "${catInput}".`
+            `Category mismatch: "${modelKeyInput}" belongs to Category "${matchedVariant.category_name}", not "${catInput}"`
           );
         }
         if (sizeInput && matchedVariant.size && matchedVariant.size.toLowerCase() !== sizeInput.toLowerCase()) {
           errors.push(
-            `Size mismatch: "${modelKeyInput}" has Size "${matchedVariant.size}", not "${sizeInput}".`
+            `Size mismatch: "${modelKeyInput}" has Size "${matchedVariant.size}", not "${sizeInput}"`
           );
         }
       }
@@ -832,7 +858,7 @@ async function validateRowsForModule(client, shopId, snap, moduleName, mappedRow
       if (supplierInput) {
         supplierId = supMap.get(supplierInput.toLowerCase()) || null;
         if (!supplierId) {
-          errors.push(`Supplier "${supplierInput}" not found in active shop.`);
+          errors.push(`Supplier "${supplierInput}" not found in active shop`);
         }
       }
 
@@ -858,10 +884,10 @@ async function validateRowsForModule(client, shopId, snap, moduleName, mappedRow
 
       const norm = {
         variant_id: matchedVariant?.variant_id || null,
-        brand: matchedVariant?.brand_name || brandInput,
-        category: matchedVariant?.category_name || catInput,
+        brand: brandInput || matchedVariant?.brand_name || '',
+        category: catInput || matchedVariant?.category_name || '',
         model_key: matchedVariant?.model_key || modelKeyInput,
-        size: matchedVariant?.size || sizeInput,
+        size: sizeInput || matchedVariant?.size || '',
         color: colorInput || matchedVariant?.color || 'Standard',
         supplier_id: supplierId,
         supplier_name: supplierInput,
@@ -880,6 +906,15 @@ async function validateRowsForModule(client, shopId, snap, moduleName, mappedRow
         status: errors.length === 0 ? 'VALID' : isDupDb ? 'DUPLICATE' : 'ERROR',
         errors,
         normalized: norm,
+        matched_variant: matchedVariant
+          ? {
+              brand: matchedVariant.brand_name || '',
+              category: matchedVariant.category_name || '',
+              size: matchedVariant.size || '',
+              color: matchedVariant.color || 'Standard',
+              model_key: matchedVariant.model_key || '',
+            }
+          : null,
         raw: row,
       });
     }

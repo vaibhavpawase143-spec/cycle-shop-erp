@@ -105,12 +105,13 @@ export default function BulkImportWizardModal({ open, onClose, moduleName, title
     );
   };
 
-  const handleRevalidateEdited = async () => {
+  const handleRevalidateEdited = async (rowsOverride = null) => {
+    const targetRows = Array.isArray(rowsOverride) ? rowsOverride : editableRows;
     setBusy(true);
     setError('');
     try {
       const { data } = await apiClient.post(`/bulk-import/${moduleName}/preview`, {
-        rows: editableRows.map((r) => r.normalized || r.raw),
+        rows: targetRows.map((r) => r.normalized || r.raw),
         skip_sample_rows: false,
         allow_new_masters: allowNewMasters,
       });
@@ -121,6 +122,33 @@ export default function BulkImportWizardModal({ open, onClose, moduleName, title
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleFixFromModel = (rowIdx, mv) => {
+    if (!mv) return;
+    const nextRows = editableRows.map((r, idx) =>
+      idx === rowIdx
+        ? {
+            ...r,
+            normalized: {
+              ...r.normalized,
+              brand: mv.brand,
+              category: mv.category,
+              size: mv.size,
+              color: mv.color || r.normalized?.color || 'Standard',
+            },
+            raw: {
+              ...r.raw,
+              brand: mv.brand,
+              category: mv.category,
+              size: mv.size,
+              color: mv.color || r.raw?.color || 'Standard',
+            },
+          }
+        : r
+    );
+    setEditableRows(nextRows);
+    handleRevalidateEdited(nextRows);
   };
 
   const handleCommitValidOnly = async () => {
@@ -353,14 +381,37 @@ export default function BulkImportWizardModal({ open, onClose, moduleName, title
                     <tr>
                       <th className="py-2 px-2.5">#</th>
                       <th className="py-2 px-2.5">Status</th>
-                      <th className="py-2 px-2.5">Primary Value (Editable)</th>
-                      <th className="py-2 px-2.5">Key Detail (Editable)</th>
+                      <th className="py-2 px-2.5">
+                        {moduleName === 'STOCK'
+                          ? 'Model / Variant'
+                          : moduleName === 'SUPPLIERS'
+                          ? 'Supplier Name'
+                          : moduleName === 'MASTERS'
+                          ? 'Model Name'
+                          : 'Customer Name'}
+                      </th>
+                      <th className="py-2 px-2.5">
+                        {moduleName === 'STOCK'
+                          ? 'Frame No. / Qty'
+                          : moduleName === 'SUPPLIERS'
+                          ? 'GSTIN / Mobile'
+                          : moduleName === 'MASTERS'
+                          ? 'Brand / MRP'
+                          : 'Mobile No.'}
+                      </th>
                       <th className="py-2 px-2.5">Validation Message</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {editableRows.map((r, idx) => {
                       const n = r.normalized || {};
+                      const mv = r.matched_variant || null;
+                      const hasVariantMismatch =
+                        moduleName === 'STOCK' &&
+                        mv &&
+                        ((n.brand && mv.brand && n.brand.toLowerCase() !== mv.brand.toLowerCase()) ||
+                          (n.category && mv.category && n.category.toLowerCase() !== mv.category.toLowerCase()) ||
+                          (n.size && mv.size && n.size.toLowerCase() !== mv.size.toLowerCase()));
                       const primaryField =
                         moduleName === 'SUPPLIERS'
                           ? 'supplier_name'
@@ -379,6 +430,10 @@ export default function BulkImportWizardModal({ open, onClose, moduleName, title
                           : n.entry_type === 'BULK'
                           ? 'quantity'
                           : 'frame_number';
+                      const modelKeys = previewData?.lookups?.model_keys || [];
+                      const brands = previewData?.lookups?.brands || [];
+                      const categories = previewData?.lookups?.categories || [];
+                      const sizes = previewData?.lookups?.sizes || [];
                       return (
                         <tr
                           key={r.row_number || idx}
@@ -390,29 +445,126 @@ export default function BulkImportWizardModal({ open, onClose, moduleName, title
                               : 'bg-rose-50/40'
                           }
                         >
-                          <td className="py-1.5 px-2.5 font-mono">{r.row_number}</td>
-                          <td className="py-1.5 px-2.5 font-bold">
+                          <td className="py-1.5 px-2.5 font-mono align-top">{r.row_number}</td>
+                          <td className="py-1.5 px-2.5 font-bold align-top">
                             {r.status === 'VALID' && <span className="text-emerald-700">VALID</span>}
                             {r.status === 'DUPLICATE' && <span className="text-amber-700">DUPLICATE</span>}
                             {r.status === 'ERROR' && <span className="text-rose-700">ERROR</span>}
                           </td>
-                          <td className="py-1.5 px-2.5">
-                            <input
-                              value={n[primaryField] ?? ''}
-                              onChange={(e) => handleInlineCellEdit(idx, primaryField, e.target.value)}
-                              className="w-full rounded border border-slate-300 px-2 py-1 text-xs bg-white"
-                            />
+                          <td className="py-1.5 px-2.5 align-top">
+                            {moduleName === 'STOCK' ? (
+                              <div className="space-y-1 min-w-[240px]">
+                                <select
+                                  value={n.model_key ?? ''}
+                                  onChange={(e) => handleInlineCellEdit(idx, 'model_key', e.target.value)}
+                                  className="w-full rounded border border-slate-300 px-2 py-1 text-xs bg-white font-medium"
+                                >
+                                  {n.model_key && !modelKeys.includes(n.model_key) && (
+                                    <option value={n.model_key}>{n.model_key}</option>
+                                  )}
+                                  {modelKeys.map((mk) => (
+                                    <option key={mk} value={mk}>
+                                      {mk}
+                                    </option>
+                                  ))}
+                                </select>
+                                <div className="grid grid-cols-3 gap-1">
+                                  <select
+                                    value={n.brand ?? ''}
+                                    onChange={(e) => handleInlineCellEdit(idx, 'brand', e.target.value)}
+                                    title="Brand"
+                                    className={`rounded border px-1.5 py-0.5 text-[11px] bg-white ${
+                                      mv && n.brand && mv.brand && n.brand.toLowerCase() !== mv.brand.toLowerCase()
+                                        ? 'border-rose-400 text-rose-700 font-semibold'
+                                        : 'border-slate-300 text-slate-700'
+                                    }`}
+                                  >
+                                    <option value="">Brand</option>
+                                    {n.brand && !brands.includes(n.brand) && (
+                                      <option value={n.brand}>{n.brand}</option>
+                                    )}
+                                    {brands.map((b) => (
+                                      <option key={b} value={b}>
+                                        {b}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <select
+                                    value={n.category ?? ''}
+                                    onChange={(e) => handleInlineCellEdit(idx, 'category', e.target.value)}
+                                    title="Category"
+                                    className={`rounded border px-1.5 py-0.5 text-[11px] bg-white ${
+                                      mv && n.category && mv.category && n.category.toLowerCase() !== mv.category.toLowerCase()
+                                        ? 'border-rose-400 text-rose-700 font-semibold'
+                                        : 'border-slate-300 text-slate-700'
+                                    }`}
+                                  >
+                                    <option value="">Category</option>
+                                    {n.category && !categories.includes(n.category) && (
+                                      <option value={n.category}>{n.category}</option>
+                                    )}
+                                    {categories.map((c) => (
+                                      <option key={c} value={c}>
+                                        {c}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <select
+                                    value={n.size ?? ''}
+                                    onChange={(e) => handleInlineCellEdit(idx, 'size', e.target.value)}
+                                    title="Size"
+                                    className={`rounded border px-1.5 py-0.5 text-[11px] bg-white ${
+                                      mv && n.size && mv.size && n.size.toLowerCase() !== mv.size.toLowerCase()
+                                        ? 'border-rose-400 text-rose-700 font-semibold'
+                                        : 'border-slate-300 text-slate-700'
+                                    }`}
+                                  >
+                                    <option value="">Size</option>
+                                    {n.size && !sizes.includes(n.size) && (
+                                      <option value={n.size}>{n.size}</option>
+                                    )}
+                                    {sizes.map((s) => (
+                                      <option key={s} value={s}>
+                                        {s}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                              </div>
+                            ) : (
+                              <input
+                                value={n[primaryField] ?? ''}
+                                onChange={(e) => handleInlineCellEdit(idx, primaryField, e.target.value)}
+                                className="w-full rounded border border-slate-300 px-2 py-1 text-xs bg-white"
+                              />
+                            )}
                           </td>
-                          <td className="py-1.5 px-2.5">
+                          <td className="py-1.5 px-2.5 align-top">
                             <input
                               value={n[detailField] ?? ''}
                               onChange={(e) => handleInlineCellEdit(idx, detailField, e.target.value)}
                               className="w-full rounded border border-slate-300 px-2 py-1 text-xs bg-white font-mono"
                             />
                           </td>
-                          <td className="py-1.5 px-2.5 text-[11px]">
+                          <td className="py-1.5 px-2.5 text-[11px] align-top">
                             {Array.isArray(r.errors) && r.errors.length > 0 ? (
-                              <span className="text-rose-700">{r.errors.join('; ')}</span>
+                              <div className="space-y-1">
+                                <ul className="list-disc pl-4 space-y-0.5 text-rose-700">
+                                  {r.errors.map((msg, eIdx) => (
+                                    <li key={eIdx}>{msg}</li>
+                                  ))}
+                                </ul>
+                                {hasVariantMismatch && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleFixFromModel(idx, mv)}
+                                    disabled={busy}
+                                    className="inline-flex items-center rounded-md bg-emerald-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+                                  >
+                                    Fix from Model
+                                  </button>
+                                )}
+                              </div>
                             ) : Array.isArray(r.warnings) && r.warnings.length > 0 ? (
                               <span className="text-amber-700 font-semibold">Warning: {r.warnings.join('; ')}</span>
                             ) : (

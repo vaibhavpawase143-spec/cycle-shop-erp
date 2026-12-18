@@ -270,6 +270,10 @@ async function run() {
 
     const v2Wb = new ExcelJS.Workbook();
     await v2Wb.xlsx.load(stockTplV2.buffer);
+    const stockZip = await JSZip.loadAsync(stockTplV2.buffer);
+    const stockSheet1Xml = await stockZip.file('xl/worksheets/sheet1.xml').async('string');
+    assert.ok(stockSheet1Xml.includes('<dataValidations'), 'STOCK sheet1.xml must use standard OOXML <dataValidations>');
+    assert.ok(!stockSheet1Xml.includes('x14:dataValidations'), 'STOCK sheet1.xml must NOT emit x14:dataValidations');
     const v2Lookups = v2Wb.getWorksheet('_Lookups');
     const lookupStrings = [];
     v2Lookups.eachRow((r) => r.eachCell((c) => lookupStrings.push(String(c.value || ''))));
@@ -299,17 +303,19 @@ async function run() {
     const archerKey = `${seededBrand} | Keysto Archer 29 SS | 29T | Black`;
     const insaneKey = `${seededBrand} | Keysto Insane 29x2.40 SS | 29T | Blue`;
 
-    // 4 valid FRAME rows (row 1 lowercase with spaces to test trim+uppercase)
+    // 4 valid FRAME rows (row 1 lowercase with spaces to test trim+uppercase; row 5 blank Brand/Cat/Size auto-fill)
     v2Ws.addRow([seededBrand, seededCat, archerKey, '29T', 'Black', 'Pune E-Wheels', 'FRAME', '  kys-arc-26-0001  ', 1, 11000, 14500, 15000]);
     v2Ws.addRow([seededBrand, seededCat, archerKey, '29T', 'Black', 'Pune E-Wheels', 'FRAME', 'KYS-ARC-26-0002', 1, 11000, 14500, 15000]);
     v2Ws.addRow([seededBrand, seededCat, archerKey, '29T', 'Black', 'Pune E-Wheels', 'FRAME', 'KYS-ARC-26-0003', 1, 11000, 14500, 15000]);
     v2Ws.addRow([seededBrand, seededCat, archerKey, '29T', 'Black', 'Pune E-Wheels', 'FRAME', 'KYS-ARC-26-0004', 1, 11000, 14500, 15000]);
+    v2Ws.addRow(['', '', archerKey, '', '', 'Pune E-Wheels', 'FRAME', 'KYS-ARC-26-0006', 1, 11000, 14500, 15000]);
     // 2 valid BULK rows (6 + 2)
     v2Ws.addRow([seededBrand, seededCat, archerKey, '29T', 'Black', 'Pune E-Wheels', 'BULK', '', 6, 11000, 14500, 15000]);
     v2Ws.addRow([seededBrand, seededCat, insaneKey, '29T', 'Blue', 'Pune E-Wheels', 'BULK', '', 2, 12500, 16500, 17000]);
     // Error rows:
     v2Ws.addRow([seededBrand, seededCat, archerKey, '29T', 'Black', '', 'FRAME', 'KYS-ARC-26-0001', 1, 11000, 14500, 15000]); // dup in file
     v2Ws.addRow([seededBrand, seededCat, archerKey, '24T', 'Black', '', 'FRAME', 'KYS-ARC-26-0005', 1, 11000, 14500, 15000]); // size mismatch
+    v2Ws.addRow(['Avon', 'Electric Cycles (E-Cycles)', archerKey, '16T', 'Black', '', 'FRAME', 'KYS-ARC-26-0007', 1, 11000, 14500, 15000]); // 3-way mismatch + matched_variant check
     v2Ws.addRow([seededBrand, seededCat, archerKey, '29T', 'Black', '', 'BULK', '', 0, 11000, 14500, 15000]); // invalid qty 0
     v2Ws.addRow([seededBrand, seededCat, archerKey, '29T', 'Black', '', 'BULK', '', -3, 11000, 14500, 15000]); // invalid qty -3
     v2Ws.addRow([seededBrand, seededCat, archerKey, '29T', 'Black', '', 'FRAME', '=SUM(1+1)', 0, 0, 0, 0]); // formula injection + bad purchase rate
@@ -317,8 +323,21 @@ async function run() {
     const stockBuf = Buffer.from(await v2Wb.xlsx.writeBuffer());
     const stockPreview = await uploadXlsx('/bulk-import/STOCK/preview', { buffer: stockBuf, headers: authA });
     assert.strictEqual(stockPreview.status, 200);
-    assert.strictEqual(stockPreview.data.counts.valid, 6, `Expected 6 valid stock rows, got ${JSON.stringify(stockPreview.data.counts)}`);
-    assert.strictEqual(stockPreview.data.counts.error, 5, `Expected 5 error stock rows, got ${JSON.stringify(stockPreview.data.counts)}`);
+    assert.strictEqual(stockPreview.data.counts.valid, 7, `Expected 7 valid stock rows, got ${JSON.stringify(stockPreview.data.counts)}`);
+    assert.strictEqual(stockPreview.data.counts.error, 6, `Expected 6 error stock rows, got ${JSON.stringify(stockPreview.data.counts)}`);
+
+    const blankAutoFillRow = stockPreview.data.rows[4];
+    assert.strictEqual(blankAutoFillRow.status, 'VALID', 'Blank Brand/Category/Size with valid Model/Variant must auto-fill as VALID');
+    assert.strictEqual(blankAutoFillRow.normalized.brand, seededBrand);
+    assert.strictEqual(blankAutoFillRow.normalized.size, '29T');
+
+    const threeWayMismatchRow = stockPreview.data.rows[9];
+    assert.strictEqual(threeWayMismatchRow.status, 'ERROR');
+    assert.strictEqual(threeWayMismatchRow.errors.length, 3, 'Expected 3 separate mismatch errors');
+    assert.ok(threeWayMismatchRow.errors.every((e) => !e.endsWith('.')), 'Mismatch errors must not end with trailing period');
+    assert.strictEqual(threeWayMismatchRow.matched_variant?.brand, seededBrand);
+    assert.strictEqual(threeWayMismatchRow.matched_variant?.category, seededCat);
+    assert.strictEqual(threeWayMismatchRow.matched_variant?.size, '29T');
 
     const stockCommit = await requestRaw(
       'POST',
@@ -327,7 +346,7 @@ async function run() {
       authA
     );
     assert.strictEqual(stockCommit.status, 201);
-    assert.strictEqual(stockCommit.data.inserted_count, 12, 'Expected 4 frames + 8 bulk = 12 units imported');
+    assert.strictEqual(stockCommit.data.inserted_count, 13, 'Expected 5 frames + 8 bulk = 13 units imported');
 
     // Download Error_Rows.xlsx and verify formula neutralization
     const errXlsxRes = await requestRaw(
@@ -344,14 +363,14 @@ async function run() {
     errWs.eachRow((r) => r.eachCell((c) => errValues.push(String(c.value || ''))));
     assert.ok(errValues.some((v) => v === "'=SUM(1+1)"), 'Formula injection cell must be neutralized with leading apostrophe');
 
-    // Verify DB stock pool totals for Keysto Archer (4 frames + 6 bulk = 10 total)
+    // Verify DB stock pool totals for Keysto Archer (5 frames + 6 bulk = 11 total)
     const availAfter = await requestRaw('GET', '/stock/available', null, authA);
     const archerVar = availAfter.data.variants.find((v) => v.model_name === 'Keysto Archer 29 SS');
-    assert.strictEqual(Number(archerVar.available_frames), 4);
+    assert.strictEqual(Number(archerVar.available_frames), 5);
     assert.strictEqual(Number(archerVar.bulk_qty), 6);
-    assert.strictEqual(Number(archerVar.total_available), 10);
+    assert.strictEqual(Number(archerVar.total_available), 11);
 
-    // Wholesale sell 8 units -> consumes 6 bulk + 2 FIFO frames -> leaves 0 bulk + 2 frames
+    // Wholesale sell 8 units -> consumes 6 bulk + 2 FIFO frames -> leaves 0 bulk + 3 frames
     const whlSell = await requestRaw(
       'POST',
       '/sales/invoices',
@@ -367,7 +386,7 @@ async function run() {
     const availMid = await requestRaw('GET', '/stock/available', null, authA);
     const archerMid = availMid.data.variants.find((v) => v.model_name === 'Keysto Archer 29 SS');
     assert.strictEqual(Number(archerMid.bulk_qty), 0);
-    assert.strictEqual(Number(archerMid.available_frames), 2);
+    assert.strictEqual(Number(archerMid.available_frames), 3);
 
     // Attempt Undo on Stock batch that now has sold units -> must be BLOCKED (409)
     const blockedUndo = await requestRaw('POST', `/bulk-import/batches/${stockCommit.data.batch_id}/undo`, {}, authA);
