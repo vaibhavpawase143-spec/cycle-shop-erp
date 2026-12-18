@@ -42,6 +42,7 @@ const vpsVaultRoutes = require('./routes/vpsVault.routes');
 const profileRoutes = require('./routes/profile.routes');
 const systemRoutes = require('./routes/system.routes');
 const financialYearsRoutes = require('./routes/financialYears.routes');
+const bulkImportRoutes = require('./routes/bulkImport.routes');
 const { resolveBundledHelpVideosDir } = require('./controllers/helpResources.controller');
 
 const app = express();
@@ -69,6 +70,7 @@ app.use('/api/purchases', authenticateJwt, enforceActiveLicense, enforceWritable
 app.use('/api/stock', authenticateJwt, enforceActiveLicense, enforceWritableFinancialYear, stockRoutes);
 app.use('/api/suppliers', authenticateJwt, enforceActiveLicense, enforceWritableFinancialYear, suppliersRoutes);
 app.use('/api/customers', authenticateJwt, enforceActiveLicense, enforceWritableFinancialYear, customersRoutes);
+app.use('/api/bulk-import', authenticateJwt, enforceActiveLicense, enforceWritableFinancialYear, bulkImportRoutes);
 app.use('/api/reports', authenticateJwt, enforceActiveLicense, reportsRoutes);
 app.use('/api/dashboard', authenticateJwt, enforceActiveLicense, dashboardRoutes);
 app.use('/api/sales', authenticateJwt, enforceActiveLicense, enforceWritableFinancialYear, salesRoutes);

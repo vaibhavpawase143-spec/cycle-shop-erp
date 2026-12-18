@@ -732,6 +732,11 @@ async function main() {
             gstin: '27AABCU9603R1ZM',
             supplier_type: 'DISTRIBUTOR',
             credit_days: 30,
+            msme_udyam_no: 'UDYAM-MH-01-0001234',
+            bank_name: 'Kotak Mahindra Bank',
+            account_no: '9800001111',
+            ifsc_code: 'KKBK0001753',
+            upi_id: 'qadist@okaxis',
           },
         });
         assert.strictEqual(sup.status, 201, `Supplier failed: ${JSON.stringify(sup.data)}`);

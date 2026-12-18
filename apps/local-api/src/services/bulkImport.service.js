@@ -1,0 +1,1346 @@
+const crypto = require('crypto');
+const ExcelJS = require('exceljs');
+const { withShopRls } = require('../middleware/authRls');
+const { recordAuditLog } = require('../utils/auditLogger');
+const { GSTIN_REGEX, getStateNameByCode } = require('../utils/indianTaxValidators');
+const { validateStrictSupplier, cleanIndianMobile, MOBILE_10_REGEX } = require('../utils/supplierValidator');
+const { resolveActiveFinancialYear } = require('./financialYears.service');
+
+const VALID_MODULES = ['SUPPLIERS', 'MASTERS', 'STOCK', 'CUSTOMERS'];
+const GST_SLABS = ['0', '5', '12', '18', '28'];
+const ENTRY_TYPES = ['FRAME', 'BULK'];
+const CUSTOMER_TYPES = ['Retail', 'Wholesale'];
+const INDIAN_STATES = [
+  'Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chandigarh', 'Chhattisgarh',
+  'Dadra and Nagar Haveli and Daman and Diu', 'Delhi', 'Goa', 'Gujarat', 'Haryana',
+  'Himachal Pradesh', 'Jammu and Kashmir', 'Jharkhand', 'Karnataka', 'Kerala', 'Ladakh',
+  'Lakshadweep', 'Madhya Pradesh', 'Maharashtra', 'Manipur', 'Meghalaya', 'Mizoram',
+  'Nagaland', 'Odisha', 'Puducherry', 'Punjab', 'Rajasthan', 'Sikkim', 'Tamil Nadu',
+  'Telangana', 'Tripura', 'Uttar Pradesh', 'Uttarakhand', 'West Bengal',
+];
+
+function sanitizeFormulaCell(val) {
+  if (val === null || val === undefined) return '';
+  const s = String(val);
+  if (/^[=+\-@\t\r]/.test(s)) {
+    return `'${s}`;
+  }
+  return s;
+}
+
+function normalizeHeaderKey(h) {
+  return String(h || '')
+    .replace(/^\uFEFF/, '')
+    .replace(/[*₹%.]+/g, '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s/()-]+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '');
+}
+
+const HEADER_ALIASES = {
+  // Suppliers
+  party_name: 'supplier_name',
+  supplier: 'supplier_name',
+  supplier_name: 'supplier_name',
+  branch: 'branch_name',
+  branch_name: 'branch_name',
+  credit_days: 'credit_days',
+  credit_days_msme: 'credit_days',
+  msme_credit_days: 'credit_days',
+  gstin: 'gstin',
+  gst_no: 'gstin',
+  msme_udyam_no: 'msme_udyam_no',
+  udyam_no: 'msme_udyam_no',
+  msme_no: 'msme_udyam_no',
+  bank_name: 'bank_name',
+  account_no: 'account_no',
+  account_number: 'account_no',
+  ifsc_code: 'ifsc_code',
+  ifsc: 'ifsc_code',
+  upi_id: 'upi_id',
+  upi: 'upi_id',
+  mobile: 'mobile',
+  mobile_no: 'mobile',
+  phone: 'mobile',
+  address: 'address',
+  city: 'city',
+  city_address: 'city',
+  state: 'state',
+  opening_payable: 'opening_balance',
+  opening_balance: 'opening_balance',
+  // Masters
+  brand: 'brand',
+  brand_name: 'brand',
+  category: 'category',
+  category_name: 'category',
+  model: 'model_name',
+  model_name: 'model_name',
+  size: 'size',
+  wheel_size: 'size',
+  color: 'color',
+  hsn: 'hsn_code',
+  hsn_code: 'hsn_code',
+  gst: 'gst_rate',
+  gst_rate: 'gst_rate',
+  mrp: 'mrp',
+  mrp_retail_price: 'mrp',
+  retail_price: 'mrp',
+  selling_price: 'selling_price',
+  wholesale_price: 'wholesale_price',
+  purchase_rate: 'purchase_rate',
+  // Stock
+  model_variant: 'model_key',
+  model_key: 'model_key',
+  cycle_model_or_sku: 'model_key',
+  sku: 'sku',
+  entry_type: 'entry_type',
+  frame_no: 'frame_number',
+  frame_number: 'frame_number',
+  qty: 'quantity',
+  quantity: 'quantity',
+  battery_no: 'battery_no',
+  motor_no: 'motor_no',
+  charger_no: 'charger_no',
+  // Customers
+  customer_name: 'customer_name',
+  full_name: 'customer_name',
+  customer_type: 'customer_type',
+  opening_due: 'opening_balance',
+  notes: 'notes',
+};
+
+function mapRawRow(rawObj) {
+  const out = {};
+  for (const [k, v] of Object.entries(rawObj || {})) {
+    const normKey = normalizeHeaderKey(k);
+    const canonical = HEADER_ALIASES[normKey] || normKey;
+    if (v !== undefined && v !== null && String(v).trim() !== '') {
+      out[canonical] = typeof v === 'string' ? v.trim() : v;
+    } else if (!(canonical in out)) {
+      out[canonical] = '';
+    }
+  }
+  return out;
+}
+
+function isSampleMarkerRow(rawObj) {
+  const vals = Object.values(rawObj || {}).map((v) => String(v || '').trim().toUpperCase());
+  return vals.some((v) => v.includes('[SAMPLE') || v.startsWith('SAMPLE:'));
+}
+
+async function resolveFirmId(client, shopId, preferredFirmId) {
+  if (preferredFirmId) return preferredFirmId;
+  const r = await client.query(
+    `SELECT firm_id FROM shop_firm_map WHERE shop_id = $1 ORDER BY is_default DESC, created_at ASC LIMIT 1`,
+    [shopId]
+  );
+  return r.rows[0]?.firm_id || null;
+}
+
+async function getCatalogSnapshot(client, shopId, firmId) {
+  const [brandsRes, catsRes, varsRes, supsRes] = await Promise.all([
+    client.query(
+      `SELECT id, name, company_id FROM brands WHERE shop_id = $1 AND COALESCE(is_active, TRUE) = TRUE ORDER BY name ASC`,
+      [shopId]
+    ),
+    client.query(
+      `SELECT id, name FROM categories WHERE shop_id = $1 AND COALESCE(is_active, TRUE) = TRUE ORDER BY name ASC`,
+      [shopId]
+    ),
+    client.query(
+      `SELECT cv.id AS variant_id,
+              COALESCE(cv.sku_code, cv.sku) AS sku,
+              COALESCE(cv.size, cv.wheel_size, cm.variant_size, '26T') AS size,
+              COALESCE(cv.color, 'Standard') AS color,
+              cv.mrp,
+              COALESCE(cv.default_selling_price, cv.mrp) AS selling_price,
+              COALESCE(cv.bulk_qty, 0)::int AS bulk_qty,
+              cm.id AS model_id,
+              cm.name AS model_name,
+              cm.hsn_code,
+              COALESCE(cm.gst_rate, cv.default_gst_rate, 12.00) AS gst_rate,
+              b.id AS brand_id,
+              b.name AS brand_name,
+              c.id AS category_id,
+              c.name AS category_name
+       FROM cycle_variants cv
+       JOIN cycle_models cm ON cm.id = cv.model_id
+       LEFT JOIN brands b ON b.id = cm.brand_id
+       LEFT JOIN categories c ON c.id = cm.category_id
+       WHERE cv.shop_id = $1 AND COALESCE(cv.is_active, TRUE) = TRUE
+       ORDER BY b.name ASC, cm.name ASC, size ASC, color ASC`,
+      [shopId]
+    ),
+    client.query(
+      `SELECT id, COALESCE(supplier_name, name) AS name, branch_name, gstin, state, credit_days
+       FROM suppliers WHERE shop_id = $1 AND COALESCE(is_active, TRUE) = TRUE ORDER BY name ASC`,
+      [shopId]
+    ),
+  ]);
+
+  const brands = brandsRes.rows;
+  const categories = catsRes.rows;
+  const variants = varsRes.rows.map((v) => ({
+    ...v,
+    model_key: `${v.brand_name || 'Generic'} | ${v.model_name} | ${v.size} | ${v.color}`,
+  }));
+  const suppliers = supsRes.rows;
+  const sizes = Array.from(new Set([...variants.map((v) => v.size), '14T', '16T', '20T', '24T', '26T', '27.5T', '29T', '700C'])).filter(Boolean).sort();
+  const colors = Array.from(new Set([...variants.map((v) => v.color), 'Black', 'Blue', 'Red', 'Green', 'Silver', 'White', 'Grey'])).filter(Boolean).sort();
+  const models = Array.from(new Set(variants.map((v) => v.model_name))).filter(Boolean).sort();
+
+  const versionPayload = JSON.stringify({
+    firmId: firmId || shopId,
+    brands: brands.map((b) => `${b.id}:${b.name}`),
+    categories: categories.map((c) => `${c.id}:${c.name}`),
+    variants: variants.map((v) => `${v.variant_id}:${v.model_key}:${v.gst_rate}`),
+    suppliers: suppliers.map((s) => `${s.id}:${s.name}:${s.branch_name || ''}`),
+  });
+  const catalogVersion = crypto.createHash('sha256').update(versionPayload).digest('hex').slice(0, 16);
+
+  return {
+    firmId: firmId || shopId,
+    catalogVersion,
+    brands,
+    categories,
+    variants,
+    suppliers,
+    sizes,
+    colors,
+    models,
+  };
+}
+
+function getModuleColumns(moduleName) {
+  switch (moduleName) {
+    case 'SUPPLIERS':
+      return [
+        { key: 'supplier_name', header: 'Supplier Name *', required: true, width: 26 },
+        { key: 'branch_name', header: 'Branch Name', required: false, width: 20 },
+        { key: 'credit_days', header: 'Credit Days (MSME) *', required: true, width: 20 },
+        { key: 'gstin', header: 'GSTIN *', required: true, width: 20 },
+        { key: 'msme_udyam_no', header: 'MSME / Udyam No *', required: true, width: 24 },
+        { key: 'bank_name', header: 'Bank Name *', required: true, width: 22 },
+        { key: 'account_no', header: 'Account No *', required: true, width: 20 },
+        { key: 'ifsc_code', header: 'IFSC Code *', required: true, width: 16 },
+        { key: 'upi_id', header: 'UPI ID *', required: true, width: 22 },
+        { key: 'mobile', header: 'Mobile No *', required: true, width: 15 },
+        { key: 'city', header: 'City / Address *', required: true, width: 22 },
+        { key: 'opening_balance', header: 'Opening Payable (₹)', required: false, width: 18 },
+      ];
+    case 'MASTERS':
+      return [
+        { key: 'brand', header: 'Brand *', required: true, width: 18 },
+        { key: 'category', header: 'Category *', required: true, width: 18 },
+        { key: 'model_name', header: 'Model Name *', required: true, width: 26 },
+        { key: 'size', header: 'Size *', required: true, width: 12 },
+        { key: 'color', header: 'Color', required: false, width: 14 },
+        { key: 'hsn_code', header: 'HSN *', required: true, width: 14 },
+        { key: 'gst_rate', header: 'GST % *', required: true, width: 10 },
+        { key: 'mrp', header: 'MRP / Retail Price *', required: true, width: 18 },
+        { key: 'wholesale_price', header: 'Wholesale Price', required: false, width: 16 },
+        { key: 'purchase_rate', header: 'Purchase Rate', required: false, width: 16 },
+      ];
+    case 'STOCK':
+      return [
+        { key: 'brand', header: 'Brand *', required: true, width: 18 },
+        { key: 'category', header: 'Category *', required: true, width: 18 },
+        { key: 'model_key', header: 'Model / Variant *', required: true, width: 34 },
+        { key: 'size', header: 'Size *', required: true, width: 12 },
+        { key: 'color', header: 'Color', required: false, width: 14 },
+        { key: 'supplier_name', header: 'Supplier Name', required: false, width: 24 },
+        { key: 'entry_type', header: 'Entry Type *', required: true, width: 14 },
+        { key: 'frame_number', header: 'Frame No.', required: false, width: 22 },
+        { key: 'quantity', header: 'Qty', required: false, width: 10 },
+        { key: 'purchase_rate', header: 'Purchase Rate *', required: true, width: 16 },
+        { key: 'selling_price', header: 'Selling Price', required: false, width: 16 },
+        { key: 'mrp', header: 'MRP', required: false, width: 14 },
+      ];
+    case 'CUSTOMERS':
+      return [
+        { key: 'customer_name', header: 'Customer Name *', required: true, width: 26 },
+        { key: 'mobile', header: 'Mobile No *', required: true, width: 16 },
+        { key: 'customer_type', header: 'Customer Type', required: false, width: 15 },
+        { key: 'address', header: 'Address', required: false, width: 28 },
+        { key: 'city', header: 'City', required: false, width: 16 },
+        { key: 'state', header: 'State', required: false, width: 18 },
+        { key: 'gstin', header: 'GSTIN', required: false, width: 20 },
+        { key: 'opening_balance', header: 'Opening Due (₹)', required: false, width: 16 },
+      ];
+    default:
+      throw Object.assign(new Error(`Unsupported bulk import module: ${moduleName}`), { statusCode: 400 });
+  }
+}
+
+async function getBulkImportMeta(shopId, firmId, moduleName) {
+  const upper = String(moduleName || '').toUpperCase();
+  if (!VALID_MODULES.includes(upper)) {
+    throw Object.assign(new Error('Invalid bulk import module'), { statusCode: 400 });
+  }
+  return withShopRls(shopId, async (client) => {
+    const resolvedFirmId = await resolveFirmId(client, shopId, firmId);
+    const snap = await getCatalogSnapshot(client, shopId, resolvedFirmId);
+    return {
+      module: upper,
+      firm_id: resolvedFirmId,
+      catalog_version: snap.catalogVersion,
+      last_updated_at: new Date().toISOString(),
+      counts: {
+        brands: snap.brands.length,
+        categories: snap.categories.length,
+        variants: snap.variants.length,
+        suppliers: snap.suppliers.length,
+      },
+    };
+  });
+}
+
+async function generateTemplateWorkbook(shopId, firmId, moduleName) {
+  const upper = String(moduleName || '').toUpperCase();
+  if (!VALID_MODULES.includes(upper)) {
+    throw Object.assign(new Error('Invalid bulk import module'), { statusCode: 400 });
+  }
+
+  const snap = await withShopRls(shopId, async (client) => {
+    const resolvedFirmId = await resolveFirmId(client, shopId, firmId);
+    return getCatalogSnapshot(client, shopId, resolvedFirmId);
+  });
+
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'CyclePro ERP';
+  wb.created = new Date();
+
+  const cols = getModuleColumns(upper);
+  const wsData = wb.addWorksheet('Import_Data', {
+    views: [{ state: 'frozen', ySplit: 1 }],
+  });
+
+  wsData.columns = cols.map((c) => ({ header: c.header, key: c.key, width: c.width }));
+  const headerRow = wsData.getRow(1);
+  headerRow.height = 24;
+  cols.forEach((c, idx) => {
+    const cell = headerRow.getCell(idx + 1);
+    cell.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
+    cell.fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: { argb: c.required ? 'FFDC2626' : 'FF475569' },
+    };
+    cell.alignment = { vertical: 'middle', horizontal: 'center' };
+  });
+
+  // Sample rows
+  const firstVar = snap.variants[0];
+  const firstSup = snap.suppliers[0];
+  if (upper === 'SUPPLIERS') {
+    wsData.addRow({
+      supplier_name: '[SAMPLE] Demo Cycle Traders',
+      branch_name: '',
+      credit_days: 45,
+      gstin: '27AAXPT1234A1Z5',
+      msme_udyam_no: 'UDYAM-MH-01-0001234',
+      bank_name: 'Kotak Mahindra Bank',
+      account_no: '9800001111',
+      ifsc_code: 'KKBK0001753',
+      upi_id: 'demo@okaxis',
+      mobile: '9800001111',
+      city: 'Pune',
+      opening_balance: 0,
+    });
+  } else if (upper === 'MASTERS') {
+    wsData.addRow({
+      brand: snap.brands[0]?.name || 'Hero',
+      category: snap.categories[0]?.name || 'MTB',
+      model_name: '[SAMPLE] Demo Ranger 26T',
+      size: '26T',
+      color: 'Black',
+      hsn_code: '87120010',
+      gst_rate: 5,
+      mrp: 9500,
+      wholesale_price: 7800,
+      purchase_rate: 7200,
+    });
+  } else if (upper === 'STOCK') {
+    wsData.addRow({
+      brand: firstVar?.brand_name || snap.brands[0]?.name || 'Hero',
+      category: firstVar?.category_name || snap.categories[0]?.name || 'MTB',
+      model_key: firstVar?.model_key || 'Hero | Hero Sprint 26T | 26T | Black',
+      size: firstVar?.size || '26T',
+      color: firstVar?.color || 'Black',
+      supplier_name: firstSup?.name || '',
+      entry_type: 'FRAME',
+      frame_number: '[SAMPLE] FRM-0001',
+      quantity: 1,
+      purchase_rate: 7200,
+      selling_price: 9500,
+      mrp: 10500,
+    });
+  } else if (upper === 'CUSTOMERS') {
+    wsData.addRow({
+      customer_name: '[SAMPLE] Ramesh Patil',
+      mobile: '9800000001',
+      customer_type: 'Retail',
+      address: 'Main Road',
+      city: 'Sangamner',
+      state: 'Maharashtra',
+      gstin: '',
+      opening_balance: 0,
+    });
+  }
+
+  // _Lookups (hidden + protected)
+  const wsLookups = wb.addWorksheet('_Lookups', { state: 'veryHidden' });
+  const lookupCols = [
+    { header: 'Brands', values: snap.brands.map((b) => b.name) },
+    { header: 'Categories', values: snap.categories.map((c) => c.name) },
+    { header: 'Models', values: snap.models },
+    { header: 'Model_Keys', values: snap.variants.map((v) => v.model_key) },
+    { header: 'Sizes', values: snap.sizes },
+    { header: 'Colors', values: snap.colors },
+    { header: 'Suppliers', values: snap.suppliers.map((s) => s.name) },
+    { header: 'States', values: INDIAN_STATES },
+    { header: 'GST_Slabs', values: GST_SLABS },
+    { header: 'Entry_Types', values: ENTRY_TYPES },
+    { header: 'Customer_Types', values: CUSTOMER_TYPES },
+  ];
+  wsLookups.getRow(1).values = lookupCols.map((l) => l.header);
+  const maxLen = Math.max(1, ...lookupCols.map((l) => l.values.length));
+  for (let r = 0; r < maxLen; r += 1) {
+    wsLookups.getRow(r + 2).values = lookupCols.map((l) => l.values[r] || '');
+  }
+  await wsLookups.protect(crypto.randomBytes(8).toString('hex'), { selectLockedCells: true });
+
+  // _Meta (hidden)
+  const wsMeta = wb.addWorksheet('_Meta', { state: 'veryHidden' });
+  wsMeta.getRow(1).values = ['key', 'value'];
+  wsMeta.addRow(['template_type', upper]);
+  wsMeta.addRow(['firm_id', snap.firmId]);
+  wsMeta.addRow(['catalog_version', snap.catalogVersion]);
+  wsMeta.addRow(['generated_at', new Date().toISOString()]);
+  wsMeta.addRow(['schema_version', '1']);
+
+  // Read_Me
+  const wsReadme = wb.addWorksheet('Read_Me');
+  wsReadme.getColumn(1).width = 32;
+  wsReadme.getColumn(2).width = 75;
+  wsReadme.addRow(['CyclePro ERP — Bulk Import Guide', `Module: ${upper} | Catalog Version: ${snap.catalogVersion}`]);
+  wsReadme.addRow(['Red Columns (*)', 'Compulsory fields. Rows missing required red columns will be rejected cleanly.']);
+  wsReadme.addRow(['Grey Columns', 'Optional fields. For Suppliers, ONLY Branch Name and Opening Payable are optional.']);
+  wsReadme.addRow(['Formats', 'GSTIN: 15-char (27AAXPT1234A1Z5) | IFSC: AAAA0XXXXXX | Udyam: UDYAM-MH-01-0001234 | Mobile: 10 digits']);
+  wsReadme.addRow(['Stock Entry Types', 'FRAME = serialized cycle with unique Frame No. (Qty=1) | BULK = non-serialized SKD qty (Qty >= 1)']);
+  wsReadme.addRow(['Hidden Sheets', 'Do NOT modify or delete _Lookups or _Meta sheets; they power live dropdowns & firm verification.']);
+
+  // Apply Excel DataValidation dropdowns on rows 2..500
+  const colLetterMap = {
+    Brands: 'A',
+    Categories: 'B',
+    Models: 'C',
+    Model_Keys: 'D',
+    Sizes: 'E',
+    Colors: 'F',
+    Suppliers: 'G',
+    States: 'H',
+    GST_Slabs: 'I',
+    Entry_Types: 'J',
+    Customer_Types: 'K',
+  };
+  const lenMap = Object.fromEntries(lookupCols.map((l) => [l.header, Math.max(1, l.values.length)]));
+
+  const bindDropdown = (colKey, lookupHeader) => {
+    const colIdx = cols.findIndex((c) => c.key === colKey);
+    if (colIdx < 0) return;
+    const letter = colLetterMap[lookupHeader];
+    const endRow = lenMap[lookupHeader] + 1;
+    const formula = `_Lookups!$${letter}$2:$${letter}$${endRow}`;
+    for (let r = 2; r <= 200; r += 1) {
+      wsData.getCell(r, colIdx + 1).dataValidation = {
+        type: 'list',
+        allowBlank: true,
+        formulae: [formula],
+        showErrorMessage: true,
+        errorStyle: 'warning',
+        errorTitle: 'Select from Catalog',
+        error: `Please select a valid value from ${lookupHeader}.`,
+      };
+    }
+  };
+
+  if (upper === 'MASTERS') {
+    bindDropdown('brand', 'Brands');
+    bindDropdown('category', 'Categories');
+    bindDropdown('size', 'Sizes');
+    bindDropdown('color', 'Colors');
+    bindDropdown('gst_rate', 'GST_Slabs');
+  } else if (upper === 'STOCK') {
+    bindDropdown('brand', 'Brands');
+    bindDropdown('category', 'Categories');
+    bindDropdown('model_key', 'Model_Keys');
+    bindDropdown('size', 'Sizes');
+    bindDropdown('color', 'Colors');
+    bindDropdown('supplier_name', 'Suppliers');
+    bindDropdown('entry_type', 'Entry_Types');
+  } else if (upper === 'CUSTOMERS') {
+    bindDropdown('customer_type', 'Customer_Types');
+    bindDropdown('state', 'States');
+  }
+
+  return { workbook: wb, catalogVersion: snap.catalogVersion };
+}
+
+function parseCsvLines(text) {
+  const rows = [];
+  let cur = [];
+  let field = '';
+  let inQuotes = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"' && text[i + 1] === '"') {
+        field += '"';
+        i += 1;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      cur.push(field);
+      field = '';
+    } else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && text[i + 1] === '\n') i += 1;
+      cur.push(field);
+      if (cur.some((c) => c.trim() !== '')) rows.push(cur);
+      cur = [];
+      field = '';
+    } else {
+      field += ch;
+    }
+  }
+  cur.push(field);
+  if (cur.some((c) => c.trim() !== '')) rows.push(cur);
+  return rows;
+}
+
+async function extractRowsFromFileBuffer({ buffer, originalName }) {
+  const ext = String(originalName || '').split('.').pop().toLowerCase();
+  if (!['xlsx', 'csv'].includes(ext)) {
+    throw Object.assign(new Error('Only .xlsx and .csv files are supported.'), { statusCode: 400 });
+  }
+
+  if (ext === 'csv') {
+    const text = buffer.toString('utf8');
+    const matrix = parseCsvLines(text);
+    if (matrix.length < 2) {
+      throw Object.assign(new Error('CSV contains no data rows.'), { statusCode: 400 });
+    }
+    const headers = matrix[0].map((h) => String(h || '').trim());
+    const rawRows = matrix.slice(1).map((cells) => {
+      const obj = {};
+      headers.forEach((h, idx) => {
+        obj[h] = cells[idx] !== undefined ? String(cells[idx]).trim() : '';
+      });
+      return obj;
+    });
+    return { meta: {}, rawRows };
+  }
+
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(buffer);
+  const wsData = wb.getWorksheet('Import_Data') || wb.worksheets[0];
+  if (!wsData || wsData.rowCount < 2) {
+    throw Object.assign(new Error('Workbook contains no data rows in Import_Data.'), { statusCode: 400 });
+  }
+
+  const meta = {};
+  const wsMeta = wb.getWorksheet('_Meta');
+  if (wsMeta) {
+    wsMeta.eachRow((row, rowNum) => {
+      if (rowNum === 1) return;
+      const k = String(row.getCell(1).value || '').trim();
+      const v = String(row.getCell(2).value || '').trim();
+      if (k) meta[k] = v;
+    });
+  }
+
+  const headerRow = wsData.getRow(1);
+  const headers = [];
+  headerRow.eachCell({ includeEmpty: false }, (cell, colNumber) => {
+    headers[colNumber] = String(cell.text || cell.value || '').trim();
+  });
+
+  const rawRows = [];
+  wsData.eachRow({ includeEmpty: false }, (row, rowNumber) => {
+    if (rowNumber === 1) return;
+    const obj = {};
+    let hasValue = false;
+    for (let colIdx = 1; colIdx < headers.length; colIdx += 1) {
+      const h = headers[colIdx];
+      if (!h) continue;
+      const cell = row.getCell(colIdx);
+      let val = cell.value;
+      if (val && typeof val === 'object') {
+        val = val.text || val.result || '';
+      }
+      const strVal = val === null || val === undefined ? '' : String(val).trim();
+      if (strVal !== '') hasValue = true;
+      obj[h] = strVal;
+    }
+    if (hasValue) rawRows.push(obj);
+  });
+
+  return { meta, rawRows };
+}
+
+async function validateRowsForModule(client, shopId, snap, moduleName, mappedRows, { allowNewMasters = false } = {}) {
+  const results = [];
+  const seenKeys = new Set();
+
+  if (moduleName === 'SUPPLIERS') {
+    const existingRes = await client.query(
+      `SELECT id, LOWER(TRIM(COALESCE(supplier_name, name))) AS sname, LOWER(TRIM(COALESCE(branch_name, ''))) AS bname
+       FROM suppliers WHERE shop_id = $1`,
+      [shopId]
+    );
+    const dbMap = new Map(existingRes.rows.map((r) => [`${r.sname}::${r.bname}`, r.id]));
+
+    for (let i = 0; i < mappedRows.length; i += 1) {
+      const row = mappedRows[i];
+      const v = validateStrictSupplier(row, { requireMobile: true, requireCityOrAddress: true });
+      const dupKey = `${v.normalized.supplier_name.toLowerCase()}::${(v.normalized.branch_name || '').toLowerCase()}`;
+      if (v.valid && seenKeys.has(dupKey)) {
+        results.push({
+          row_number: i + 1,
+          status: 'ERROR',
+          errors: [`Duplicate Supplier + Branch in uploaded file: ${v.normalized.supplier_name}`],
+          normalized: v.normalized,
+          raw: row,
+        });
+        continue;
+      }
+      if (v.valid) seenKeys.add(dupKey);
+
+      if (!v.valid) {
+        results.push({ row_number: i + 1, status: 'ERROR', errors: v.errors, normalized: v.normalized, raw: row });
+      } else if (dbMap.has(dupKey)) {
+        results.push({
+          row_number: i + 1,
+          status: 'DUPLICATE',
+          existing_id: dbMap.get(dupKey),
+          errors: ['Supplier + Branch already exists in database'],
+          normalized: v.normalized,
+          raw: row,
+        });
+      } else {
+        results.push({ row_number: i + 1, status: 'VALID', errors: [], normalized: v.normalized, raw: row });
+      }
+    }
+    return results;
+  }
+
+  if (moduleName === 'MASTERS') {
+    const brandMap = new Map(snap.brands.map((b) => [b.name.trim().toLowerCase(), b]));
+    const catMap = new Map(snap.categories.map((c) => [c.name.trim().toLowerCase(), c]));
+    const varMap = new Map(
+      snap.variants.map((v) => [
+        `${(v.brand_name || '').toLowerCase()}::${v.model_name.toLowerCase()}::${v.size.toLowerCase()}::${(v.color || 'Standard').toLowerCase()}`,
+        v.variant_id,
+      ])
+    );
+
+    for (let i = 0; i < mappedRows.length; i += 1) {
+      const row = mappedRows[i];
+      const errors = [];
+      const brand = String(row.brand || '').trim();
+      const category = String(row.category || '').trim();
+      const modelName = String(row.model_name || '').trim();
+      const size = String(row.size || '').trim();
+      const color = String(row.color || 'Standard').trim();
+      const hsnCode = String(row.hsn_code || '').trim();
+      const gstRate = Number(row.gst_rate);
+      const mrp = Number(String(row.mrp || '').replace(/[₹,\s]/g, ''));
+      const wholesalePrice = row.wholesale_price ? Number(String(row.wholesale_price).replace(/[₹,\s]/g, '')) : mrp;
+      const purchaseRate = row.purchase_rate ? Number(String(row.purchase_rate).replace(/[₹,\s]/g, '')) : 0;
+
+      if (!brand) errors.push('Brand is required');
+      else if (!brandMap.has(brand.toLowerCase()) && !allowNewMasters) {
+        errors.push(`Unknown Brand "${brand}". Enable "Create new master value" or pick from dropdown.`);
+      }
+      if (!category) errors.push('Category is required');
+      else if (!catMap.has(category.toLowerCase()) && !allowNewMasters) {
+        errors.push(`Unknown Category "${category}". Enable "Create new master value" or pick from dropdown.`);
+      }
+      if (!modelName) errors.push('Model Name is required');
+      if (!size) errors.push('Size is required');
+      if (!hsnCode) errors.push('HSN Code is required');
+      if (!Number.isFinite(gstRate) || ![0, 5, 12, 18, 28].includes(gstRate)) {
+        errors.push('GST % must be one of 0, 5, 12, 18, 28');
+      }
+      if (!Number.isFinite(mrp) || mrp <= 0) errors.push('MRP / Retail Price must be > 0');
+
+      const norm = {
+        brand,
+        category,
+        model_name: modelName,
+        size,
+        color,
+        hsn_code: hsnCode,
+        gst_rate: gstRate,
+        mrp,
+        wholesale_price: Number.isFinite(wholesalePrice) ? wholesalePrice : mrp,
+        purchase_rate: Number.isFinite(purchaseRate) ? purchaseRate : 0,
+      };
+      const dupKey = `${brand.toLowerCase()}::${modelName.toLowerCase()}::${size.toLowerCase()}::${color.toLowerCase()}`;
+      if (errors.length === 0 && seenKeys.has(dupKey)) {
+        results.push({ row_number: i + 1, status: 'ERROR', errors: ['Duplicate Model + Size + Color in file'], normalized: norm, raw: row });
+        continue;
+      }
+      if (errors.length === 0) seenKeys.add(dupKey);
+
+      if (errors.length > 0) {
+        results.push({ row_number: i + 1, status: 'ERROR', errors, normalized: norm, raw: row });
+      } else if (varMap.has(dupKey)) {
+        results.push({
+          row_number: i + 1,
+          status: 'DUPLICATE',
+          existing_id: varMap.get(dupKey),
+          errors: ['Variant already exists in Masters'],
+          normalized: norm,
+          raw: row,
+        });
+      } else {
+        results.push({ row_number: i + 1, status: 'VALID', errors: [], normalized: norm, raw: row });
+      }
+    }
+    return results;
+  }
+
+  if (moduleName === 'STOCK') {
+    const existingFramesRes = await client.query(
+      `SELECT UPPER(TRIM(frame_number)) AS frame_number FROM cycle_units WHERE shop_id = $1`,
+      [shopId]
+    );
+    const dbFrameSet = new Set(existingFramesRes.rows.map((r) => r.frame_number));
+    const supMap = new Map(snap.suppliers.map((s) => [s.name.trim().toLowerCase(), s.id]));
+
+    for (let i = 0; i < mappedRows.length; i += 1) {
+      const row = mappedRows[i];
+      const errors = [];
+      const brandInput = String(row.brand || '').trim();
+      const catInput = String(row.category || '').trim();
+      const modelKeyInput = String(row.model_key || row.sku || '').trim();
+      const sizeInput = String(row.size || '').trim();
+      const colorInput = String(row.color || '').trim();
+      const supplierInput = String(row.supplier_name || '').trim();
+      const entryType = String(row.entry_type || 'FRAME').trim().toUpperCase();
+      const frameNo = String(row.frame_number || '').trim().toUpperCase();
+      const rawQty = String(row.quantity ?? '').trim();
+      const purchaseRate = Number(String(row.purchase_rate || '').replace(/[₹,\s]/g, ''));
+      const sellingPrice = row.selling_price ? Number(String(row.selling_price).replace(/[₹,\s]/g, '')) : 0;
+      const mrp = row.mrp ? Number(String(row.mrp).replace(/[₹,\s]/g, '')) : 0;
+
+      if (!['FRAME', 'BULK'].includes(entryType)) {
+        errors.push('Entry Type must be FRAME or BULK');
+      }
+      if (!Number.isFinite(purchaseRate) || purchaseRate <= 0) {
+        errors.push('Purchase Rate is required and must be > 0');
+      }
+
+      // Match Brand + Category + Model + Size against active firm's catalog
+      let matchedVariant = snap.variants.find(
+        (v) =>
+          v.model_key.toLowerCase() === modelKeyInput.toLowerCase() ||
+          String(v.sku || '').toLowerCase() === modelKeyInput.toLowerCase()
+      );
+      if (!matchedVariant && modelKeyInput) {
+        // Also try matching by Model Name + Size
+        matchedVariant = snap.variants.find(
+          (v) =>
+            v.model_name.toLowerCase() === modelKeyInput.toLowerCase() &&
+            (!sizeInput || v.size.toLowerCase() === sizeInput.toLowerCase())
+        );
+      }
+
+      if (!matchedVariant) {
+        errors.push(`Model / Variant "${modelKeyInput}" not found in active firm catalog.`);
+      } else {
+        // Strict Brand + Category + Model + Size consistency check
+        if (brandInput && matchedVariant.brand_name && matchedVariant.brand_name.toLowerCase() !== brandInput.toLowerCase()) {
+          errors.push(
+            `Brand mismatch: "${modelKeyInput}" belongs to Brand "${matchedVariant.brand_name}", not "${brandInput}".`
+          );
+        }
+        if (catInput && matchedVariant.category_name && matchedVariant.category_name.toLowerCase() !== catInput.toLowerCase()) {
+          errors.push(
+            `Category mismatch: "${modelKeyInput}" belongs to Category "${matchedVariant.category_name}", not "${catInput}".`
+          );
+        }
+        if (sizeInput && matchedVariant.size && matchedVariant.size.toLowerCase() !== sizeInput.toLowerCase()) {
+          errors.push(
+            `Size mismatch: "${modelKeyInput}" has Size "${matchedVariant.size}", not "${sizeInput}".`
+          );
+        }
+      }
+
+      let supplierId = null;
+      if (supplierInput) {
+        supplierId = supMap.get(supplierInput.toLowerCase()) || null;
+        if (!supplierId) {
+          errors.push(`Supplier "${supplierInput}" not found in active shop.`);
+        }
+      }
+
+      let qty = 1;
+      if (entryType === 'FRAME') {
+        if (!frameNo) {
+          errors.push('Frame No. is required for Entry Type = FRAME');
+        } else if (seenKeys.has(frameNo)) {
+          errors.push(`Duplicate Frame No. "${frameNo}" inside this file`);
+        } else if (dbFrameSet.has(frameNo)) {
+          errors.push(`Frame No. "${frameNo}" already exists in stock`);
+        } else {
+          seenKeys.add(frameNo);
+        }
+      } else if (entryType === 'BULK') {
+        const qNum = Number(rawQty);
+        if (!rawQty || !Number.isInteger(qNum) || qNum <= 0) {
+          errors.push('Qty must be a positive whole number (>= 1) for Entry Type = BULK');
+        } else {
+          qty = qNum;
+        }
+      }
+
+      const norm = {
+        variant_id: matchedVariant?.variant_id || null,
+        brand: matchedVariant?.brand_name || brandInput,
+        category: matchedVariant?.category_name || catInput,
+        model_key: matchedVariant?.model_key || modelKeyInput,
+        size: matchedVariant?.size || sizeInput,
+        color: colorInput || matchedVariant?.color || 'Standard',
+        supplier_id: supplierId,
+        supplier_name: supplierInput,
+        entry_type: entryType,
+        frame_number: entryType === 'FRAME' ? frameNo : '',
+        quantity: qty,
+        purchase_rate: purchaseRate,
+        selling_price: sellingPrice > 0 ? sellingPrice : Number(matchedVariant?.selling_price || 0),
+        mrp: mrp > 0 ? mrp : Number(matchedVariant?.mrp || 0),
+        hsn_code: matchedVariant?.hsn_code || '87120010',
+      };
+
+      const isDupDb = entryType === 'FRAME' && frameNo && dbFrameSet.has(frameNo) && errors.length === 1;
+      results.push({
+        row_number: i + 1,
+        status: errors.length === 0 ? 'VALID' : isDupDb ? 'DUPLICATE' : 'ERROR',
+        errors,
+        normalized: norm,
+        raw: row,
+      });
+    }
+    return results;
+  }
+
+  if (moduleName === 'CUSTOMERS') {
+    const custRes = await client.query(
+      `SELECT id, mobile FROM customers WHERE shop_id = $1`,
+      [shopId]
+    );
+    const dbMobMap = new Map(custRes.rows.map((r) => [cleanIndianMobile(r.mobile), r.id]));
+
+    for (let i = 0; i < mappedRows.length; i += 1) {
+      const row = mappedRows[i];
+      const errors = [];
+      const name = String(row.customer_name || '').trim();
+      const mobile = cleanIndianMobile(row.mobile);
+      const custType = String(row.customer_type || 'Retail').trim().toUpperCase() === 'WHOLESALE' ? 'WHOLESALE' : 'RETAIL';
+      const gstin = String(row.gstin || '').trim().toUpperCase();
+      let state = String(row.state || 'Maharashtra').trim();
+      const openDue = row.opening_balance ? Number(String(row.opening_balance).replace(/[₹,\s]/g, '')) : 0;
+
+      if (!name) errors.push('Customer Name is required');
+      if (!mobile || !MOBILE_10_REGEX.test(mobile)) {
+        errors.push('Mobile No must be a valid 10-digit Indian number');
+      }
+      if (gstin) {
+        if (!GSTIN_REGEX.test(gstin)) errors.push('Invalid 15-character GSTIN');
+        else state = getStateNameByCode(gstin.slice(0, 2)) || state;
+      }
+      if (!Number.isFinite(openDue) || openDue < 0) errors.push('Opening Due must be >= 0');
+
+      const norm = {
+        customer_name: name,
+        mobile,
+        customer_type: custType,
+        address: String(row.address || '').trim() || null,
+        city: String(row.city || '').trim() || null,
+        state,
+        gstin: gstin || null,
+        opening_balance: Number.isFinite(openDue) ? openDue : 0,
+      };
+
+      if (errors.length === 0 && seenKeys.has(mobile)) {
+        results.push({ row_number: i + 1, status: 'ERROR', errors: [`Duplicate Mobile ${mobile} in file`], normalized: norm, raw: row });
+        continue;
+      }
+      if (errors.length === 0) seenKeys.add(mobile);
+
+      if (errors.length > 0) {
+        results.push({ row_number: i + 1, status: 'ERROR', errors, normalized: norm, raw: row });
+      } else if (dbMobMap.has(mobile)) {
+        results.push({
+          row_number: i + 1,
+          status: 'DUPLICATE',
+          existing_id: dbMobMap.get(mobile),
+          errors: [`Customer with mobile ${mobile} already exists`],
+          normalized: norm,
+          raw: row,
+        });
+      } else {
+        results.push({ row_number: i + 1, status: 'VALID', errors: [], normalized: norm, raw: row });
+      }
+    }
+    return results;
+  }
+
+  return results;
+}
+
+async function previewBulkImport(shopId, firmId, moduleName, { buffer, originalName, rows: jsonRows, skipSampleRows = true, allowNewMasters = false }) {
+  const upper = String(moduleName || '').toUpperCase();
+  if (!VALID_MODULES.includes(upper)) {
+    throw Object.assign(new Error('Invalid bulk import module'), { statusCode: 400 });
+  }
+
+  let meta = {};
+  let rawRows = [];
+  if (buffer) {
+    const parsed = await extractRowsFromFileBuffer({ buffer, originalName });
+    meta = parsed.meta;
+    rawRows = parsed.rawRows;
+  } else if (Array.isArray(jsonRows)) {
+    rawRows = jsonRows;
+  } else {
+    throw Object.assign(new Error('No file or rows provided'), { statusCode: 400 });
+  }
+
+  return withShopRls(shopId, async (client) => {
+    const resolvedFirmId = await resolveFirmId(client, shopId, firmId);
+    if (meta.firm_id && resolvedFirmId && meta.firm_id !== resolvedFirmId) {
+      throw Object.assign(
+        new Error('Cross-firm template blocked: this Excel file belongs to a different firm. Please download a fresh template.'),
+        { statusCode: 403 }
+      );
+    }
+
+    const snap = await getCatalogSnapshot(client, shopId, resolvedFirmId);
+    const isStale = Boolean(meta.catalog_version && meta.catalog_version !== snap.catalogVersion);
+
+    const filtered = skipSampleRows ? rawRows.filter((r) => !isSampleMarkerRow(r)) : rawRows;
+    const mapped = filtered.map(mapRawRow);
+    const rowResults = await validateRowsForModule(client, shopId, snap, upper, mapped, { allowNewMasters });
+
+    const counts = {
+      total: rowResults.length,
+      valid: rowResults.filter((r) => r.status === 'VALID').length,
+      duplicate: rowResults.filter((r) => r.status === 'DUPLICATE').length,
+      error: rowResults.filter((r) => r.status === 'ERROR').length,
+    };
+
+    return {
+      module: upper,
+      firm_id: resolvedFirmId,
+      catalog_version: snap.catalogVersion,
+      template_catalog_version: meta.catalog_version || null,
+      is_stale_template: isStale,
+      counts,
+      rows: rowResults,
+      lookups: {
+        brands: snap.brands.map((b) => b.name),
+        categories: snap.categories.map((c) => c.name),
+        model_keys: snap.variants.map((v) => v.model_key),
+        sizes: snap.sizes,
+        colors: snap.colors,
+        suppliers: snap.suppliers.map((s) => s.name),
+        entry_types: ENTRY_TYPES,
+      },
+    };
+  });
+}
+
+async function commitBulkImport(shopId, firmId, userId, moduleName, { rows = [], duplicateStrategy = 'SKIP', allowNewMasters = false, templateVersion = null }) {
+  const upper = String(moduleName || '').toUpperCase();
+  if (!VALID_MODULES.includes(upper)) {
+    throw Object.assign(new Error('Invalid bulk import module'), { statusCode: 400 });
+  }
+  if (!Array.isArray(rows) || rows.length === 0) {
+    throw Object.assign(new Error('No rows provided to import'), { statusCode: 400 });
+  }
+
+  return withShopRls(shopId, async (client) => {
+    const resolvedFirmId = await resolveFirmId(client, shopId, firmId);
+    const activeFy = await resolveActiveFinancialYear(client, shopId);
+    const snap = await getCatalogSnapshot(client, shopId, resolvedFirmId);
+
+    const mapped = rows.map((r) => mapRawRow(r.raw || r.normalized || r));
+    const validated = await validateRowsForModule(client, shopId, snap, upper, mapped, { allowNewMasters });
+
+    const createdIds = [];
+    const bulkDeltas = [];
+    let insertedCount = 0;
+    let updatedCount = 0;
+    let skippedCount = 0;
+    const errorRows = [];
+
+    for (const item of validated) {
+      if (item.status === 'ERROR') {
+        errorRows.push(item);
+        continue;
+      }
+      if (item.status === 'DUPLICATE') {
+        if (duplicateStrategy === 'SKIP') {
+          skippedCount += 1;
+          continue;
+        }
+        // UPDATE_EMPTY / OVERWRITE supported for SUPPLIERS & CUSTOMERS
+        if (upper === 'SUPPLIERS' && item.existing_id) {
+          const n = item.normalized;
+          await client.query(
+            `UPDATE suppliers
+             SET gstin = COALESCE(NULLIF($1, ''), gstin),
+                 msme_udyam_no = COALESCE(NULLIF($2, ''), msme_udyam_no),
+                 bank_name = COALESCE(NULLIF($3, ''), bank_name),
+                 account_no = COALESCE(NULLIF($4, ''), account_no),
+                 ifsc_code = COALESCE(NULLIF($5, ''), ifsc_code),
+                 upi_id = COALESCE(NULLIF($6, ''), upi_id),
+                 updated_at = NOW()
+             WHERE id = $7 AND shop_id = $8`,
+            [n.gstin, n.msme_udyam_no, n.bank_name, n.account_no, n.ifsc_code, n.upi_id, item.existing_id, shopId]
+          );
+          updatedCount += 1;
+          continue;
+        }
+        if (upper === 'CUSTOMERS' && item.existing_id) {
+          const n = item.normalized;
+          await client.query(
+            `UPDATE customers
+             SET address = ${duplicateStrategy === 'OVERWRITE' ? '$1' : 'COALESCE(address, $1)'},
+                 city = ${duplicateStrategy === 'OVERWRITE' ? '$2' : 'COALESCE(city, $2)'},
+                 gstin = ${duplicateStrategy === 'OVERWRITE' ? '$3' : 'COALESCE(gstin, $3)'},
+                 updated_at = NOW()
+             WHERE id = $4 AND shop_id = $5`,
+            [n.address, n.city, n.gstin, item.existing_id, shopId]
+          );
+          updatedCount += 1;
+          continue;
+        }
+        skippedCount += 1;
+        continue;
+      }
+
+      // Insert VALID row
+      const n = item.normalized;
+      if (upper === 'SUPPLIERS') {
+        const supId = crypto.randomUUID();
+        const bankJson = {
+          bank_name: n.bank_name,
+          account_holder: n.supplier_name,
+          account_no: n.account_no,
+          ifsc_code: n.ifsc_code,
+          upi_id: n.upi_id,
+        };
+        await client.query(
+          `INSERT INTO suppliers (
+             id, shop_id, name, supplier_name, branch_name, supplier_type,
+             gstin, pan, msme_udyam_no, state, city, phone, mobile, address, credit_days,
+             bank_name, account_no, ifsc_code, upi_id, bank_details_json,
+             opening_balance, current_balance, is_active
+           )
+           VALUES (
+             $1, $2, $3, $3, $4, 'Distributor',
+             $5, $6, $7, $8, $9, $10, $10, $11, $12,
+             $13, $14, $15, $16, $17::jsonb,
+             $18, $18, TRUE
+           )`,
+          [
+            supId, shopId, n.supplier_name, n.branch_name,
+            n.gstin, n.gstin.slice(2, 12), n.msme_udyam_no, n.state, n.city, n.mobile, n.address, n.credit_days,
+            n.bank_name, n.account_no, n.ifsc_code, n.upi_id, JSON.stringify(bankJson),
+            n.opening_balance.toFixed(2),
+          ]
+        );
+        createdIds.push({ table: 'suppliers', id: supId });
+        insertedCount += 1;
+      } else if (upper === 'MASTERS') {
+        // Resolve or create Brand & Category if allowNewMasters
+        let brandRow = snap.brands.find((b) => b.name.toLowerCase() === n.brand.toLowerCase());
+        if (!brandRow && allowNewMasters) {
+          let compId = snap.brands[0]?.company_id;
+          if (!compId) {
+            compId = crypto.randomUUID();
+            await client.query(`INSERT INTO companies (id, shop_id, name, is_active) VALUES ($1, $2, $3, TRUE)`, [compId, shopId, n.brand]);
+          }
+          const bId = crypto.randomUUID();
+          await client.query(`INSERT INTO brands (id, shop_id, company_id, name, is_active) VALUES ($1, $2, $3, $4, TRUE)`, [bId, shopId, compId, n.brand]);
+          brandRow = { id: bId, name: n.brand, company_id: compId };
+          snap.brands.push(brandRow);
+        }
+        let catRow = snap.categories.find((c) => c.name.toLowerCase() === n.category.toLowerCase());
+        if (!catRow && allowNewMasters) {
+          const cId = crypto.randomUUID();
+          await client.query(`INSERT INTO categories (id, shop_id, name, is_active) VALUES ($1, $2, $3, TRUE)`, [cId, shopId, n.category]);
+          catRow = { id: cId, name: n.category };
+          snap.categories.push(catRow);
+        }
+        const modelId = crypto.randomUUID();
+        await client.query(
+          `INSERT INTO cycle_models (id, shop_id, brand_id, category_id, name, hsn_code, gst_rate, variant_size, is_active)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE)`,
+          [modelId, shopId, brandRow.id, catRow.id, n.model_name, n.hsn_code, n.gst_rate, n.size]
+        );
+        const varId = crypto.randomUUID();
+        const sku = `${n.brand.slice(0, 3).toUpperCase()}-${n.model_name.replace(/[^A-Z0-9]/gi, '').slice(0, 6).toUpperCase()}-${n.size}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+        await client.query(
+          `INSERT INTO cycle_variants (id, shop_id, model_id, sku, sku_code, wheel_size, size, color, mrp, default_selling_price, default_gst_rate, is_active)
+           VALUES ($1, $2, $3, $4, $4, $5, $5, $6, $7, $8, $9, TRUE)`,
+          [varId, shopId, modelId, sku, n.size, n.color, n.mrp, n.wholesale_price || n.mrp, n.gst_rate]
+        );
+        createdIds.push({ table: 'cycle_variants', id: varId }, { table: 'cycle_models', id: modelId });
+        insertedCount += 1;
+      } else if (upper === 'STOCK') {
+        if (n.entry_type === 'BULK') {
+          await client.query(
+            `UPDATE cycle_variants SET bulk_qty = COALESCE(bulk_qty, 0) + $1, updated_at = NOW() WHERE id = $2 AND shop_id = $3`,
+            [n.quantity, n.variant_id, shopId]
+          );
+          bulkDeltas.push({ variant_id: n.variant_id, delta: n.quantity });
+          insertedCount += n.quantity;
+        } else {
+          const unitId = crypto.randomUUID();
+          await client.query(
+            `INSERT INTO cycle_units (
+               id, shop_id, firm_id, supplier_id, variant_id, frame_number,
+               purchase_price, selling_price, mrp, status, sync_status
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'AVAILABLE', 'PENDING')`,
+            [
+              unitId,
+              shopId,
+              resolvedFirmId,
+              n.supplier_id,
+              n.variant_id,
+              n.frame_number,
+              n.purchase_rate,
+              n.selling_price || n.mrp || n.purchase_rate,
+              n.mrp || n.selling_price || n.purchase_rate,
+            ]
+          );
+          createdIds.push({ table: 'cycle_units', id: unitId });
+          insertedCount += 1;
+        }
+      } else if (upper === 'CUSTOMERS') {
+        const custId = crypto.randomUUID();
+        await client.query(
+          `INSERT INTO customers (
+             id, shop_id, name, full_name, phone, mobile, address, city, village_city, state, gstin,
+             opening_balance, current_balance, is_active
+           )
+           VALUES ($1, $2, $3, $3, $4, $4, $5, $6, $6, $7, $8, $9, $9, TRUE)`,
+          [
+            custId,
+            shopId,
+            n.customer_name,
+            n.mobile,
+            n.address,
+            n.city,
+            n.state,
+            n.gstin,
+            n.opening_balance.toFixed(2),
+          ]
+        );
+        createdIds.push({ table: 'customers', id: custId });
+        insertedCount += 1;
+      }
+    }
+
+    const batchId = crypto.randomUUID();
+    await client.query(
+      `INSERT INTO import_batches (
+         id, shop_id, firm_id, financial_year_id, module, template_version,
+         total_rows, inserted_count, updated_count, skipped_count, error_count,
+         created_ids, bulk_deltas, created_by
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13::jsonb, $14)`,
+      [
+        batchId,
+        shopId,
+        resolvedFirmId,
+        activeFy?.id || null,
+        upper,
+        templateVersion,
+        validated.length,
+        insertedCount,
+        updatedCount,
+        skippedCount,
+        errorRows.length,
+        JSON.stringify(createdIds),
+        JSON.stringify(bulkDeltas),
+        userId,
+      ]
+    );
+
+    await recordAuditLog(client, {
+      shopId,
+      userId,
+      moduleName: 'BULK_IMPORT',
+      actionType: `${upper}_IMPORTED`,
+      recordId: batchId,
+      newValue: { insertedCount, updatedCount, skippedCount, errorCount: errorRows.length },
+    });
+
+    return {
+      batch_id: batchId,
+      module: upper,
+      inserted_count: insertedCount,
+      updated_count: updatedCount,
+      skipped_count: skippedCount,
+      error_count: errorRows.length,
+      error_rows: errorRows,
+    };
+  });
+}
+
+async function generateErrorRowsWorkbook(moduleName, errorRows = []) {
+  const upper = String(moduleName || '').toUpperCase();
+  const cols = getModuleColumns(upper);
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('Import_Data', { views: [{ state: 'frozen', ySplit: 1 }] });
+
+  const allCols = [...cols, { key: 'validation_error', header: 'Validation_Error', required: false, width: 42 }];
+  ws.columns = allCols.map((c) => ({ header: c.header, key: c.key, width: c.width }));
+  const hRow = ws.getRow(1);
+  allCols.forEach((c, idx) => {
+    const cell = hRow.getCell(idx + 1);
+    cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: { argb: c.key === 'validation_error' ? 'FF991B1B' : c.required ? 'FFDC2626' : 'FF475569' },
+    };
+  });
+
+  for (const r of errorRows) {
+    const src = r.raw || r.normalized || r;
+    const rowObj = {};
+    for (const c of cols) {
+      rowObj[c.key] = sanitizeFormulaCell(src[c.key] ?? src[c.header] ?? '');
+    }
+    rowObj.validation_error = sanitizeFormulaCell(Array.isArray(r.errors) ? r.errors.join('; ') : r.validation_error || '');
+    ws.addRow(rowObj);
+  }
+  return wb;
+}
+
+async function undoImportBatch(shopId, userId, batchId) {
+  return withShopRls(shopId, async (client) => {
+    const bRes = await client.query(
+      `SELECT * FROM import_batches WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
+      [batchId, shopId]
+    );
+    if (bRes.rows.length === 0) {
+      throw Object.assign(new Error('Import batch not found'), { statusCode: 404 });
+    }
+    const batch = bRes.rows[0];
+    if (batch.undone) {
+      throw Object.assign(new Error('This import batch has already been undone'), { statusCode: 400 });
+    }
+
+    const createdIds = Array.isArray(batch.created_ids) ? batch.created_ids : [];
+    const bulkDeltas = Array.isArray(batch.bulk_deltas) ? batch.bulk_deltas : [];
+
+    // Reference lock checks
+    const unitIds = createdIds.filter((x) => x.table === 'cycle_units').map((x) => x.id);
+    if (unitIds.length > 0) {
+      const refCheck = await client.query(
+        `SELECT COUNT(*)::int AS cnt FROM sales_items WHERE shop_id = $1 AND cycle_unit_id = ANY($2::uuid[])`,
+        [shopId, unitIds]
+      );
+      if (refCheck.rows[0].cnt > 0) {
+        throw Object.assign(
+          new Error('Cannot undo: one or more imported cycle units are already referenced by sales invoices.'),
+          { statusCode: 409 }
+        );
+      }
+    }
+    const custIds = createdIds.filter((x) => x.table === 'customers').map((x) => x.id);
+    if (custIds.length > 0) {
+      const refCheck = await client.query(
+        `SELECT COUNT(*)::int AS cnt FROM sales_invoices WHERE shop_id = $1 AND customer_id = ANY($2::uuid[])`,
+        [shopId, custIds]
+      );
+      if (refCheck.rows[0].cnt > 0) {
+        throw Object.assign(
+          new Error('Cannot undo: one or more imported customers already have sales invoices.'),
+          { statusCode: 409 }
+        );
+      }
+    }
+    const supIds = createdIds.filter((x) => x.table === 'suppliers').map((x) => x.id);
+    if (supIds.length > 0) {
+      const refCheck = await client.query(
+        `SELECT COUNT(*)::int AS cnt FROM purchases WHERE shop_id = $1 AND supplier_id = ANY($2::uuid[])`,
+        [shopId, supIds]
+      );
+      if (refCheck.rows[0].cnt > 0) {
+        throw Object.assign(
+          new Error('Cannot undo: one or more imported suppliers already have purchase bills.'),
+          { statusCode: 409 }
+        );
+      }
+    }
+
+    // Reverse bulk_qty deltas
+    for (const bd of bulkDeltas) {
+      await client.query(
+        `UPDATE cycle_variants SET bulk_qty = GREATEST(0, COALESCE(bulk_qty, 0) - $1), updated_at = NOW() WHERE id = $2 AND shop_id = $3`,
+        [bd.delta, bd.variant_id, shopId]
+      );
+    }
+
+    // Delete created records in safe order
+    for (const item of createdIds) {
+      if (['cycle_units', 'cycle_variants', 'cycle_models', 'suppliers', 'customers'].includes(item.table)) {
+        await client.query(`DELETE FROM ${item.table} WHERE id = $1 AND shop_id = $2`, [item.id, shopId]);
+      }
+    }
+
+    await client.query(
+      `UPDATE import_batches SET undone = TRUE, undone_at = NOW() WHERE id = $1 AND shop_id = $2`,
+      [batchId, shopId]
+    );
+
+    await recordAuditLog(client, {
+      shopId,
+      userId,
+      moduleName: 'BULK_IMPORT',
+      actionType: `${batch.module}_UNDONE`,
+      recordId: batchId,
+      newValue: { deleted_records: createdIds.length, reversed_bulk_deltas: bulkDeltas.length },
+    });
+
+    return { undone: true, batch_id: batchId, deleted_records: createdIds.length };
+  });
+}
+
+module.exports = {
+  VALID_MODULES,
+  sanitizeFormulaCell,
+  getBulkImportMeta,
+  generateTemplateWorkbook,
+  previewBulkImport,
+  commitBulkImport,
+  generateErrorRowsWorkbook,
+  undoImportBatch,
+};

@@ -23,7 +23,7 @@ const EMPTY_FORM = {
   gstin: '',
   pan: '',
   msme_udyam_no: '',
-  credit_days: '',
+  credit_days: '45',
   opening_balance: '',
   balance_type: 'PAYABLE',
   bank_details_json: {
@@ -81,12 +81,12 @@ export default function SupplierFormModal({
         opening_balance: emptyIfZero(initialSupplier.opening_balance),
         balance_type: initialSupplier.balance_type || 'PAYABLE',
         bank_details_json: {
-          bank_name: initialSupplier.bank_details_json?.bank_name || '',
+          bank_name: initialSupplier.bank_details_json?.bank_name || initialSupplier.bank_name || '',
           account_holder: initialSupplier.bank_details_json?.account_holder || '',
-          account_no: initialSupplier.bank_details_json?.account_no || '',
-          ifsc_code: initialSupplier.bank_details_json?.ifsc_code || '',
+          account_no: initialSupplier.bank_details_json?.account_no || initialSupplier.account_no || '',
+          ifsc_code: initialSupplier.bank_details_json?.ifsc_code || initialSupplier.ifsc_code || '',
           branch: initialSupplier.bank_details_json?.branch || '',
-          upi_id: initialSupplier.bank_details_json?.upi_id || '',
+          upi_id: initialSupplier.bank_details_json?.upi_id || initialSupplier.upi_id || '',
         },
         brand_mappings: (initialSupplier.mapped_brands || []).map((m) => ({
           company_id: m.company_id,
@@ -173,11 +173,30 @@ export default function SupplierFormModal({
   async function handleSubmit(e) {
     e.preventDefault();
     setError('');
+    const b = form.bank_details_json || {};
+    const missing = [];
+    if (!String(form.supplier_name || '').trim()) missing.push('Supplier Name');
+    if (String(form.credit_days ?? '').trim() === '' || Number(form.credit_days) < 0) missing.push('Credit Days (MSME)');
+    if (!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(String(form.gstin || '').trim().toUpperCase())) missing.push('Valid 15-char GSTIN');
+    if (!String(form.msme_udyam_no || '').trim()) missing.push('MSME / Udyam No');
+    if (!String(b.bank_name || '').trim()) missing.push('Bank Name');
+    if (!/^\d{9,18}$/.test(String(b.account_no || '').replace(/\s+/g, ''))) missing.push('Account No (9-18 digits)');
+    if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(String(b.ifsc_code || '').trim().toUpperCase())) missing.push('Valid IFSC Code');
+    if (!/^[a-zA-Z0-9._-]{2,64}@[a-zA-Z]{2,32}$/.test(String(b.upi_id || '').trim())) missing.push('Valid UPI ID');
+    if (missing.length > 0) {
+      setError(`Required (only Branch Name is optional): ${missing.join(', ')}`);
+      return;
+    }
+
     setSaving(true);
     try {
       const payload = {
         ...form,
-        credit_days: Number(form.credit_days) || 0,
+        bank_name: b.bank_name,
+        account_no: b.account_no,
+        ifsc_code: b.ifsc_code,
+        upi_id: b.upi_id,
+        credit_days: Number(form.credit_days),
         opening_balance: Number(form.opening_balance) || 0,
         brand_mappings: form.brand_mappings.map((m) => ({
           company_id: m.company_id,
@@ -298,7 +317,9 @@ export default function SupplierFormModal({
               </div>
 
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">GSTIN (15-Char — Auto-fills State &amp; PAN)</label>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  GSTIN (15-Char — Auto-fills State &amp; PAN) <span className="text-red-600">*</span>
+                </label>
                 <input
                   maxLength={15}
                   value={form.gstin}
@@ -336,7 +357,9 @@ export default function SupplierFormModal({
               </div>
 
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">MSME Udyam Number</label>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  MSME Udyam Number <span className="text-red-600">*</span>
+                </label>
                 <input
                   value={form.msme_udyam_no}
                   onChange={(e) => setForm({ ...form, msme_udyam_no: e.target.value.toUpperCase() })}
@@ -398,7 +421,9 @@ export default function SupplierFormModal({
               </div>
 
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Credit Days</label>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Credit Days (MSME) <span className="text-red-600">*</span>
+                </label>
                 <input
                   type="number"
                   min={0}
@@ -425,7 +450,9 @@ export default function SupplierFormModal({
           {tab === 'bank' && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Bank Name</label>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Bank Name <span className="text-red-600">*</span>
+                </label>
                 <input
                   value={form.bank_details_json.bank_name}
                   onChange={(e) =>
@@ -454,7 +481,9 @@ export default function SupplierFormModal({
               </div>
 
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Account Number</label>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Account Number <span className="text-red-600">*</span>
+                </label>
                 <input
                   value={form.bank_details_json.account_no}
                   onChange={(e) =>
@@ -468,7 +497,9 @@ export default function SupplierFormModal({
               </div>
 
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">IFSC Code</label>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  IFSC Code <span className="text-red-600">*</span>
+                </label>
                 <input
                   maxLength={11}
                   value={form.bank_details_json.ifsc_code}
@@ -501,7 +532,9 @@ export default function SupplierFormModal({
               </div>
 
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">UPI ID</label>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  UPI ID <span className="text-red-600">*</span>
+                </label>
                 <input
                   value={form.bank_details_json.upi_id}
                   onChange={(e) =>

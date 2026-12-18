@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import AppShell from '../components/AppShell';
+import BulkImportWizardModal from '../components/BulkImportWizardModal';
 import CreatableSelectField from '../components/masters/CreatableSelectField';
 import apiClient from '../api/client';
 import { sanitizeNumericInput } from '../utils/numericInput';
@@ -59,6 +60,7 @@ function MastersContent() {
   const s = REMAINING_STRINGS[language].masters;
   const tr = (value) => remainingText(s, value);
   const [activeTab, setActiveTab] = useState('categories');
+  const [excelImportOpen, setExcelImportOpen] = useState(false);
   const [feedback, setFeedback] = useState({ type: '', text: '' });
 
   const [categories, setCategories] = useState([]);
@@ -543,6 +545,13 @@ function MastersContent() {
           >
             <Download className="w-4 h-4" />
             Download 7-Column Master CSV
+          </button>
+          <button
+            type="button"
+            onClick={() => setExcelImportOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+          >
+            &uarr; Bulk Import (Excel)
           </button>
           <button
             type="button"
@@ -1708,6 +1717,13 @@ function MastersContent() {
           </div>
         );
       })()}
+      <BulkImportWizardModal
+        open={excelImportOpen}
+        onClose={() => setExcelImportOpen(false)}
+        moduleName="MASTERS"
+        title="Masters Catalog Bulk Import (Excel)"
+        onImported={loadAllMasters}
+      />
     </div>
   );
 }

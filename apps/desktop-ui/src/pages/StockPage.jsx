@@ -25,6 +25,7 @@ import { useLanguage } from '../i18n/LanguageContext';
 import { STOCK_STRINGS } from '../i18n/stockStrings';
 import BulkStockModal from '../components/stock/BulkStockModal';
 import BulkQrPrintModal from '../components/stock/BulkQrPrintModal';
+import BulkImportWizardModal from '../components/BulkImportWizardModal';
 
 const TABS = [
   { id: 'available', label: 'Available Stock' },
@@ -121,6 +122,7 @@ function StockContent({ activeShop }) {
   const [reconcileResult, setReconcileResult] = useState(null);
 
   // Bulk Import
+  const [excelImportOpen, setExcelImportOpen] = useState(false);
   const bulkFileInputRef = useRef(null);
   const [masterVariants, setMasterVariants] = useState([]);
   const [autoCreateMissing, setAutoCreateMissing] = useState(false);
@@ -591,6 +593,13 @@ function StockContent({ activeShop }) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setExcelImportOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+          >
+            &uarr; Bulk Import (Excel)
+          </button>
           <button
             type="button"
             onClick={() => setBulkStockOpen(true)}
@@ -1930,6 +1939,16 @@ function StockContent({ activeShop }) {
           shop_code: activeShop?.shop_code || activeShop?.code || '',
         }}
         onClose={() => setBulkQrUnits([])}
+      />
+      <BulkImportWizardModal
+        open={excelImportOpen}
+        onClose={() => setExcelImportOpen(false)}
+        moduleName="STOCK"
+        title="Stock & Frame No. Bulk Import (Excel)"
+        onImported={() => {
+          loadStockData();
+          emitDataUpdated('stock');
+        }}
       />
     </div>
   );

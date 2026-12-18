@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
+import BulkImportWizardModal from '../components/BulkImportWizardModal';
 import { emitDataUpdated } from '../utils/dataSync';
 import apiClient from '../api/client';
 import { sanitizeNumericInput } from '../utils/numericInput';
@@ -28,6 +29,7 @@ function SuppliersContent() {
   const s = REMAINING_STRINGS[language].suppliers;
   const tr = (value, replacements) => remainingText(s, value, replacements);
   const [suppliers, setSuppliers] = useState([]);
+  const [excelImportOpen, setExcelImportOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState('');
   const [activeTab, setActiveTab] = useState('profile');
@@ -226,14 +228,23 @@ function SuppliersContent() {
             {s.subtitle}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setDrawerOpen(true)}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          {language === 'mr' ? '+ पुरवठादार / शाखा जोडा' : 'Add Supplier / Branch'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setExcelImportOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+          >
+            &uarr; Bulk Import (Excel)
+          </button>
+          <button
+            type="button"
+            onClick={() => setDrawerOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            {language === 'mr' ? '+ पुरवठादार / शाखा जोडा' : 'Add Supplier / Branch'}
+          </button>
+        </div>
       </div>
 
       {feedback.text && (
@@ -758,6 +769,16 @@ function SuppliersContent() {
           </div>
         </div>
       )}
+      <BulkImportWizardModal
+        open={excelImportOpen}
+        onClose={() => setExcelImportOpen(false)}
+        moduleName="SUPPLIERS"
+        title="Suppliers Bulk Import (Excel)"
+        onImported={() => {
+          loadSuppliers();
+          emitDataUpdated('suppliers');
+        }}
+      />
     </div>
   );
 }

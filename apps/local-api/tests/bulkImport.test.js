@@ -1,0 +1,395 @@
+/* eslint-disable no-console */
+const assert = require('assert');
+const http = require('http');
+const crypto = require('crypto');
+const ExcelJS = require('exceljs');
+
+const API_BASE = process.env.QA_API_BASE || 'http://127.0.0.1:5000/api';
+
+function requestRaw(method, path, body = null, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const url = new URL(`${API_BASE}${path}`);
+    const payload = body !== null ? (Buffer.isBuffer(body) ? body : JSON.stringify(body)) : null;
+    const req = http.request(
+      url,
+      {
+        method,
+        headers: {
+          ...(payload && !Buffer.isBuffer(body)
+            ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) }
+            : {}),
+          ...headers,
+        },
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          const buf = Buffer.concat(chunks);
+          let data = null;
+          const ct = String(res.headers['content-type'] || '');
+          if (ct.includes('application/json') || buf.toString('utf8').trim().startsWith('{')) {
+            try {
+              data = JSON.parse(buf.toString('utf8'));
+            } catch {
+              data = buf.toString('utf8');
+            }
+          }
+          resolve({ status: res.statusCode, headers: res.headers, buffer: buf, data });
+        });
+      }
+    );
+    req.on('error', reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+function uploadXlsx(path, { buffer, fileName = 'upload.xlsx', fields = {}, headers = {} }) {
+  return new Promise((resolve, reject) => {
+    const url = new URL(`${API_BASE}${path}`);
+    const boundary = `----BulkImportBoundary${crypto.randomBytes(6).toString('hex')}`;
+    const chunks = [];
+    for (const [k, v] of Object.entries(fields)) {
+      chunks.push(
+        Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${String(v)}\r\n`)
+      );
+    }
+    chunks.push(
+      Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${fileName}"\r\nContent-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\r\n\r\n`
+      )
+    );
+    chunks.push(buffer);
+    chunks.push(Buffer.from(`\r\n--${boundary}--\r\n`));
+    const bodyBuf = Buffer.concat(chunks);
+
+    const req = http.request(
+      url,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': `multipart/form-data; boundary=${boundary}`,
+          'Content-Length': bodyBuf.length,
+          ...headers,
+        },
+      },
+      (res) => {
+        const resChunks = [];
+        res.on('data', (c) => resChunks.push(c));
+        res.on('end', () => {
+          const buf = Buffer.concat(resChunks);
+          let data = null;
+          try {
+            data = JSON.parse(buf.toString('utf8'));
+          } catch {
+            data = buf.toString('utf8');
+          }
+          resolve({ status: res.statusCode, data });
+        });
+      }
+    );
+    req.on('error', reject);
+    req.write(bodyBuf);
+    req.end();
+  });
+}
+
+async function run() {
+  console.log('Running Phase 3 Real-Data Excel Bulk Import E2E Tests...');
+  let shopIdA = null;
+  let shopIdB = null;
+
+  try {
+    // 1. Firm Isolation Setup (Firm A & Firm B)
+    const tA = await requestRaw('POST', '/auth/start-free-trial', {});
+    assert.strictEqual(tA.status, 201);
+    const tokenA = tA.data.token;
+    shopIdA = tA.data.shop?.id || tA.data.user?.shop_id;
+    const authA = { Authorization: `Bearer ${tokenA}` };
+
+    const tB = await requestRaw('POST', '/auth/start-free-trial', {});
+    assert.strictEqual(tB.status, 201);
+    const tokenB = tB.data.token;
+    shopIdB = tB.data.shop?.id || tB.data.user?.shop_id;
+    const authB = { Authorization: `Bearer ${tokenB}` };
+
+    // Add a Firm B-only supplier so we verify zero cross-firm leakage into Firm A's _Lookups
+    const supB = await requestRaw(
+      'POST',
+      '/suppliers',
+      {
+        name: 'FirmB Secret Cycles',
+        state: 'Karnataka',
+        credit_days: 45,
+        gstin: '29AAXPT1234A1Z5',
+        msme_udyam_no: 'UDYAM-KA-01-0009999',
+        bank_name: 'SBI',
+        account_no: '11223344556',
+        ifsc_code: 'SBIN0001234',
+        upi_id: 'firmb@oksbi',
+      },
+      authB
+    );
+    assert.strictEqual(supB.status, 201);
+
+    // Verify single-supplier API rejects missing mandatory fields (e.g. missing UPI/IFSC/MSME/Bank)
+    const badSingleSup = await requestRaw(
+      'POST',
+      '/suppliers',
+      { name: 'Incomplete Supplier', state: 'Maharashtra', credit_days: 45 },
+      authA
+    );
+    assert.strictEqual(badSingleSup.status, 400, 'Single supplier create without mandatory fields must return 400');
+
+    // 2. Suppliers Real-Data .xlsx Test
+    const supTplRes = await requestRaw('GET', '/bulk-import/SUPPLIERS/template', null, authA);
+    assert.strictEqual(supTplRes.status, 200);
+    const supWb = new ExcelJS.Workbook();
+    await supWb.xlsx.load(supTplRes.buffer);
+    const supWs = supWb.getWorksheet('Import_Data');
+    assert.ok(supWs, 'Import_Data sheet must exist');
+
+    // Row 2 is sample; add realistic valid & invalid rows
+    supWs.addRow(['Sangamner Cycle Mart', '', 45, '27AAXPT1234A1Z5', 'UDYAM-MH-01-0001234', 'Kotak Mahindra Bank', '9800001111', 'KKBK0001753', 'testcycle@okaxis', '9800001111', 'Sangamner', 0]);
+    supWs.addRow(['Punjab Wheels', 'Ludhiana Branch', 30, '03AAFCT1234B1Z2', 'UDYAM-PB-01-0005678', 'HDFC Bank', '501000123456', 'HDFC0001234', 'punjab@okhdfcbank', '9811122233', 'Ludhiana', 5000]);
+    // Invalid rows
+    supWs.addRow(['Missing GSTIN Sup', '', 45, '', 'UDYAM-MH-01-0001234', 'HDFC', '1234567890', 'HDFC0001234', 'a@okaxis', '9800001112', 'Pune', 0]);
+    supWs.addRow(['Bad IFSC & UPI Sup', '', 45, '27AAXPT1234A1Z5', 'UDYAM-MH-01-0001234', 'HDFC', '1234567890', 'BADIFSC', 'not-a-upi', '9800001113', 'Pune', 0]);
+    supWs.addRow(['Sangamner Cycle Mart', '', 45, '27AAXPT1234A1Z5', 'UDYAM-MH-01-0001234', 'Kotak Mahindra Bank', '9800001111', 'KKBK0001753', 'testcycle@okaxis', '9800001111', 'Sangamner', 0]); // Duplicate in file
+
+    const supBuf = Buffer.from(await supWb.xlsx.writeBuffer());
+    const supPreview = await uploadXlsx('/bulk-import/SUPPLIERS/preview', { buffer: supBuf, headers: authA });
+    assert.strictEqual(supPreview.status, 200);
+    assert.strictEqual(supPreview.data.counts.valid, 2, `Expected 2 valid suppliers, got ${JSON.stringify(supPreview.data.counts)}`);
+    assert.strictEqual(supPreview.data.counts.error, 3, `Expected 3 error supplier rows, got ${JSON.stringify(supPreview.data.counts)}`);
+
+    const supCommit = await requestRaw(
+      'POST',
+      '/bulk-import/SUPPLIERS/commit',
+      { rows: supPreview.data.rows, template_version: supPreview.data.catalog_version },
+      authA
+    );
+    assert.strictEqual(supCommit.status, 201);
+    assert.strictEqual(supCommit.data.inserted_count, 2);
+
+    // Confirm Punjab Wheels derived State = Punjab from 03... GSTIN
+    const supList = await requestRaw('GET', '/suppliers', null, authA);
+    const punjabRow = supList.data.suppliers.find((s) => s.name === 'Punjab Wheels');
+    assert.strictEqual(punjabRow.state, 'Punjab');
+
+    // 3. Masters Real-Data .xlsx Test
+    const masTplRes = await requestRaw('GET', '/bulk-import/MASTERS/template', null, authA);
+    assert.strictEqual(masTplRes.status, 200);
+    const masWb = new ExcelJS.Workbook();
+    await masWb.xlsx.load(masTplRes.buffer);
+    const masWs = masWb.getWorksheet('Import_Data');
+    const masLookups = masWb.getWorksheet('_Lookups');
+    const seededBrand = String(masLookups.getCell('A2').value || 'Hero');
+    const seededCat = String(masLookups.getCell('B2').value || 'MTB');
+
+    masWs.addRow([seededBrand, seededCat, 'Keysto Archer 29 SS', '29T', 'Black', '87120010', 5, 14500, 12500, 11000]);
+    masWs.addRow([seededBrand, seededCat, 'Keysto Insane 29x2.40 SS', '29T', 'Blue', '87120010', 5, 16500, 14000, 12500]);
+    masWs.addRow(['UnknownBrandXYZ', seededCat, 'Ghost Cycle', '26T', 'Red', '87120010', 5, 9000, 8000, 7000]);
+
+    const masBuf = Buffer.from(await masWb.xlsx.writeBuffer());
+    const masPreview = await uploadXlsx('/bulk-import/MASTERS/preview', { buffer: masBuf, headers: authA });
+    assert.strictEqual(masPreview.status, 200);
+    assert.strictEqual(masPreview.data.counts.valid, 2);
+    assert.strictEqual(masPreview.data.counts.error, 1);
+
+    const masCommit = await requestRaw(
+      'POST',
+      '/bulk-import/MASTERS/commit',
+      { rows: masPreview.data.rows },
+      authA
+    );
+    assert.strictEqual(masCommit.status, 201);
+    assert.strictEqual(masCommit.data.inserted_count, 2);
+
+    // 4. Dynamic Dropdown Update & Stale-Template Test
+    const stockTplV1 = await requestRaw('GET', '/bulk-import/STOCK/template', null, authA);
+    assert.strictEqual(stockTplV1.status, 200);
+    const v1Version = stockTplV1.headers['x-catalog-version'];
+
+    // Add a new Brand + Category + Supplier to Firm A
+    const compRes = await requestRaw('GET', '/masters/companies', null, authA);
+    const compId = compRes.data.companies?.[0]?.id;
+    await requestRaw('POST', '/masters/brands', { name: 'TrekDemo', company_id: compId }, authA);
+    await requestRaw('POST', '/masters/categories', { name: 'E-Cycle-Test' }, authA);
+    await requestRaw(
+      'POST',
+      '/suppliers',
+      {
+        name: 'Pune E-Wheels',
+        state: 'Maharashtra',
+        credit_days: 45,
+        gstin: '27AAFCT1234B1Z2',
+        msme_udyam_no: 'UDYAM-MH-02-0001111',
+        bank_name: 'ICICI Bank',
+        account_no: '445566778899',
+        ifsc_code: 'ICIC0001234',
+        upi_id: 'punewheels@okicici',
+      },
+      authA
+    );
+
+    const stockTplV2 = await requestRaw('GET', '/bulk-import/STOCK/template', null, authA);
+    assert.strictEqual(stockTplV2.status, 200);
+    const v2Version = stockTplV2.headers['x-catalog-version'];
+    assert.notStrictEqual(v1Version, v2Version, 'catalog_version must change when Brand/Category/Supplier added');
+
+    const v2Wb = new ExcelJS.Workbook();
+    await v2Wb.xlsx.load(stockTplV2.buffer);
+    const v2Lookups = v2Wb.getWorksheet('_Lookups');
+    const lookupStrings = [];
+    v2Lookups.eachRow((r) => r.eachCell((c) => lookupStrings.push(String(c.value || ''))));
+    assert.ok(lookupStrings.includes('TrekDemo'), '_Lookups must include newly added TrekDemo');
+    assert.ok(lookupStrings.includes('Pune E-Wheels'), '_Lookups must include Pune E-Wheels');
+    assert.ok(!lookupStrings.includes('FirmB Secret Cycles'), '_Lookups must NOT leak Firm B data');
+
+    // Upload stale v1 template -> is_stale_template must be true
+    const v1Wb = new ExcelJS.Workbook();
+    await v1Wb.xlsx.load(stockTplV1.buffer);
+    const stalePreview = await uploadXlsx('/bulk-import/STOCK/preview', {
+      buffer: Buffer.from(await v1Wb.xlsx.writeBuffer()),
+      headers: authA,
+    });
+    assert.strictEqual(stalePreview.status, 200);
+    assert.strictEqual(stalePreview.data.is_stale_template, true, 'Uploading v1 template after v2 change must flag is_stale_template');
+
+    // Cross-firm check: upload Firm A template while authenticated as Firm B -> 403
+    const crossFirm = await uploadXlsx('/bulk-import/STOCK/preview', {
+      buffer: stockTplV2.buffer,
+      headers: authB,
+    });
+    assert.strictEqual(crossFirm.status, 403, 'Cross-firm template upload must return 403');
+
+    // 5. Stock & Frame No. Real-Data .xlsx Test
+    const v2Ws = v2Wb.getWorksheet('Import_Data');
+    const archerKey = `${seededBrand} | Keysto Archer 29 SS | 29T | Black`;
+    const insaneKey = `${seededBrand} | Keysto Insane 29x2.40 SS | 29T | Blue`;
+
+    // 4 valid FRAME rows (row 1 lowercase with spaces to test trim+uppercase)
+    v2Ws.addRow([seededBrand, seededCat, archerKey, '29T', 'Black', 'Pune E-Wheels', 'FRAME', '  kys-arc-26-0001  ', 1, 11000, 14500, 15000]);
+    v2Ws.addRow([seededBrand, seededCat, archerKey, '29T', 'Black', 'Pune E-Wheels', 'FRAME', 'KYS-ARC-26-0002', 1, 11000, 14500, 15000]);
+    v2Ws.addRow([seededBrand, seededCat, archerKey, '29T', 'Black', 'Pune E-Wheels', 'FRAME', 'KYS-ARC-26-0003', 1, 11000, 14500, 15000]);
+    v2Ws.addRow([seededBrand, seededCat, archerKey, '29T', 'Black', 'Pune E-Wheels', 'FRAME', 'KYS-ARC-26-0004', 1, 11000, 14500, 15000]);
+    // 2 valid BULK rows (6 + 2)
+    v2Ws.addRow([seededBrand, seededCat, archerKey, '29T', 'Black', 'Pune E-Wheels', 'BULK', '', 6, 11000, 14500, 15000]);
+    v2Ws.addRow([seededBrand, seededCat, insaneKey, '29T', 'Blue', 'Pune E-Wheels', 'BULK', '', 2, 12500, 16500, 17000]);
+    // Error rows:
+    v2Ws.addRow([seededBrand, seededCat, archerKey, '29T', 'Black', '', 'FRAME', 'KYS-ARC-26-0001', 1, 11000, 14500, 15000]); // dup in file
+    v2Ws.addRow([seededBrand, seededCat, archerKey, '24T', 'Black', '', 'FRAME', 'KYS-ARC-26-0005', 1, 11000, 14500, 15000]); // size mismatch
+    v2Ws.addRow([seededBrand, seededCat, archerKey, '29T', 'Black', '', 'BULK', '', 0, 11000, 14500, 15000]); // invalid qty 0
+    v2Ws.addRow([seededBrand, seededCat, archerKey, '29T', 'Black', '', 'BULK', '', -3, 11000, 14500, 15000]); // invalid qty -3
+    v2Ws.addRow([seededBrand, seededCat, archerKey, '29T', 'Black', '', 'FRAME', '=SUM(1+1)', 0, 0, 0, 0]); // formula injection + bad purchase rate
+
+    const stockBuf = Buffer.from(await v2Wb.xlsx.writeBuffer());
+    const stockPreview = await uploadXlsx('/bulk-import/STOCK/preview', { buffer: stockBuf, headers: authA });
+    assert.strictEqual(stockPreview.status, 200);
+    assert.strictEqual(stockPreview.data.counts.valid, 6, `Expected 6 valid stock rows, got ${JSON.stringify(stockPreview.data.counts)}`);
+    assert.strictEqual(stockPreview.data.counts.error, 5, `Expected 5 error stock rows, got ${JSON.stringify(stockPreview.data.counts)}`);
+
+    const stockCommit = await requestRaw(
+      'POST',
+      '/bulk-import/STOCK/commit',
+      { rows: stockPreview.data.rows, template_version: stockPreview.data.catalog_version },
+      authA
+    );
+    assert.strictEqual(stockCommit.status, 201);
+    assert.strictEqual(stockCommit.data.inserted_count, 12, 'Expected 4 frames + 8 bulk = 12 units imported');
+
+    // Download Error_Rows.xlsx and verify formula neutralization
+    const errXlsxRes = await requestRaw(
+      'POST',
+      '/bulk-import/STOCK/error-rows',
+      { error_rows: stockCommit.data.error_rows },
+      authA
+    );
+    assert.strictEqual(errXlsxRes.status, 200);
+    const errWb = new ExcelJS.Workbook();
+    await errWb.xlsx.load(errXlsxRes.buffer);
+    const errWs = errWb.getWorksheet('Import_Data');
+    const errValues = [];
+    errWs.eachRow((r) => r.eachCell((c) => errValues.push(String(c.value || ''))));
+    assert.ok(errValues.some((v) => v === "'=SUM(1+1)"), 'Formula injection cell must be neutralized with leading apostrophe');
+
+    // Verify DB stock pool totals for Keysto Archer (4 frames + 6 bulk = 10 total)
+    const availAfter = await requestRaw('GET', '/stock/available', null, authA);
+    const archerVar = availAfter.data.variants.find((v) => v.model_name === 'Keysto Archer 29 SS');
+    assert.strictEqual(Number(archerVar.available_frames), 4);
+    assert.strictEqual(Number(archerVar.bulk_qty), 6);
+    assert.strictEqual(Number(archerVar.total_available), 10);
+
+    // Wholesale sell 8 units -> consumes 6 bulk + 2 FIFO frames -> leaves 0 bulk + 2 frames
+    const whlSell = await requestRaw(
+      'POST',
+      '/sales/invoices',
+      {
+        invoice_type: 'WHOLESALE',
+        is_walkin: true,
+        items: [{ variant_id: archerVar.variant_id, qty: 8, selling_price: 13500, gst_rate: 5 }],
+      },
+      authA
+    );
+    assert.strictEqual(whlSell.status, 201);
+
+    const availMid = await requestRaw('GET', '/stock/available', null, authA);
+    const archerMid = availMid.data.variants.find((v) => v.model_name === 'Keysto Archer 29 SS');
+    assert.strictEqual(Number(archerMid.bulk_qty), 0);
+    assert.strictEqual(Number(archerMid.available_frames), 2);
+
+    // Attempt Undo on Stock batch that now has sold units -> must be BLOCKED (409)
+    const blockedUndo = await requestRaw('POST', `/bulk-import/batches/${stockCommit.data.batch_id}/undo`, {}, authA);
+    assert.strictEqual(blockedUndo.status, 409, 'Undo must be blocked when imported stock is referenced by invoice');
+
+    // 6. Customers Real-Data .xlsx Test + Batch Undo
+    const custTpl = await requestRaw('GET', '/bulk-import/CUSTOMERS/template', null, authA);
+    assert.strictEqual(custTpl.status, 200);
+    const custWb = new ExcelJS.Workbook();
+    await custWb.xlsx.load(custTpl.buffer);
+    const custWs = custWb.getWorksheet('Import_Data');
+    custWs.addRow(['Ganesh Motors', '+91 98000-00001', 'Wholesale', 'MIDC Road', 'Sangamner', 'Maharashtra', '', 1500]);
+    custWs.addRow(['Bad Mobile Cust', '12345678', 'Retail', 'Pune', 'Pune', 'Maharashtra', '', 0]);
+
+    const custBuf = Buffer.from(await custWb.xlsx.writeBuffer());
+    const custPreview = await uploadXlsx('/bulk-import/CUSTOMERS/preview', { buffer: custBuf, headers: authA });
+    assert.strictEqual(custPreview.status, 200);
+    assert.strictEqual(custPreview.data.counts.valid, 1);
+    assert.strictEqual(custPreview.data.counts.error, 1);
+
+    const custCommit = await requestRaw(
+      'POST',
+      '/bulk-import/CUSTOMERS/commit',
+      { rows: custPreview.data.rows },
+      authA
+    );
+    assert.strictEqual(custCommit.status, 201);
+    assert.strictEqual(custCommit.data.inserted_count, 1);
+
+    // Undo unreferenced Customer batch -> must succeed
+    const custUndo = await requestRaw('POST', `/bulk-import/batches/${custCommit.data.batch_id}/undo`, {}, authA);
+    assert.strictEqual(custUndo.status, 200);
+    assert.strictEqual(custUndo.data.undone, true);
+
+    console.log('ALL PHASE 3 REAL-DATA EXCEL BULK IMPORT TESTS PASSED!');
+  } finally {
+    if (shopIdA || shopIdB) {
+      try {
+        const pool = require('../src/db/pool');
+        for (const sid of [shopIdA, shopIdB].filter(Boolean)) {
+          await pool.query(`DELETE FROM shops WHERE id = $1`, [sid]);
+        }
+        await pool.end();
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+run().catch((err) => {
+  console.error('BULK IMPORT TEST FAILED:', err);
+  process.exit(1);
+});

@@ -7,6 +7,7 @@ const {
   deleteSupplierDocFile,
 } = require('../utils/supplierDocUpload');
 const { resolveActiveFinancialYear } = require('../services/financialYears.service');
+const { validateStrictSupplier } = require('../utils/supplierValidator');
 
 function normalizeSupplierType(raw) {
   const upper = String(raw || 'Distributor').trim().toUpperCase();
@@ -124,28 +125,26 @@ async function createSupplier(req, res) {
     balance_type = 'PAYABLE',
   } = body;
 
-  const cleanName = String(supplier_name || name || '').trim();
-  if (!cleanName) {
-    return res.status(400).json({ error: 'Supplier name is required' });
+  const validation = validateStrictSupplier(body);
+  if (!validation.valid) {
+    return res.status(400).json({ error: validation.errors[0], errors: validation.errors });
   }
-  const cleanGstin = String(gstin || '').trim().toUpperCase();
-  if (cleanGstin && !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(cleanGstin)) {
-    return res.status(400).json({ error: 'Valid 15-character GSTIN is required' });
-  }
-
+  const norm = validation.normalized;
+  const cleanName = norm.supplier_name;
+  const cleanGstin = norm.gstin;
   const normalizedType = normalizeSupplierType(supplier_type);
-  const cleanPhone = String(mobile || phone || '').trim() || null;
+  const cleanPhone = norm.mobile || null;
   const cleanBank = {
-    bank_name: String(bank_details_json?.bank_name || bank_name || '').trim(),
+    bank_name: norm.bank_name,
     account_holder: String(bank_details_json?.account_holder || cleanName).trim(),
-    account_no: String(bank_details_json?.account_no || account_no || '').trim(),
-    ifsc_code: String(bank_details_json?.ifsc_code || ifsc_code || '').trim().toUpperCase(),
+    account_no: norm.account_no,
+    ifsc_code: norm.ifsc_code,
     branch: String(bank_details_json?.branch || '').trim(),
-    upi_id: String(bank_details_json?.upi_id || upi_id || '').trim(),
+    upi_id: norm.upi_id,
   };
 
   const supplierId = crypto.randomUUID();
-  const openBal = Number(opening_balance) || 0;
+  const openBal = norm.opening_balance;
   const balType = String(balance_type || 'PAYABLE').toUpperCase() === 'ADVANCE' ? 'ADVANCE' : 'PAYABLE';
 
   try {
@@ -154,15 +153,15 @@ async function createSupplier(req, res) {
         `INSERT INTO suppliers (
            id, shop_id, parent_supplier_id, name, supplier_name, branch_name, supplier_type,
            gstin, pan, msme_udyam_no, state, city,
-           phone, email, address, credit_days,
-           bank_name, account_no, ifsc_code, upi_id,
+           phone, mobile, email, address, credit_days,
+           bank_name, account_no, ifsc_code, upi_id, bank_details_json,
            opening_balance, current_balance, is_active
          )
          VALUES (
            $1, $2, $3, $4, $4, $5, $6,
            $7, $8, $9, $10, $11,
-           $12, $13, $14, $15,
-           $16, $17, $18, $19,
+           $12, $12, $13, $14, $15,
+           $16, $17, $18, $19, $21::jsonb,
            $20, $20, TRUE
          )
          RETURNING *`,
@@ -171,22 +170,23 @@ async function createSupplier(req, res) {
           shopId,
           parent_supplier_id || null,
           cleanName,
-          String(branch_name || '').trim() || null,
+          norm.branch_name,
           normalizedType,
-          cleanGstin || null,
-          String(pan || '').trim().toUpperCase() || null,
-          String(msme_udyam_no || '').trim().toUpperCase() || null,
-          String(state || 'Maharashtra').trim(),
-          String(city || '').trim() || null,
+          cleanGstin,
+          String(pan || '').trim().toUpperCase() || cleanGstin.slice(2, 12),
+          norm.msme_udyam_no,
+          norm.state,
+          norm.city,
           cleanPhone,
           String(email || '').trim() || null,
-          String(address || '').trim() || null,
-          Number(credit_days) || 45,
-          cleanBank.bank_name || null,
-          cleanBank.account_no || null,
-          cleanBank.ifsc_code || null,
-          cleanBank.upi_id || null,
+          norm.address,
+          norm.credit_days,
+          cleanBank.bank_name,
+          cleanBank.account_no,
+          cleanBank.ifsc_code,
+          cleanBank.upi_id,
           openBal.toFixed(2),
+          JSON.stringify(cleanBank),
         ]
       );
 
@@ -246,21 +246,35 @@ async function updateSupplier(req, res) {
       );
       if (existing.rows.length === 0) return null;
       const curr = existing.rows[0];
-
-      const cleanName =
-        body.supplier_name !== undefined || body.name !== undefined
-          ? String(body.supplier_name ?? body.name ?? '').trim() || curr.supplier_name || curr.name
-          : curr.supplier_name || curr.name;
-      const cleanPhone =
-        body.mobile !== undefined || body.phone !== undefined
-          ? String(body.mobile ?? body.phone ?? '').trim() || null
-          : curr.mobile || curr.phone;
+      const mergedForValidation = {
+        ...curr,
+        ...body,
+        supplier_name: body.supplier_name ?? body.name ?? curr.supplier_name ?? curr.name,
+        branch_name: body.branch_name !== undefined ? body.branch_name : curr.branch_name,
+        credit_days: body.credit_days !== undefined ? body.credit_days : curr.credit_days,
+        gstin: body.gstin !== undefined ? body.gstin : curr.gstin,
+        msme_udyam_no: body.msme_udyam_no !== undefined ? body.msme_udyam_no : curr.msme_udyam_no,
+        bank_name: body.bank_name ?? body.bank_details_json?.bank_name ?? curr.bank_name,
+        account_no: body.account_no ?? body.bank_details_json?.account_no ?? curr.account_no,
+        ifsc_code: body.ifsc_code ?? body.bank_details_json?.ifsc_code ?? curr.ifsc_code,
+        upi_id: body.upi_id ?? body.bank_details_json?.upi_id ?? curr.upi_id,
+      };
+      const validation = validateStrictSupplier(mergedForValidation);
+      if (!validation.valid) {
+        const err = new Error(validation.errors[0]);
+        err.statusCode = 400;
+        throw err;
+      }
+      const norm = validation.normalized;
+      const cleanName = norm.supplier_name;
+      const cleanPhone = norm.mobile || null;
       const normalizedType = normalizeSupplierType(body.supplier_type || curr.supplier_type);
 
       const r = await client.query(
         `UPDATE suppliers
          SET parent_supplier_id = $1,
              name = $2,
+             supplier_name = $2,
              branch_name = $3,
              supplier_type = $4,
              gstin = $5,
@@ -269,6 +283,7 @@ async function updateSupplier(req, res) {
              state = $8,
              city = $9,
              phone = $10,
+             mobile = $10,
              email = $11,
              address = $12,
              credit_days = $13,
@@ -282,23 +297,21 @@ async function updateSupplier(req, res) {
         [
           body.parent_supplier_id !== undefined ? body.parent_supplier_id || null : curr.parent_supplier_id,
           cleanName,
-          body.branch_name !== undefined ? String(body.branch_name || '').trim() || null : curr.branch_name,
+          norm.branch_name,
           normalizedType,
-          body.gstin !== undefined ? String(body.gstin || '').trim().toUpperCase() || null : curr.gstin,
-          body.pan !== undefined ? String(body.pan || '').trim().toUpperCase() || null : curr.pan,
-          body.msme_udyam_no !== undefined
-            ? String(body.msme_udyam_no || '').trim().toUpperCase() || null
-            : curr.msme_udyam_no,
-          body.state !== undefined ? String(body.state).trim() : curr.state,
-          body.city !== undefined ? String(body.city || '').trim() || null : curr.city,
+          norm.gstin,
+          body.pan !== undefined ? String(body.pan || '').trim().toUpperCase() || null : curr.pan || norm.gstin.slice(2, 12),
+          norm.msme_udyam_no,
+          norm.state,
+          norm.city,
           cleanPhone,
           body.email !== undefined ? String(body.email || '').trim() || null : curr.email,
-          body.address !== undefined ? String(body.address || '').trim() || null : curr.address,
-          body.credit_days !== undefined ? Number(body.credit_days) : curr.credit_days,
-          body.bank_name !== undefined ? String(body.bank_name || '').trim() || null : curr.bank_name,
-          body.account_no !== undefined ? String(body.account_no || '').trim() || null : curr.account_no,
-          body.ifsc_code !== undefined ? String(body.ifsc_code || '').trim().toUpperCase() || null : curr.ifsc_code,
-          body.upi_id !== undefined ? String(body.upi_id || '').trim() || null : curr.upi_id,
+          norm.address,
+          norm.credit_days,
+          norm.bank_name,
+          norm.account_no,
+          norm.ifsc_code,
+          norm.upi_id,
           id,
           shopId,
         ]
@@ -310,6 +323,9 @@ async function updateSupplier(req, res) {
     if (!updated) return res.status(404).json({ error: 'Supplier not found' });
     return res.json({ supplier: updated });
   } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ error: err.message });
+    }
     console.error('updateSupplier error:', err);
     return res.status(500).json({ error: 'Failed to update supplier' });
   }

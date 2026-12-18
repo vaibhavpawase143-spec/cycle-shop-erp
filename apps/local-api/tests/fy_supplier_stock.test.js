@@ -140,7 +140,17 @@ async function run() {
     const supCreate = await requestJson(
       'POST',
       '/suppliers',
-      { name: 'Trinity Cycles Pvt Ltd', state: 'Gujarat', credit_days: 30 },
+      {
+        name: 'Trinity Cycles Pvt Ltd',
+        state: 'Gujarat',
+        credit_days: 30,
+        gstin: '24AAXPT1234A1Z5',
+        msme_udyam_no: 'UDYAM-GJ-01-0001234',
+        bank_name: 'HDFC Bank',
+        account_no: '123456789012',
+        ifsc_code: 'HDFC0001234',
+        upi_id: 'trinity@okhdfcbank',
+      },
       authA
     );
     assert.strictEqual(supCreate.status, 201, `Create supplier failed: ${JSON.stringify(supCreate.data)}`);

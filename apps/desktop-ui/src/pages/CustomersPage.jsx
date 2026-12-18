@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
+import BulkImportWizardModal from '../components/BulkImportWizardModal';
 import apiClient from '../api/client';
 import { emptyIfZero, sanitizeNumericInput } from '../utils/numericInput';
 import { useLanguage } from '../i18n/LanguageContext';
@@ -53,6 +54,7 @@ function CustomersContent({ activeShop }) {
 
   // Modals: + Add Customer, Merge Customers, CSV Import/Export
   const [addDrawerOpen, setAddDrawerOpen] = useState(false);
+  const [excelImportOpen, setExcelImportOpen] = useState(false);
   const [newCust, setNewCust] = useState({
     full_name: '',
     mobile: '',
@@ -279,6 +281,13 @@ function CustomersContent({ activeShop }) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setExcelImportOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+          >
+            &uarr; Bulk Import (Excel)
+          </button>
           <button
             type="button"
             onClick={() => setCsvModalOpen(true)}
@@ -840,6 +849,13 @@ function CustomersContent({ activeShop }) {
           </div>
         </div>
       )}
+      <BulkImportWizardModal
+        open={excelImportOpen}
+        onClose={() => setExcelImportOpen(false)}
+        moduleName="CUSTOMERS"
+        title="Customers Bulk Import (Excel)"
+        onImported={loadCustomers}
+      />
     </div>
   );
 }
