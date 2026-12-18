@@ -5,13 +5,16 @@ import {
   Bike,
   ChevronDown,
   ChevronUp,
+  FileText,
   Plus,
   Trash2,
   Truck,
+  Upload,
   X,
   Zap,
 } from 'lucide-react';
 import apiClient from '../../api/client';
+import { compressImageIfNeeded } from '../../utils/imageCompress';
 import QuickAddModelModal from '../masters/QuickAddModelModal';
 import { formatINR } from '../../utils/formatters';
 import { sanitizeNumericInput } from '../../utils/numericInput';
@@ -80,12 +83,17 @@ export default function PurchaseEntryModal({
     eway_bill_no: '',
     discount_amount: '',
     freight_forwarding_charges: '',
+    freight_gst_rate: '',
+    cd_days: '',
+    cd_slab_note: '',
     round_off: '',
     payment_terms: 'Credit',
     paid_amount: '',
     status: 'CONFIRMED',
     notes: '',
   });
+  const [billDoc, setBillDoc] = useState(null);
+  const [billDocUploading, setBillDocUploading] = useState(false);
 
   const [items, setItems] = useState([makeEmptyItem()]);
 
@@ -325,9 +333,11 @@ export default function PurchaseEntryModal({
   }
   const discountAmt = Math.max(0, Number(header.discount_amount) || 0);
   const freightAmt = Math.max(0, Number(header.freight_forwarding_charges) || 0);
+  const freightGstRate = Math.max(0, Number(header.freight_gst_rate) || 0);
+  const freightGstAmt = (freightAmt * freightGstRate) / 100;
   const taxableAmt = Math.max(0, subtotal - discountAmt) + freightAmt;
   const discountRatio = subtotal > 0 ? Math.max(0, subtotal - discountAmt) / subtotal : 1;
-  const totalGst = rawItemGst * discountRatio;
+  const totalGst = rawItemGst * discountRatio + freightGstAmt;
   const cgstAmt = intraState ? totalGst / 2 : 0;
   const sgstAmt = intraState ? totalGst / 2 : 0;
   const igstAmt = intraState ? 0 : totalGst;
@@ -336,6 +346,28 @@ export default function PurchaseEntryModal({
   const paidAmt = Math.min(grandTotal, Math.max(0, Number(header.paid_amount) || 0));
   const balanceAmt = Math.max(0, grandTotal - paidAmt);
   const perUnitFreight = totalReceivedUnits > 0 ? freightAmt / totalReceivedUnits : 0;
+
+  async function handleBillDocUpload(e) {
+    const rawFile = e.target.files?.[0];
+    if (!rawFile) return;
+    setBillDocUploading(true);
+    setError('');
+    try {
+      const processed = await compressImageIfNeeded(rawFile);
+      const fd = new FormData();
+      fd.append('file', processed);
+      fd.append('doc_type', 'SUPPLIER_BILL');
+      if (header.supplier_id) fd.append('supplier_id', header.supplier_id);
+      const { data } = await apiClient.post('/suppliers/docs/upload', fd, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      setBillDoc(data.doc);
+    } catch (err) {
+      setError(err.response?.data?.error || 'Failed to upload supplier bill document');
+    } finally {
+      setBillDocUploading(false);
+    }
+  }
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -346,6 +378,10 @@ export default function PurchaseEntryModal({
         ...header,
         discount_amount: discountAmt,
         freight_forwarding_charges: freightAmt,
+        freight_gst_rate: freightGstRate,
+        cd_days: header.cd_days ? parseInt(header.cd_days, 10) : null,
+        cd_slab_note: header.cd_slab_note || null,
+        bill_doc_id: billDoc?.id || undefined,
         round_off: roundOffVal,
         paid_amount: paidAmt,
         items: items.map((it) => {
@@ -1078,16 +1114,76 @@ export default function PurchaseEntryModal({
                   </div>
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-slate-600">Freight / Forwarding (+):</span>
-                    <input
-                      type="number"
-                      min={0}
-                      step="0.01"
-                      placeholder="0.00"
-                      value={header.freight_forwarding_charges}
-                      onChange={(e) => setHeader({ ...header, freight_forwarding_charges: sanitizeNumericInput(e.target.value) })}
-                      className="w-28 rounded border border-slate-300 bg-white px-2 py-1 text-right"
-                    />
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        placeholder="0.00"
+                        value={header.freight_forwarding_charges}
+                        onChange={(e) => setHeader({ ...header, freight_forwarding_charges: sanitizeNumericInput(e.target.value) })}
+                        className="w-24 rounded border border-slate-300 bg-white px-2 py-1 text-right"
+                      />
+                      <select
+                        title="Freight GST %"
+                        value={header.freight_gst_rate}
+                        onChange={(e) => setHeader({ ...header, freight_gst_rate: e.target.value })}
+                        className="rounded border border-slate-300 bg-white px-1.5 py-1 text-xs"
+                      >
+                        <option value="">0% GST</option>
+                        <option value="5">5%</option>
+                        <option value="12">12%</option>
+                        <option value="18">18%</option>
+                      </select>
+                    </div>
                   </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-600">CD Days / Slab Note:</span>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min={0}
+                        placeholder="Days"
+                        value={header.cd_days}
+                        onChange={(e) => setHeader({ ...header, cd_days: sanitizeNumericInput(e.target.value) })}
+                        className="w-16 rounded border border-slate-300 bg-white px-2 py-1 text-right"
+                      />
+                      <input
+                        type="text"
+                        placeholder="e.g. 2% within 7d"
+                        value={header.cd_slab_note}
+                        onChange={(e) => setHeader({ ...header, cd_slab_note: e.target.value })}
+                        className="w-28 rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <span className="text-slate-600 font-semibold">Supplier Bill Photo / PDF:</span>
+                    <label className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-semibold text-[#0F3D91] hover:bg-blue-100 cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" />
+                      {billDocUploading ? 'Uploading...' : billDoc ? billDoc.file_name.slice(0, 18) : 'Attach Bill'}
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp,application/pdf"
+                        onChange={handleBillDocUpload}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+                  {billDoc && (
+                    <div className="flex items-center justify-between rounded-lg bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-[11px] text-emerald-800">
+                      <span className="inline-flex items-center gap-1 truncate">
+                        <FileText className="w-3.5 h-3.5 shrink-0" /> {billDoc.file_name}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setBillDoc(null)}
+                        className="text-rose-600 hover:underline font-semibold ml-2 cursor-pointer"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  )}
                   <div className="flex justify-between">
                     <span className="text-slate-600">Taxable Amount:</span>
                     <span className="font-semibold">{formatINR(taxableAmt)}</span>

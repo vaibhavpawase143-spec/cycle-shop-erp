@@ -63,13 +63,16 @@ async function getAvailableStock(req, res) {
                 COALESCE(v.size, v.wheel_size) AS size,
                 v.color,
                 v.min_stock_alert,
+                COALESCE(v.bulk_qty, 0)::int AS bulk_qty,
                 COALESCE(v.default_selling_price, v.mrp) AS default_selling_price,
                 m.id AS model_id,
                 m.name AS model_name,
                 m.is_electric,
                 b.name AS brand_name,
                 c.name AS category_name,
-                COUNT(cu.id)::int AS available_count,
+                COUNT(cu.id)::int AS available_frames,
+                (COUNT(cu.id)::int + COALESCE(v.bulk_qty, 0)::int) AS available_count,
+                (COUNT(cu.id)::int + COALESCE(v.bulk_qty, 0)::int) AS total_available,
                 COUNT(cu.id) FILTER (WHERE NOW() - cu.created_at <= INTERVAL '30 days')::int AS age_0_30,
                 COUNT(cu.id) FILTER (WHERE NOW() - cu.created_at > INTERVAL '30 days' AND NOW() - cu.created_at <= INTERVAL '60 days')::int AS age_31_60,
                 COUNT(cu.id) FILTER (WHERE NOW() - cu.created_at > INTERVAL '60 days' AND NOW() - cu.created_at <= INTERVAL '90 days')::int AS age_61_90,
@@ -329,6 +332,36 @@ async function addOpeningStock(req, res) {
   const cleanBat = String(battery_no || '').trim() || null;
   const cleanChg = String(charger_no || '').trim() || null;
   const cleanMot = String(motor_no || '').trim() || null;
+
+  if (String(req.body?.stock_mode || '').toUpperCase() === 'BULK' && variant_id && qty >= 1) {
+    try {
+      const bulkResult = await withShopRls(shopId, async (client) => {
+        const up = await client.query(
+          `UPDATE cycle_variants
+           SET bulk_qty = COALESCE(bulk_qty, 0) + $1,
+               default_selling_price = CASE WHEN $2 > 0 THEN $2 ELSE default_selling_price END,
+               mrp = CASE WHEN $3 > 0 THEN $3 ELSE mrp END,
+               updated_at = NOW()
+           WHERE id = $4 AND shop_id = $5
+           RETURNING id, COALESCE(sku_code, sku) AS sku, COALESCE(bulk_qty, 0)::int AS bulk_qty`,
+          [qty, Number(selling_price) || 0, Number(mrp) || 0, variant_id, shopId]
+        );
+        if (up.rows.length === 0) {
+          const err = new Error('Cycle variant not found');
+          err.statusCode = 404;
+          throw err;
+        }
+        return up.rows[0];
+      });
+      return res.status(201).json({
+        stock_mode: 'BULK',
+        added_bulk_qty: qty,
+        variant: bulkResult,
+      });
+    } catch (err) {
+      return res.status(err.statusCode || 500).json({ error: err.message || 'Failed to add bulk stock' });
+    }
+  }
 
   try {
     const result = await withShopRls(shopId, async (client) => {
@@ -1736,6 +1769,65 @@ async function bulkAddStock(req, res) {
   }
 }
 
+async function convertBulkUnit(req, res) {
+  const { shop_id: shopId, firm_id: tokenFirmId } = req.user;
+  const { variant_id, frame_number, selling_price, mrp, hsn_code } = req.body || {};
+  const cleanFrame = String(frame_number || '').trim().toUpperCase();
+  if (!variant_id || !cleanFrame) {
+    return res.status(400).json({ error: 'variant_id and frame_number are required' });
+  }
+  try {
+    const result = await withShopRls(shopId, async (client) => {
+      const firmId = await resolveDefaultFirmId(client, shopId, tokenFirmId);
+      const vRes = await client.query(
+        `UPDATE cycle_variants
+         SET bulk_qty = COALESCE(bulk_qty, 0) - 1, updated_at = NOW()
+         WHERE id = $1 AND shop_id = $2 AND COALESCE(bulk_qty, 0) >= 1
+         RETURNING id, default_selling_price, mrp, COALESCE(bulk_qty, 0)::int AS remaining_bulk_qty`,
+        [variant_id, shopId]
+      );
+      if (vRes.rows.length === 0) {
+        const err = new Error('No bulk stock available to convert for this variant');
+        err.statusCode = 400;
+        throw err;
+      }
+      const v = vRes.rows[0];
+      const dup = await client.query(
+        `SELECT id FROM cycle_units WHERE shop_id = $1 AND UPPER(frame_number) = $2 LIMIT 1`,
+        [shopId, cleanFrame]
+      );
+      if (dup.rows.length > 0) {
+        const err = new Error(`Frame number ${cleanFrame} already exists`);
+        err.statusCode = 409;
+        throw err;
+      }
+      const unitId = crypto.randomUUID();
+      const ins = await client.query(
+        `INSERT INTO cycle_units (
+           id, shop_id, firm_id, variant_id, frame_number,
+           purchase_price, landing_cost, selling_price, mrp, status, sync_status
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $8, 'AVAILABLE', 'PENDING')
+         RETURNING *`,
+        [
+          unitId,
+          shopId,
+          firmId,
+          variant_id,
+          cleanFrame,
+          0,
+          Number(selling_price ?? v.default_selling_price ?? v.mrp ?? 0),
+          Number(mrp ?? v.mrp ?? 0),
+        ]
+      );
+      return { unit: ins.rows[0], remaining_bulk_qty: v.remaining_bulk_qty };
+    });
+    return res.status(201).json(result);
+  } catch (err) {
+    return res.status(err.statusCode || 500).json({ error: err.message || 'Failed to convert bulk unit' });
+  }
+}
+
 module.exports = {
   generateSequentialFrames,
   getAvailableStock,
@@ -1750,4 +1842,5 @@ module.exports = {
   validateBulkImport,
   listUnitReplacements,
   replaceEcyclePart,
+  convertBulkUnit,
 };

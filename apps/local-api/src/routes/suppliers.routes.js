@@ -1,5 +1,6 @@
 const express = require('express');
 const { authenticateJwt } = require('../middleware/authRls');
+const { supplierDocUploadMiddleware } = require('../utils/supplierDocUpload');
 const {
   listSuppliers,
   createSupplier,
@@ -11,11 +12,18 @@ const {
   getSupplierRateHistory,
   getSupplierFrames,
   getSupplierLedger,
+  uploadSupplierDoc,
+  getSupplierDocFile,
+  deleteSupplierDoc,
 } = require('../controllers/suppliers.controller');
 
 const router = express.Router();
 
 router.use(authenticateJwt);
+
+router.post('/docs/upload', supplierDocUploadMiddleware, uploadSupplierDoc);
+router.get('/docs/:id', getSupplierDocFile);
+router.delete('/docs/:id', deleteSupplierDoc);
 
 router.get('/', listSuppliers);
 router.post('/', createSupplier);

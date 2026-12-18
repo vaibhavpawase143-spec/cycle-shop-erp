@@ -745,7 +745,7 @@ async function runCoreReport(req, res) {
                   COALESCE(NULLIF(cu.charger_serial, ''), cu.charger_no, '—') AS charger_serial,
                   COALESCE(cu.sold_at::date::text, 'In Stock') AS sale_date,
                   CASE
-                    WHEN cu.status <> 'SOLD' OR cu.sold_at IS NULL THEN 'IN STOCK'
+                    WHEN cu.status NOT IN ('SOLD', 'SOLD_RETAIL', 'SOLD_WHOLESALE') OR cu.sold_at IS NULL THEN 'IN STOCK'
                     WHEN (cu.sold_at + (COALESCE(cm.warranty_months, 12) || ' months')::interval) >= NOW()
                       THEN 'ACTIVE (Exp ' || TO_CHAR(cu.sold_at + (COALESCE(cm.warranty_months, 12) || ' months')::interval, 'YYYY-MM-DD') || ')'
                     ELSE 'EXPIRED'
@@ -1847,7 +1847,7 @@ async function runAllShopCycleOverview(req, res) {
                   COALESCE(p.invoice_date::date, cu.created_at::date)::text AS purchase_date,
                   ROUND(COALESCE(NULLIF(cu.landing_cost, 0), cu.purchase_price, 0)::numeric, 2)::float8 AS purchase_cost,
                   CASE
-                    WHEN cu.status = 'SOLD' OR sale.invoice_id IS NOT NULL THEN 'SOLD'
+                    WHEN cu.status IN ('SOLD', 'SOLD_RETAIL', 'SOLD_WHOLESALE') OR sale.invoice_id IS NOT NULL THEN 'SOLD'
                     WHEN cu.status = 'AVAILABLE' THEN 'IN_STOCK'
                     ELSE cu.status
                   END AS lifecycle_status,
@@ -1858,7 +1858,7 @@ async function runAllShopCycleOverview(req, res) {
                   COALESCE(sale.sale_date, '—') AS sale_date,
                   COALESCE(sale.payment_mode, '—') AS payment_mode,
                   CASE
-                    WHEN cu.status = 'SOLD' OR sale.invoice_id IS NOT NULL
+                    WHEN cu.status IN ('SOLD', 'SOLD_RETAIL', 'SOLD_WHOLESALE') OR sale.invoice_id IS NOT NULL
                       THEN ROUND(COALESCE(sale.sold_price, cu.selling_price, 0)::numeric, 2)::float8
                     ELSE NULL
                   END AS selling_price,

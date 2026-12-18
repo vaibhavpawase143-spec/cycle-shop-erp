@@ -29,6 +29,10 @@ function getHelpVideosDir() {
   return path.join(getDataDir(), 'uploads', 'help-videos');
 }
 
+function getSupplierDocsDir() {
+  return path.join(getDataDir(), 'uploads', 'supplier-docs');
+}
+
 function getLogsDir() {
   return path.join(getDataDir(), 'logs');
 }
@@ -41,6 +45,7 @@ module.exports = {
   getVpsVaultDir,
   getAvatarsDir,
   getHelpVideosDir,
+  getSupplierDocsDir,
   getLogsDir,
   loadAppEnv,
 };

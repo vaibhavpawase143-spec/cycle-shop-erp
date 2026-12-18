@@ -10,6 +10,7 @@ const pool = require('./db/pool');
 const { runAutoMigrations, getMigrationStatus } = require('./db/autoMigrate');
 const { authenticateJwt, withShopRls } = require('./middleware/authRls');
 const { enforceActiveLicense } = require('./middleware/licenseGuard');
+const { enforceWritableFinancialYear } = require('./middleware/fyGuard');
 const {
   CURRENT_VERSION,
   startAutoUpdaterScheduler,
@@ -40,6 +41,7 @@ const settingsRoutes = require('./routes/settings.routes');
 const vpsVaultRoutes = require('./routes/vpsVault.routes');
 const profileRoutes = require('./routes/profile.routes');
 const systemRoutes = require('./routes/system.routes');
+const financialYearsRoutes = require('./routes/financialYears.routes');
 const { resolveBundledHelpVideosDir } = require('./controllers/helpResources.controller');
 
 const app = express();
@@ -59,19 +61,20 @@ if (bundledHelpVideosDir && fs.existsSync(bundledHelpVideosDir)) {
 }
 
 app.use('/api/auth', authRoutes);
-app.use('/api/firms', authenticateJwt, enforceActiveLicense, firmsRoutes);
-app.use('/api/staff', authenticateJwt, enforceActiveLicense, staffRoutes);
-app.use('/api/masters', authenticateJwt, enforceActiveLicense, mastersRoutes);
-app.use('/api/purchases', authenticateJwt, enforceActiveLicense, purchasesRoutes);
-app.use('/api/stock', authenticateJwt, enforceActiveLicense, stockRoutes);
-app.use('/api/suppliers', authenticateJwt, enforceActiveLicense, suppliersRoutes);
-app.use('/api/customers', authenticateJwt, enforceActiveLicense, customersRoutes);
+app.use('/api/financial-years', authenticateJwt, enforceActiveLicense, financialYearsRoutes);
+app.use('/api/firms', authenticateJwt, enforceActiveLicense, enforceWritableFinancialYear, firmsRoutes);
+app.use('/api/staff', authenticateJwt, enforceActiveLicense, enforceWritableFinancialYear, staffRoutes);
+app.use('/api/masters', authenticateJwt, enforceActiveLicense, enforceWritableFinancialYear, mastersRoutes);
+app.use('/api/purchases', authenticateJwt, enforceActiveLicense, enforceWritableFinancialYear, purchasesRoutes);
+app.use('/api/stock', authenticateJwt, enforceActiveLicense, enforceWritableFinancialYear, stockRoutes);
+app.use('/api/suppliers', authenticateJwt, enforceActiveLicense, enforceWritableFinancialYear, suppliersRoutes);
+app.use('/api/customers', authenticateJwt, enforceActiveLicense, enforceWritableFinancialYear, customersRoutes);
 app.use('/api/reports', authenticateJwt, enforceActiveLicense, reportsRoutes);
 app.use('/api/dashboard', authenticateJwt, enforceActiveLicense, dashboardRoutes);
-app.use('/api/sales', authenticateJwt, enforceActiveLicense, salesRoutes);
-app.use('/api/ledger', authenticateJwt, enforceActiveLicense, ledgerRoutes);
-app.use('/api/gst', authenticateJwt, enforceActiveLicense, gstRoutes);
-app.use('/api/settings', authenticateJwt, enforceActiveLicense, settingsRoutes);
+app.use('/api/sales', authenticateJwt, enforceActiveLicense, enforceWritableFinancialYear, salesRoutes);
+app.use('/api/ledger', authenticateJwt, enforceActiveLicense, enforceWritableFinancialYear, ledgerRoutes);
+app.use('/api/gst', authenticateJwt, enforceActiveLicense, enforceWritableFinancialYear, gstRoutes);
+app.use('/api/settings', authenticateJwt, enforceActiveLicense, enforceWritableFinancialYear, settingsRoutes);
 app.use('/api/security', securityRoutes);
 app.use('/api/sync', syncRoutes);
 app.use('/api/licenses', licensesRoutes);

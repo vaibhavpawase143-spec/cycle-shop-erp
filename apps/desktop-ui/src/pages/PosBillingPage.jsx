@@ -111,6 +111,8 @@ function PosBillingContent({ activeShop }) {
   const [availableUnits, setAvailableUnits] = useState([]);
   const [masterBrands, setMasterBrands] = useState([]);
   const [catalogVariants, setCatalogVariants] = useState([]);
+  const [allowBackorder, setAllowBackorder] = useState(false);
+  const [swapPopoverRow, setSwapPopoverRow] = useState(null);
   const [cart, setCart] = useState(() => [createEmptyManualRow('GST')]);
   const [activeDropdown, setActiveDropdown] = useState({
     rowIdx: null,
@@ -893,6 +895,36 @@ function PosBillingContent({ activeShop }) {
                 )
               : [];
 
+            if (invoiceType === 'WHOLESALE' && c.variant_id && !baseFrame) {
+              expandedItems.push({
+                variant_id: c.variant_id,
+                qty: rowQty,
+                selling_price: unitSp,
+                item_discount: perUnitDisc,
+                gst_rate: gstRateVal,
+                hsn_code: c.hsn_code || (c.is_electric ? '87116010' : '87120010'),
+                selected_unit_ids: Array.isArray(c.selected_unit_ids) && c.selected_unit_ids.length > 0 ? c.selected_unit_ids : undefined,
+              });
+              continue;
+            }
+
+            if (invoiceType === 'RETAIL' && c.variant_id && !c.cycle_unit_id && baseFrame) {
+              const matchedVar = catalogVariants.find((v) => v.variant_id === c.variant_id || v.id === c.variant_id);
+              const availFramesForVar = availableUnits.filter((u) => u.variant_id === c.variant_id).length;
+              if (availFramesForVar === 0 && Number(matchedVar?.bulk_qty || 0) > 0) {
+                expandedItems.push({
+                  variant_id: c.variant_id,
+                  convert_from_bulk: true,
+                  frame_number: baseFrame,
+                  selling_price: unitSp,
+                  item_discount: perUnitDisc,
+                  gst_rate: gstRateVal,
+                  hsn_code: c.hsn_code || (c.is_electric ? '87116010' : '87120010'),
+                });
+                continue;
+              }
+            }
+
             for (let k = 0; k < rowQty; k += 1) {
               let unitIdForCopy = k === 0 ? c.cycle_unit_id || undefined : undefined;
               let manualFlag = Boolean(c.is_manual);
@@ -940,6 +972,7 @@ function PosBillingContent({ activeShop }) {
         additional_charges: Number(additionalCharges) || 0,
         round_off: Number(roundOff) || 0,
         advance_adjusted: Number(advanceAdjusted) || 0,
+        allow_backorder: invoiceType === 'WHOLESALE' && allowBackorder ? true : undefined,
         split_payments: {
           cash_amount: Number(splitPayments.cash_amount) || 0,
           upi_amount: Number(splitPayments.upi_amount) || 0,
@@ -2027,6 +2060,69 @@ function PosBillingContent({ activeShop }) {
                                 </button>
                               </div>
                               {activeDropdown.field === 'frame' && renderAutocompleteDropdown()}
+                              {invoiceType === 'WHOLESALE' && row.variant_id && !row.frame_number && (() => {
+                                const varObj = catalogVariants.find((v) => v.variant_id === row.variant_id || v.id === row.variant_id);
+                                const varFrames = availableUnits.filter((u) => u.variant_id === row.variant_id);
+                                const totalAvail = Number(varObj?.bulk_qty || 0) + varFrames.length;
+                                return (
+                                  <div className="relative flex flex-wrap items-center gap-1 pt-0.5">
+                                    <span
+                                      className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                        rowQty > totalAvail
+                                          ? 'bg-rose-100 text-rose-700 border border-rose-200'
+                                          : 'bg-blue-50 text-[#0F3D91] border border-blue-200'
+                                      }`}
+                                    >
+                                      Bulk / Auto-FIFO (Avail: {totalAvail})
+                                    </span>
+                                    {varFrames.length > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setSwapPopoverRow(swapPopoverRow === idx ? null : idx)}
+                                        className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                                      >
+                                        Swap Frames
+                                      </button>
+                                    )}
+                                    {swapPopoverRow === idx && (
+                                      <div className="absolute left-0 top-full z-40 mt-1 w-56 rounded-xl border border-slate-200 bg-white p-2 shadow-xl space-y-1 max-h-40 overflow-y-auto">
+                                        <p className="text-[10px] font-bold text-slate-600">Select Specific Frames (Owner)</p>
+                                        {varFrames.map((vf) => {
+                                          const selIds = row.selected_unit_ids || [];
+                                          const checked = selIds.includes(vf.id);
+                                          return (
+                                            <label key={vf.id} className="flex items-center gap-1.5 text-[11px] font-mono cursor-pointer">
+                                              <input
+                                                type="checkbox"
+                                                checked={checked}
+                                                onChange={(e) => {
+                                                  const next = e.target.checked
+                                                    ? [...selIds, vf.id]
+                                                    : selIds.filter((id) => id !== vf.id);
+                                                  updateCartRow(idx, { selected_unit_ids: next });
+                                                }}
+                                              />
+                                              <span>{vf.frame_number}</span>
+                                            </label>
+                                          );
+                                        })}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })()}
+                              {invoiceType === 'RETAIL' && row.variant_id && !row.frame_number && (() => {
+                                const varObj = catalogVariants.find((v) => v.variant_id === row.variant_id || v.id === row.variant_id);
+                                const varFrames = availableUnits.filter((u) => u.variant_id === row.variant_id).length;
+                                if (varFrames === 0 && Number(varObj?.bulk_qty || 0) > 0) {
+                                  return (
+                                    <p className="text-[10px] text-amber-700 font-semibold">
+                                      Enter Frame No. to convert 1 Bulk unit &rarr; Retail
+                                    </p>
+                                  );
+                                }
+                                return null;
+                              })()}
                               {row.is_electric && (
                                 <div className="grid grid-cols-2 gap-1">
                                   <input
@@ -2450,28 +2546,41 @@ function PosBillingContent({ activeShop }) {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              <button
-                type="button"
-                disabled={activeRows.length === 0}
-                onClick={() => setDraftPreviewOpen(true)}
-                className="sm:col-span-1 inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#0F3D91] text-[#0F3D91] py-2.5 text-xs font-bold hover:bg-blue-50 disabled:opacity-40 cursor-pointer"
-              >
-                <Eye className="w-4 h-4" /> Preview
-              </button>
-              <button
-                type="button"
-                disabled={submitting || activeRows.length === 0}
-                onClick={handleSaveEstimation}
-                className="sm:col-span-1 inline-flex items-center justify-center rounded-xl border border-indigo-300 bg-indigo-50 text-indigo-800 py-2.5 text-xs font-bold hover:bg-indigo-100 disabled:opacity-40 cursor-pointer"
-              >
-                Save Estimation ({posShortcuts.save_estimation || 'F8'})
-              </button>
+            {invoiceType === 'WHOLESALE' && (
+              <label className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-900 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={allowBackorder}
+                  onChange={(e) => setAllowBackorder(e.target.checked)}
+                />
+                Allow Backorder (Owner Override if Qty &gt; Stock)
+              </label>
+            )}
+
+            <div className="space-y-2">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={activeRows.length === 0}
+                  onClick={() => setDraftPreviewOpen(true)}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#0F3D91] text-[#0F3D91] py-2.5 px-2 text-xs font-bold whitespace-nowrap hover:bg-blue-50 disabled:opacity-40 cursor-pointer"
+                >
+                  <Eye className="w-4 h-4 shrink-0" /> Preview
+                </button>
+                <button
+                  type="button"
+                  disabled={submitting || activeRows.length === 0}
+                  onClick={handleSaveEstimation}
+                  className="inline-flex items-center justify-center rounded-xl border border-indigo-300 bg-indigo-50 text-indigo-800 py-2.5 px-2 text-xs font-bold whitespace-nowrap hover:bg-indigo-100 disabled:opacity-40 cursor-pointer"
+                >
+                  Save Estimation ({posShortcuts.save_estimation || 'F8'})
+                </button>
+              </div>
               <button
                 type="submit"
                 data-pos-nav="true"
                 disabled={submitting || activeRows.length === 0}
-                className="sm:col-span-1 w-full rounded-xl bg-[#0F3D91] py-2.5 text-xs font-bold text-white hover:bg-[#0c3176] disabled:opacity-50 cursor-pointer"
+                className="w-full rounded-xl bg-[#0F3D91] py-2.5 px-3 text-xs font-bold text-white whitespace-nowrap hover:bg-[#0c3176] disabled:opacity-50 cursor-pointer"
               >
                 {submitting
                   ? language === 'mr'

@@ -7,6 +7,7 @@ import {
   BookOpen,
   Boxes,
   Building2,
+  Calendar,
   CheckCheck,
   Clock,
   FileSpreadsheet,
@@ -43,7 +44,10 @@ import { useTheme } from '../context/ThemeContext';
 import { useNotifications } from '../context/NotificationContext';
 import { useAuth } from '../context/AuthContext';
 import { getStoredToken } from '../utils/authStorage';
+import { emitDataUpdated } from '../utils/dataSync';
 import TechVisionBrand from './TechVisionBrand';
+import FyOnboardingModal from './FyOnboardingModal';
+import FyClosingModal from './FyClosingModal';
 
 const NAV_GROUPS = [
   {
@@ -118,7 +122,17 @@ export default function AppShell({ children }) {
   const sidebarScrollRef = useRef(null);
   const bellRef = useRef(null);
   const currentToken = getStoredToken();
-  const { authUser, setSessionToken, logoutSession } = useAuth();
+  const {
+    authUser,
+    fyList,
+    selectedFy,
+    activeFy,
+    isFyReadOnly,
+    setSessionToken,
+    logoutSession,
+    selectFinancialYear,
+  } = useAuth();
+  const [fyClosingOpen, setFyClosingOpen] = useState(false);
   const hasWarmCache = Boolean(currentToken && shellCache.token === currentToken && shellCache.profile);
   const initialProfile = hasWarmCache ? shellCache.profile : authUser || null;
   const { shopProfile, shopSettings, refreshSettings } = useSettings();
@@ -624,6 +638,38 @@ export default function AppShell({ children }) {
             </span>
           </span>
 
+          {fyList.length > 0 && (
+            <div className="inline-flex items-center gap-1 rounded-full border border-slate-300 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-700 shrink-0">
+              <Calendar className="w-3 h-3 text-[#0F3D91] shrink-0" />
+              <select
+                aria-label="Select Financial Year"
+                value={selectedFy?.id || ''}
+                onChange={(e) => {
+                  selectFinancialYear(e.target.value);
+                  emitDataUpdated('fy');
+                }}
+                className="bg-transparent text-[11px] font-bold text-slate-800 focus:outline-none cursor-pointer"
+              >
+                {fyList.map((fy) => (
+                  <option key={fy.id} value={fy.id}>
+                    FY {fy.fy_code}
+                    {fy.is_closed ? ' (Closed)' : fy.is_active ? ' ★' : ''}
+                  </option>
+                ))}
+              </select>
+              {profile?.user?.role === 'OWNER' && (
+                <button
+                  type="button"
+                  onClick={() => setFyClosingOpen(true)}
+                  title="Close Financial Year / Audit Pack / Soft-Unlock"
+                  className="ml-0.5 rounded bg-white border border-slate-300 px-1.5 py-0.5 text-[10px] font-bold text-[#0F3D91] hover:bg-blue-50 cursor-pointer"
+                >
+                  {selectedFy?.is_closed ? 'Unlock' : 'Close FY'}
+                </button>
+              )}
+            </div>
+          )}
+
           {profile?.user?.role === 'OWNER' && (
             <button
               type="button"
@@ -908,6 +954,38 @@ export default function AppShell({ children }) {
         </div>
       )}
 
+      {/* Previous / Closed Financial Year Read-Only Banner */}
+      {isFyReadOnly && selectedFy && (
+        <div className="shrink-0 bg-amber-600 text-white px-6 py-1.5 text-xs font-semibold flex flex-wrap items-center justify-between gap-2">
+          <span>
+            Viewing Previous Year (FY {selectedFy.fy_code}) — Read-Only Mode. Creating or editing bills, purchases, and payments is locked.
+          </span>
+          <div className="flex items-center gap-2">
+            {profile?.user?.role === 'OWNER' && selectedFy.is_closed && (
+              <button
+                type="button"
+                onClick={() => setFyClosingOpen(true)}
+                className="rounded bg-amber-900/40 border border-white/40 px-2.5 py-0.5 text-[11px] font-bold text-white hover:bg-amber-900/60 cursor-pointer"
+              >
+                Owner Soft-Unlock
+              </button>
+            )}
+            {activeFy && activeFy.id !== selectedFy.id && (
+              <button
+                type="button"
+                onClick={() => {
+                  selectFinancialYear(activeFy.id);
+                  emitDataUpdated('fy');
+                }}
+                className="rounded bg-white text-amber-800 px-3 py-0.5 font-bold hover:bg-amber-50 cursor-pointer"
+              >
+                Switch to Active FY {activeFy.fy_code}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Red Read-Only Mode Banner when License Expired */}
       {licenseInfo?.is_read_only && (
         <div className="shrink-0 bg-red-600 text-white px-6 py-2 text-xs font-semibold flex flex-wrap items-center justify-between gap-2">
@@ -1032,6 +1110,8 @@ export default function AppShell({ children }) {
           </div>
         </main>
       </div>
+      <FyOnboardingModal />
+      <FyClosingModal open={fyClosingOpen} onClose={() => setFyClosingOpen(false)} />
     </div>
   );
 }

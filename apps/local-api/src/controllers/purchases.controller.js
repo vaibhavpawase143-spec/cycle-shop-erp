@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const { withShopRls } = require('../middleware/authRls');
 const { generateSequentialFrames } = require('../utils/frameNumbers');
+const { resolveActiveFinancialYear } = require('../services/financialYears.service');
 
 function getIndianFy(dateStr) {
   const d = dateStr ? new Date(dateStr) : new Date();
@@ -245,7 +246,8 @@ async function createPurchase(req, res) {
   const { shop_id: shopId, user_id: userId, firm_id: tokenFirmId } = req.user;
   const {
     supplier_id,
-    invoice_number,
+    invoice_number: rawInvoiceNumber,
+    supplier_invoice_no,
     invoice_date,
     credit_days = 45,
     shipped_to_address = '',
@@ -256,6 +258,12 @@ async function createPurchase(req, res) {
     ack_date = null,
     eway_bill_no = '',
     freight_forwarding_charges = 0,
+    freight_gst_rate = 0,
+    round_off = 0,
+    cd_days = null,
+    cd_slab_note = null,
+    bill_doc_id = null,
+    financial_year_id = null,
     paid_amount = 0,
     payment_mode = 'BANK_TRANSFER',
     notes = '',
@@ -263,7 +271,8 @@ async function createPurchase(req, res) {
     transport = null,
   } = req.body || {};
 
-  if (!supplier_id || !String(invoice_number || '').trim() || !Array.isArray(items) || items.length === 0) {
+  const invoice_number = String(rawInvoiceNumber || supplier_invoice_no || '').trim();
+  if (!supplier_id || !invoice_number || !Array.isArray(items) || items.length === 0) {
     return res.status(400).json({
       error: 'supplier_id, invoice_number, and at least one cycle line item are required',
     });
@@ -340,7 +349,7 @@ async function createPurchase(req, res) {
           rawUnits.length === 0;
         const invoicedQty = Number(item.invoiced_qty ?? item.quantity) || 0;
         const receivedQty = Number(item.received_qty ?? item.quantity ?? rawUnits.length) || 0;
-        const rate = Number(item.unit_price) || 0;
+        const rate = Number(item.unit_price ?? item.purchase_rate) || 0;
         const discountPct = Number(item.discount_percent) || 0;
         const gstRate = Number(item.gst_rate) || 0;
         const transportPerUnit = Number(item.transport_cost_per_unit) || 0;
@@ -381,7 +390,12 @@ async function createPurchase(req, res) {
           );
           units = frameNumbers.map((frame_number) => ({ frame_number }));
         }
-        if (units.length !== receivedQty) {
+        const isBulkNoFrames =
+          rawUnits.length === 0 &&
+          !autoQuantity &&
+          receivedQty > 0 &&
+          (item.is_bulk || item.stock_mode === 'BULK' || item.quantity === undefined);
+        if (!isBulkNoFrames && units.length !== receivedQty) {
           const err = new Error(
             `Expected ${receivedQty} frame number entries for received cycles, got ${units.length}`
           );
@@ -453,28 +467,48 @@ async function createPurchase(req, res) {
         });
       }
 
+      const freightGstRateNum = Math.max(0, Number(freight_gst_rate) || 0);
+      const freightGstAmt = Number(((transportTotal * freightGstRateNum) / 100).toFixed(2));
+      if (freightGstAmt > 0) {
+        if (isIntraState) {
+          const h = Number((freightGstAmt / 2).toFixed(2));
+          cgstTotal += h;
+          sgstTotal += freightGstAmt - h;
+        } else {
+          igstTotal += freightGstAmt;
+        }
+      }
+      const roundOffNum = Number(round_off) || 0;
       const gstTotal = cgstTotal + sgstTotal + igstTotal;
-      const totalAmount = subtotal + gstTotal + transportTotal;
+      const totalAmount = Number((subtotal + gstTotal + transportTotal + roundOffNum).toFixed(2));
       const paidAmt = Math.min(totalAmount, Math.max(0, Number(paid_amount) || 0));
+      const balanceAmt = Number(Math.max(0, totalAmount - paidAmt).toFixed(2));
       const paymentStatus =
         paidAmt <= 0 ? 'UNPAID' : paidAmt >= totalAmount ? 'PAID' : 'PARTIAL';
+
+      const activeFy = await resolveActiveFinancialYear(client, shopId);
+      const resolvedFyId = financial_year_id || activeFy?.id || null;
 
       // 1. Insert Purchase header
       const pRes = await client.query(
         `INSERT INTO purchases (
-           id, shop_id, firm_id, supplier_id, internal_pur_no, invoice_number, supplier_invoice_no,
-           purchase_date, invoice_date, credit_days, due_date, shipped_to_address,
+           id, shop_id, firm_id, supplier_id, financial_year_id, internal_pur_no, invoice_number, supplier_invoice_no,
+           purchase_date, invoice_date, credit_days, due_date, cd_days, cd_slab_note, shipped_to_address,
            place_of_supply, reverse_charge, irn, ack_no, ack_date, eway_bill_no,
            gst_mode, subtotal, gst_total, cgst_total, sgst_total, igst_total,
-           transport_total, freight_forwarding_charges, total_amount, paid_amount,
+           cgst_amount, sgst_amount, igst_amount,
+           transport_total, freight_forwarding_charges, freight_gst_rate, freight_gst_amount, round_off,
+           total_amount, grand_total, paid_amount, balance_amount,
            payment_status, notes, created_by
          )
          VALUES (
-           $1, $2, $3, $4, $5, $6, $6,
-           $7::date, $7::date, $8, $9::date, $10,
+           $1, $2, $3, $4, $30, $5, $6, $6,
+           $7::date, $7::date, $8, $9::date, $31, $32, $10,
            $11, $12, $13, $14, $15::date, $16,
            $17, $18, $19, $20, $21, $22,
-           $23, $24, $25, $26,
+           $20, $21, $22,
+           $23, $24, $33, $34, $35,
+           $25, $25, $26, $36,
            $27, $28, $29
          )
          RETURNING *`,
@@ -508,9 +542,25 @@ async function createPurchase(req, res) {
           paymentStatus,
           String(notes || '').trim() || null,
           userId,
+          resolvedFyId,
+          cd_days !== null && cd_days !== '' ? parseInt(cd_days, 10) : null,
+          cd_slab_note ? String(cd_slab_note).trim() : null,
+          freightGstRateNum,
+          freightGstAmt.toFixed(2),
+          roundOffNum.toFixed(2),
+          balanceAmt.toFixed(2),
         ]
       );
       const purchase = pRes.rows[0];
+
+      if (bill_doc_id) {
+        await client.query(
+          `UPDATE supplier_documents
+           SET entity_type = 'PURCHASE', entity_id = $1, supplier_id = COALESCE(supplier_id, $2)
+           WHERE id = $3 AND shop_id = $4`,
+          [purchaseId, supplier_id, bill_doc_id, shopId]
+        );
+      }
 
       // 2. Insert Purchase Items & Cycle Units
       const createdUnits = [];

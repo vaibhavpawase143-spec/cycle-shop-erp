@@ -3,6 +3,7 @@ const { withShopRls } = require('../middleware/authRls');
 const { recordAuditLog, enqueueSync } = require('../utils/auditLogger');
 const { getExistingTables, columnExists, getUserAccessContext } = require('../utils/schemaHelpers');
 const { normalizeTemplatePayload, hydrateTemplateRow } = require('../utils/invoiceTemplateConfig');
+const { resolveActiveFinancialYear } = require('./financialYears.service');
 
 function toNumber(val) {
   const n = Number(val);
@@ -78,12 +79,26 @@ async function generateNextSequenceNo(client, shopId, type, dateInput) {
     return `${prefix}${String(seq).padStart(3, '0')}`;
   }
 
+  const fyRes = await client.query(
+    `SELECT id, code FROM financial_years WHERE shop_id = $1 AND is_active = TRUE LIMIT 1`,
+    [shopId]
+  );
+  let fyCode = fyRes.rows[0]?.code;
+  if (!fyCode) {
+    const istDate = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    const [yStr, mStr] = istDate.split('-');
+    const y = Number(yStr);
+    const startY = Number(mStr) >= 4 ? y : y - 1;
+    fyCode = `${String(startY).slice(-2)}-${String(startY + 1).slice(-2)}`;
+  }
+
   const rawDocPrefix =
     upperType === 'WHOLESALE'
-      ? String(prefixes.wholesale || firmPrefixes.invoice_prefix_wholesale || 'WHO-').trim()
-      : String(prefixes.retail || firmPrefixes.invoice_prefix_retail || 'RET-').trim();
-  const baseDocPrefix = (rawDocPrefix || 'RET-').endsWith('-') ? rawDocPrefix || 'RET-' : `${rawDocPrefix}-`;
-  const prefix = `${baseDocPrefix}${compact}-`;
+      ? String(prefixes.wholesale || firmPrefixes.invoice_prefix_wholesale || 'WHL').trim()
+      : String(prefixes.retail || firmPrefixes.invoice_prefix_retail || 'RET').trim();
+  const cleanCode = (rawDocPrefix || (upperType === 'WHOLESALE' ? 'WHL' : 'RET')).replace(/[-/]+$/, '');
+  const useDash = cleanCode !== 'RET' && cleanCode !== 'WHL';
+  const prefix = useDash ? `${cleanCode}-${fyCode}-` : `${cleanCode}/${fyCode}/`;
   const r = await client.query(
     `SELECT invoice_no FROM sales_invoices
      WHERE shop_id = $1 AND invoice_no LIKE $2
@@ -95,7 +110,7 @@ async function generateNextSequenceNo(client, shopId, type, dateInput) {
     const parsed = parseInt(String(r.rows[0].invoice_no).slice(prefix.length), 10);
     if (Number.isFinite(parsed) && parsed >= 1) seq = parsed + 1;
   }
-  return `${prefix}${String(seq).padStart(3, '0')}`;
+  return `${prefix}${String(seq).padStart(4, '0')}`;
 }
 
 async function getOrCreateAccount(client, { shopId, firmId, accountType, preferredAccountId = null }) {
@@ -161,20 +176,23 @@ function calculateSalesTotals({
   let rawItemGst = 0;
 
   const computedItems = lineItems.map((it) => {
+    const qty = Math.max(1, parseInt(it.qty ?? it.quantity ?? 1, 10) || 1);
     const sellingPrice = Math.max(0, toNumber(it.selling_price));
-    const itemDiscount = Math.min(sellingPrice, Math.max(0, toNumber(it.item_discount || 0)));
-    const netPrice = toNumber(sellingPrice - itemDiscount);
+    const itemDiscountPerUnit = Math.min(sellingPrice, Math.max(0, toNumber(it.item_discount || 0)));
+    const lineGross = toNumber(sellingPrice * qty);
+    const itemDiscount = toNumber(itemDiscountPerUnit * qty);
+    const netPrice = toNumber(lineGross - itemDiscount);
     const gstRate = cleanMode === 'GST' ? Math.max(0, toNumber(it.gst_rate ?? 5)) : 0;
     const gstAmount = cleanMode === 'GST' ? toNumber((netPrice * gstRate) / 100) : 0;
     const lineTotal = toNumber(netPrice + gstAmount);
 
-    subtotal = toNumber(subtotal + sellingPrice);
+    subtotal = toNumber(subtotal + lineGross);
     itemDiscountsTotal = toNumber(itemDiscountsTotal + itemDiscount);
     rawItemGst = toNumber(rawItemGst + gstAmount);
 
     return {
       ...it,
-      qty: 1,
+      qty,
       selling_price: sellingPrice,
       item_discount: itemDiscount,
       net_price: netPrice,
@@ -672,8 +690,8 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
       err.statusCode = 400;
       throw err;
     }
-    if (!item?.cycle_unit_id && !item?.frame_number && !item?.model_name) {
-      const err = new Error(`Item ${i + 1}: Model Name or Frame Number is required`);
+    if (!item?.cycle_unit_id && !item?.frame_number && !item?.model_name && !item?.variant_id) {
+      const err = new Error(`Item ${i + 1}: Model Name, Variant, or Frame Number is required`);
       err.statusCode = 400;
       throw err;
     }
@@ -752,9 +770,105 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
       isWalkin: payload.is_walkin !== false,
     });
 
-    // Concurrency Lock (FOR UPDATE) on stock units, or register manual entry atomically
+    // Concurrency Lock (FOR UPDATE) on stock units, unified wholesale pool, or manual entry atomically
     const lockedUnits = [];
+    const allowBackorder = Boolean(payload.allow_backorder) && Boolean(access.isOwner);
     for (const item of rawItems) {
+      const reqQty = Math.max(1, parseInt(item.qty ?? item.quantity ?? 1, 10) || 1);
+
+      if (invoiceType === 'WHOLESALE' && item.variant_id && !item.cycle_unit_id && !item.frame_number) {
+        const varRes = await client.query(
+          `SELECT cv.id AS variant_id, COALESCE(cv.bulk_qty, 0)::int AS bulk_qty,
+                  cv.default_selling_price, cv.mrp,
+                  cm.hsn_code, COALESCE(cm.gst_rate, cv.default_gst_rate, 12.00) AS default_gst_rate,
+                  COALESCE(cm.warranty_months, 12) AS warranty_months,
+                  COALESCE(cm.is_electric, cm.is_e_cycle) AS is_electric
+           FROM cycle_variants cv
+           JOIN cycle_models cm ON cm.id = cv.model_id
+           WHERE cv.id = $1 AND cv.shop_id = $2
+           FOR UPDATE OF cv`,
+          [item.variant_id, shopId]
+        );
+        if (varRes.rows.length === 0) {
+          const err = new Error(`Cycle variant not found: ${item.variant_id}`);
+          err.statusCode = 404;
+          throw err;
+        }
+        const vRow = varRes.rows[0];
+        const availRes = await client.query(
+          `SELECT id, variant_id, frame_number, battery_no, charger_no, motor_no,
+                  status, landing_cost, selling_price, mrp
+           FROM cycle_units
+           WHERE variant_id = $1 AND shop_id = $2
+             AND UPPER(COALESCE(status, 'AVAILABLE')) IN ('AVAILABLE', 'IN_STOCK')
+           ORDER BY created_at ASC, id ASC
+           FOR UPDATE OF cycle_units`,
+          [item.variant_id, shopId]
+        );
+        const availFrames = availRes.rows;
+        const totalAvail = vRow.bulk_qty + availFrames.length;
+        if (reqQty > totalAvail && !allowBackorder) {
+          const err = new Error(
+            `Insufficient stock for variant: requested ${reqQty}, available ${totalAvail} (${vRow.bulk_qty} Bulk + ${availFrames.length} Frame units)`
+          );
+          err.statusCode = 400;
+          throw err;
+        }
+
+        const bulkTake = Math.min(vRow.bulk_qty, reqQty);
+        if (bulkTake > 0) {
+          await client.query(
+            `UPDATE cycle_variants SET bulk_qty = COALESCE(bulk_qty, 0) - $1, updated_at = NOW() WHERE id = $2 AND shop_id = $3`,
+            [bulkTake, item.variant_id, shopId]
+          );
+        }
+
+        const frameNeed = Math.max(0, reqQty - bulkTake);
+        const pickedFrames = [];
+        const selectedIds = Array.isArray(item.selected_unit_ids) ? item.selected_unit_ids : [];
+        const usedIds = new Set();
+        for (const sid of selectedIds) {
+          if (pickedFrames.length >= frameNeed) break;
+          const match = availFrames.find((f) => f.id === sid && !usedIds.has(f.id));
+          if (match) {
+            pickedFrames.push(match);
+            usedIds.add(match.id);
+          }
+        }
+        for (const f of availFrames) {
+          if (pickedFrames.length >= frameNeed) break;
+          if (!usedIds.has(f.id)) {
+            pickedFrames.push(f);
+            usedIds.add(f.id);
+          }
+        }
+
+        const unitLanding = 0;
+        lockedUnits.push({
+          unit: {
+            id: pickedFrames[0]?.id || null,
+            variant_id: vRow.variant_id,
+            frame_number: pickedFrames.length > 0 ? pickedFrames.map((f) => f.frame_number).join(', ') : 'BULK',
+            landing_cost:
+              pickedFrames.reduce((s, f) => s + Number(f.landing_cost || unitLanding), 0) + bulkTake * unitLanding,
+            selling_price: vRow.default_selling_price || vRow.mrp,
+            mrp: vRow.mrp,
+            warranty_months: vRow.warranty_months,
+            is_electric: vRow.is_electric,
+          },
+          is_wholesale_pool: true,
+          bulk_deducted: bulkTake,
+          picked_units: pickedFrames,
+          allocated_frames: pickedFrames.map((f) => f.frame_number),
+          qty: reqQty,
+          selling_price: item.selling_price !== undefined ? item.selling_price : vRow.default_selling_price || vRow.mrp,
+          item_discount: item.item_discount || 0,
+          gst_rate: item.gst_rate !== undefined ? item.gst_rate : vRow.default_gst_rate,
+          hsn_code: item.hsn_code || vRow.hsn_code || '87120010',
+        });
+        continue;
+      }
+
       let unit;
       if (item.cycle_unit_id) {
         const unitRes = await client.query(
@@ -776,17 +890,65 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
           throw err;
         }
         unit = unitRes.rows[0];
-        if (unit.status !== 'AVAILABLE') {
+        if (!['AVAILABLE', 'IN_STOCK'].includes(String(unit.status || '').toUpperCase())) {
           const err = new Error(`Frame number ${unit.frame_number} is already sold or unavailable (${unit.status})`);
           err.statusCode = 409;
           throw err;
         }
+      } else if (item.convert_from_bulk && item.variant_id && item.frame_number) {
+        const cleanFrame = String(item.frame_number).trim().toUpperCase();
+        const vUp = await client.query(
+          `UPDATE cycle_variants
+           SET bulk_qty = COALESCE(bulk_qty, 0) - 1, updated_at = NOW()
+           WHERE id = $1 AND shop_id = $2 AND COALESCE(bulk_qty, 0) >= 1
+           RETURNING id, default_selling_price, mrp, model_id`,
+          [item.variant_id, shopId]
+        );
+        if (vUp.rows.length === 0) {
+          const err = new Error('No bulk stock available to convert for this variant');
+          err.statusCode = 400;
+          throw err;
+        }
+        const v = vUp.rows[0];
+        const mRes = await client.query(
+          `SELECT hsn_code, gst_rate, COALESCE(warranty_months, 12) AS warranty_months, COALESCE(is_electric, is_e_cycle) AS is_electric
+           FROM cycle_models WHERE id = $1 LIMIT 1`,
+          [v.model_id]
+        );
+        const m = mRes.rows[0] || {};
+        const newUnitId = crypto.randomUUID();
+        const uIns = await client.query(
+          `INSERT INTO cycle_units (
+             id, shop_id, firm_id, variant_id, frame_number,
+             purchase_price, landing_cost, selling_price, mrp, status, sync_status
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $8, 'AVAILABLE', 'PENDING')
+           RETURNING *`,
+          [
+            newUnitId,
+            shopId,
+            firm.id,
+            item.variant_id,
+            cleanFrame,
+            0,
+            Number(item.selling_price ?? v.default_selling_price ?? v.mrp ?? 0),
+            Number(v.mrp ?? 0),
+          ]
+        );
+        unit = {
+          ...uIns.rows[0],
+          hsn_code: m.hsn_code || '87120010',
+          default_gst_rate: m.gst_rate ?? 12,
+          warranty_months: m.warranty_months ?? 12,
+          is_electric: Boolean(m.is_electric),
+        };
       } else {
         unit = await resolveOrCreateManualCycleUnit(client, { shopId, firmId: firm.id, item });
       }
 
       lockedUnits.push({
         unit,
+        qty: 1,
         selling_price: item.selling_price !== undefined ? item.selling_price : unit.selling_price || unit.mrp,
         item_discount: item.item_discount || 0,
         gst_rate: item.gst_rate !== undefined ? item.gst_rate : unit.default_gst_rate,
@@ -846,6 +1008,8 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
 
     const invoiceDate = payload.invoice_date || new Date().toISOString();
     const dateOnly = String(invoiceDate).slice(0, 10);
+    const activeFy = await resolveActiveFinancialYear(client, shopId);
+    const financialYearId = payload.financial_year_id || activeFy?.id || null;
     const invoiceNo = payload.invoice_no
       ? String(payload.invoice_no).trim()
       : await generateNextSequenceNo(client, shopId, invoiceType, dateOnly);
@@ -856,7 +1020,7 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
 
     const invRes = await client.query(
       `INSERT INTO sales_invoices (
-         id, shop_id, firm_id, customer_id,
+         id, shop_id, firm_id, customer_id, financial_year_id,
          invoice_number, invoice_no, invoice_type, billing_mode, invoice_date,
          gst_mode, subtotal, discount_type, discount_value, discount_amount,
          additional_charges, taxable_amount, cgst_amount, sgst_amount, igst_amount,
@@ -864,7 +1028,7 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
          payment_status, delivery_details_json, terms_snapshot, status, notes, custom_field_values, created_by, is_active, sync_status
        )
        VALUES (
-         $1, $2, $3, $4,
+         $1, $2, $3, $4, $30,
          $5, $5, $6, $7, $8::timestamptz,
          $9, $10, $11, $12, $13,
          $14, $15, $16, $17, $18,
@@ -913,12 +1077,14 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
         payload.notes || null,
         JSON.stringify(customFieldValues),
         userId,
+        financialYearId,
       ]
     );
     const createdInvoice = invRes.rows[0];
 
     const insertedItems = [];
     const insertedWarranties = [];
+    const allocatedFramesSummary = [];
     let totalLandingCost = 0;
 
     for (const line of calc.computedItems) {
@@ -940,7 +1106,7 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
          VALUES (
            $1, $2, $3, $3, $4, $5,
            $6, $7::jsonb, $8, 'PCS',
-           1, 1, $9, $9, $10, $10,
+           $14, $14, $9, $9, $10, $10,
            $11, $12, $13, $13, TRUE, 'PENDING'
          )
          RETURNING *`,
@@ -958,18 +1124,39 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
           line.gst_rate,
           line.gst_amount,
           line.line_total,
+          line.qty || 1,
         ]
       );
-      insertedItems.push(siRes.rows[0]);
+      insertedItems.push({
+        ...siRes.rows[0],
+        bulk_deducted: line.bulk_deducted || 0,
+        allocated_frames: line.allocated_frames || [],
+      });
 
-      // Mark cycle unit as SOLD
-      await client.query(
-        `UPDATE cycle_units SET status = 'SOLD', sold_at = NOW(), updated_at = NOW(), sync_status = 'PENDING'
-         WHERE id = $1 AND shop_id = $2`,
-        [u.id, shopId]
-      );
+      const soldStatus = invoiceType === 'WHOLESALE' ? 'SOLD_WHOLESALE' : 'SOLD_RETAIL';
+      if (line.is_wholesale_pool) {
+        for (const pf of line.picked_units || []) {
+          allocatedFramesSummary.push(pf.frame_number);
+          await client.query(
+            `UPDATE cycle_units SET status = $1, sold_at = NOW(), updated_at = NOW(), sync_status = 'PENDING'
+             WHERE id = $2 AND shop_id = $3`,
+            [soldStatus, pf.id, shopId]
+          );
+        }
+      } else if (u.id) {
+        await client.query(
+          `UPDATE cycle_units SET status = $1, sold_at = NOW(), updated_at = NOW(), sync_status = 'PENDING'
+           WHERE id = $2 AND shop_id = $3`,
+          [soldStatus, u.id, shopId]
+        );
+      }
 
-      // Auto-generate warranty records
+      // Auto-generate warranty records for serialized units sold
+      const warrantyUnitIds = line.is_wholesale_pool
+        ? (line.picked_units || []).map((pf) => pf.id).filter(Boolean)
+        : u.id
+        ? [u.id]
+        : [];
       const wMonths = Math.max(1, parseInt(u.warranty_months, 10) || 12);
       const startDt = dateOnly;
       const endObj = new Date(startDt);
@@ -980,18 +1167,20 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
         ? ['FULL_CYCLE', 'E_CYCLE_BATTERY', 'E_CYCLE_MOTOR']
         : ['FULL_CYCLE'];
 
-      for (const wType of warrantyTypes) {
-        const wId = crypto.randomUUID();
-        const wRes = await client.query(
-          `INSERT INTO warranty_records (
-             id, shop_id, customer_id, cycle_unit_id, sales_invoice_id, invoice_id,
-             warranty_type, warranty_months, start_date, expiry_date, end_date, status, sync_status
-           )
-           VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $9, 'ACTIVE', 'PENDING')
-           RETURNING *`,
-          [wId, shopId, customer.id, u.id, invoiceId, wType, wMonths, startDt, endDt]
-        );
-        insertedWarranties.push(wRes.rows[0]);
+      for (const wUnitId of warrantyUnitIds) {
+        for (const wType of warrantyTypes) {
+          const wId = crypto.randomUUID();
+          const wRes = await client.query(
+            `INSERT INTO warranty_records (
+               id, shop_id, customer_id, cycle_unit_id, sales_invoice_id, invoice_id,
+               warranty_type, warranty_months, start_date, expiry_date, end_date, status, sync_status
+             )
+             VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $9, 'ACTIVE', 'PENDING')
+             RETURNING *`,
+            [wId, shopId, customer.id, wUnitId, invoiceId, wType, wMonths, startDt, endDt]
+          );
+          insertedWarranties.push(wRes.rows[0]);
+        }
       }
     }
 

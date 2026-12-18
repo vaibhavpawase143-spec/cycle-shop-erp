@@ -229,9 +229,9 @@ async function register(req, res) {
 
     // 2. Create Shop
     const shopRes = await client.query(
-      `INSERT INTO shops (id, owner_id, name, code, phone, email, owner_email, email_verified, state, state_code, shop_type, gst_status, gstin)
-       VALUES ($1, $2, $3, $4, $5, $6, $6, TRUE, $7, $8, $9, $10, $11)
-       RETURNING id, owner_id, name, code AS shop_code, phone, owner_email, email_verified, state, state_code, shop_type, gst_status, gstin, created_at`,
+      `INSERT INTO shops (id, owner_id, name, code, phone, email, owner_email, email_verified, state, state_code, shop_type, gst_status, gstin, fy_configured)
+       VALUES ($1, $2, $3, $4, $5, $6, $6, TRUE, $7, $8, $9, $10, $11, FALSE)
+       RETURNING id, owner_id, name, code AS shop_code, phone, owner_email, email_verified, state, state_code, shop_type, gst_status, gstin, fy_configured, created_at`,
       [shopId, ownerId, cleanShopName, shopCode, cleanMobile, cleanEmail, cleanState, stateCode, shopType, gstStatus, storedGstin]
     );
     const shop = shopRes.rows[0];
@@ -534,6 +534,7 @@ async function getMe(req, res) {
 
       const shopsRes = await client.query(
         `SELECT s.id, s.name, s.code AS shop_code, s.shop_type, s.gst_status, s.gstin, s.state, s.state_code,
+                COALESCE(s.fy_configured, TRUE) AS fy_configured,
                 o.full_name AS owner_name,
                 COALESCE(usa.is_default, FALSE) AS is_default
          FROM shops s
@@ -968,9 +969,10 @@ async function convertTrialToRegistered(req, res) {
              owner_email = $9,
              email_verified = TRUE,
              account_type = 'REGISTERED',
+             fy_configured = FALSE,
              updated_at = NOW()
          WHERE id = $10
-         RETURNING id, name, code AS shop_code, address, city, state, gst_status, gstin, phone, owner_email, email_verified, account_type`,
+         RETURNING id, name, code AS shop_code, address, city, state, gst_status, gstin, phone, owner_email, email_verified, account_type, fy_configured`,
         [
           cleanName,
           cleanAddress,

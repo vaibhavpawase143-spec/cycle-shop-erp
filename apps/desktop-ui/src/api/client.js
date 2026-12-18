@@ -25,6 +25,15 @@ apiClient.interceptors.request.use(
       config.headers = config.headers || {};
       config.headers.Authorization = `Bearer ${token}`;
     }
+    try {
+      const selectedFyId = localStorage.getItem('cyclepro_selected_fy_id');
+      if (selectedFyId) {
+        config.headers = config.headers || {};
+        config.headers['X-Financial-Year-Id'] = selectedFyId;
+      }
+    } catch {
+      // ignore storage errors
+    }
     return config;
   },
   (error) => Promise.reject(error)

@@ -3,6 +3,7 @@ const { withShopRls } = require('../middleware/authRls');
 const { recordAuditLog, enqueueSync } = require('../utils/auditLogger');
 const { getExistingTables, columnExists } = require('../utils/schemaHelpers');
 const { IFSC_REGEX } = require('../utils/indianTaxValidators');
+const { resolveActiveFinancialYear } = require('./financialYears.service');
 
 const DEFAULT_EXPENSE_CATEGORIES = [
   'Shop Rent',
@@ -537,6 +538,8 @@ async function recordPayment({ shopId, userId, firmId, payload, ipAddress, devic
 
   return withShopRls(shopId, async (client) => {
     const resolvedFirmId = await resolveFirmId(client, shopId, payload.firm_id || firmId);
+    const activeFy = await resolveActiveFinancialYear(client, shopId);
+    const financialYearId = payload.financial_year_id || activeFy?.id || null;
     const fy = computeFinancialYear(paymentDate);
     const partyType =
       paymentType === 'CONTRA'
@@ -664,17 +667,17 @@ async function recordPayment({ shopId, userId, firmId, payload, ipAddress, devic
 
       const payRes = await client.query(
         `INSERT INTO payments (
-           id, shop_id, firm_id, account_id,
+           id, shop_id, firm_id, account_id, financial_year_id,
            payment_no, payment_type, party_type, party_id,
            customer_id, supplier_id, sales_invoice_id, purchase_id, reference_id,
-           payment_date, payment_mode, amount, transaction_ref_no, reference_number,
+           payment_date, payment_mode, amount, transaction_ref_no, reference_number, rrn_utr_no,
            remarks, notes, created_by, sync_status
          )
          VALUES (
-           $1, $2, $3, $4,
+           $1, $2, $3, $4, $20,
            $5, $6, $7, $8,
            $9, $10, $11, $12, $13,
-           $14, $15, $16, $17, $17,
+           $14, $15, $16, $17, $17, $21,
            $18, $18, $19, 'PENDING'
          )
          RETURNING *`,
@@ -698,9 +701,20 @@ async function recordPayment({ shopId, userId, firmId, payload, ipAddress, devic
           leg.transaction_ref_no,
           payload.remarks || `${paymentType} via ${leg.payment_mode}`,
           userId,
+          financialYearId,
+          payload.rrn_utr_no ? String(payload.rrn_utr_no).trim() : leg.transaction_ref_no,
         ]
       );
       recordedPayments.push(payRes.rows[0]);
+
+      if (idx === 0 && payload.receipt_doc_id && partyType === 'SUPPLIER') {
+        await client.query(
+          `UPDATE supplier_documents
+           SET entity_type = 'PAYMENT', entity_id = $1, supplier_id = COALESCE(supplier_id, $2)
+           WHERE id = $3 AND shop_id = $4`,
+          [payId, partyId, payload.receipt_doc_id, shopId]
+        );
+      }
 
       // Account ledger entry
       await client.query(
@@ -865,16 +879,19 @@ async function recordPayment({ shopId, userId, firmId, payload, ipAddress, devic
         ? [{ id: referenceId, amount: totalAmount }]
         : [];
 
+      const primaryPaymentId = recordedPayments[0]?.id || null;
       for (const alloc of allocs) {
         if (remaining <= 0) break;
+        const targetPurchaseId = alloc.purchase_id || alloc.id;
+        if (!targetPurchaseId) continue;
         const purRes = await client.query(
           `SELECT id, total_amount, COALESCE(paid_amount, 0) AS paid_amount, COALESCE(balance_amount, total_amount) AS bal
            FROM purchases WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
-          [alloc.id, shopId]
+          [targetPurchaseId, shopId]
         );
         if (purRes.rows.length > 0) {
           const pur = purRes.rows[0];
-          const applyAmt = Math.min(remaining, toNumber(alloc.amount || pur.bal), toNumber(pur.bal));
+          const applyAmt = Math.min(remaining, toNumber(alloc.amount ?? pur.bal), toNumber(pur.bal));
           if (applyAmt > 0) {
             const nextPaid = toNumber(toNumber(pur.paid_amount) + applyAmt);
             const nextBal = toNumber(Math.max(0, toNumber(pur.bal) - applyAmt));
@@ -885,6 +902,13 @@ async function recordPayment({ shopId, userId, firmId, payload, ipAddress, devic
                WHERE id = $4`,
               [nextPaid, nextBal, nextStatus, pur.id]
             );
+            if (primaryPaymentId) {
+              await client.query(
+                `INSERT INTO supplier_payment_allocations (id, shop_id, payment_id, purchase_id, allocated_amount)
+                 VALUES ($1, $2, $3, $4, $5)`,
+                [crypto.randomUUID(), shopId, primaryPaymentId, pur.id, applyAmt]
+              );
+            }
             remaining = toNumber(remaining - applyAmt);
           }
         }

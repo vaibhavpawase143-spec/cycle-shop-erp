@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const { withShopRls } = require('../middleware/authRls');
 const { recordAuditLog, enqueueSync } = require('../utils/auditLogger');
 const { getExistingTables, getUserAccessContext } = require('../utils/schemaHelpers');
+const { resolveActiveFinancialYear } = require('./financialYears.service');
 
 const VALID_PURCHASE_STATUSES = ['Draft', 'Confirmed', 'Partially Returned', 'Returned', 'Cancelled', 'DRAFT', 'CONFIRMED', 'PARTIALLY_RETURNED', 'RETURNED', 'CANCELLED'];
 const VALID_POD_STATUSES = ['PENDING', 'RECEIVED', 'DISPUTED', 'Pending', 'Received', 'Disputed'];
@@ -439,6 +440,9 @@ function validateAndComputePurchaseTotals({ items, shopState, placeOfSupply, dis
     return {
       variant_id: item.variant_id,
       hsn_code: String(item.hsn_code || '87120010').trim(),
+      supplier_item_id: item.supplier_item_id ? String(item.supplier_item_id).trim() : null,
+      pack_qty: item.pack_qty !== undefined && item.pack_qty !== '' ? toNumber(item.pack_qty) : null,
+      pack_unit: item.pack_unit ? String(item.pack_unit).trim() : null,
       invoiced_qty: invoicedQty,
       received_qty: receivedQty,
       list_price: listPrice,
@@ -453,11 +457,13 @@ function validateAndComputePurchaseTotals({ items, shopState, placeOfSupply, dis
 
   const billDiscount = Math.max(0, toNumber(discountAmount || 0));
   const freight = Math.max(0, toNumber(freightCharges || 0));
+  const freightGstRate = Math.max(0, toNumber(arguments[0]?.freightGstRate || 0));
+  const freightGst = toNumber((freight * freightGstRate) / 100);
   const taxableAmount = toNumber(Math.max(0, subtotal - billDiscount) + freight);
 
   // Proportionally scale GST if bill-level discount was applied
   const discountRatio = subtotal > 0 ? Math.max(0, subtotal - billDiscount) / subtotal : 1;
-  const effectiveGst = toNumber(totalItemGst * discountRatio);
+  const effectiveGst = toNumber(totalItemGst * discountRatio + freightGst);
 
   const cgstAmount = intraState ? toNumber(effectiveGst / 2) : 0;
   const sgstAmount = intraState ? toNumber(effectiveGst - cgstAmount) : 0;
@@ -476,6 +482,7 @@ function validateAndComputePurchaseTotals({ items, shopState, placeOfSupply, dis
     subtotal,
     discount_amount: billDiscount,
     freight_forwarding_charges: freight,
+    freight_gst_rate: freightGstRate,
     taxable_amount: taxableAmount,
     cgst_amount: cgstAmount,
     sgst_amount: sgstAmount,
@@ -535,10 +542,16 @@ async function createPurchase({ shopId, userId, firmId, payload, ipAddress, devi
       shopState,
       placeOfSupply,
       discountAmount: payload.discount_amount,
-      freightCharges: payload.freight_forwarding_charges,
+      freightCharges: payload.freight_forwarding_charges ?? payload.freight_amount,
+      freightGstRate: payload.freight_gst_rate,
       roundOff: payload.round_off,
       paidAmount: payload.paid_amount,
     });
+
+    const activeFy = await resolveActiveFinancialYear(client, shopId);
+    const financialYearId = payload.financial_year_id || activeFy?.id || null;
+    const cdDays = payload.cd_days !== undefined && payload.cd_days !== '' ? parseInt(payload.cd_days, 10) || 0 : null;
+    const cdSlabNote = payload.cd_slab_note ? String(payload.cd_slab_note).trim() : null;
 
     const purchaseId = crypto.randomUUID();
     const internalPurNo = payload.internal_pur_no
@@ -552,21 +565,21 @@ async function createPurchase({ shopId, userId, firmId, payload, ipAddress, devi
 
     const purRes = await client.query(
       `INSERT INTO purchases (
-         id, shop_id, firm_id, supplier_id,
+         id, shop_id, firm_id, supplier_id, financial_year_id,
          invoice_number, supplier_invoice_no, internal_pur_no,
-         purchase_date, invoice_date, credit_days, due_date,
+         purchase_date, invoice_date, credit_days, due_date, cd_days, cd_slab_note,
          place_of_supply, reverse_charge, irn, ack_no, ack_date, eway_bill_no,
-         gst_mode, subtotal, discount_amount, freight_forwarding_charges, transport_total,
+         gst_mode, subtotal, discount_amount, freight_forwarding_charges, freight_gst_rate, transport_total,
          taxable_amount, cgst_amount, sgst_amount, igst_amount, gst_total,
          round_off, grand_total, total_amount, payment_terms, paid_amount, balance_amount,
          payment_status, status, notes, created_by, is_active, sync_status
        )
        VALUES (
-         $1, $2, $3, $4,
+         $1, $2, $3, $4, $34,
          $5, $5, $6,
-         $7, $7, $8, $9,
+         $7, $7, $8, $9, $35, $36,
          $10, $11, $12, $13, $14, $15,
-         $16, $17, $18, $19, $19,
+         $16, $17, $18, $19, $37, $19,
          $20, $21, $22, $23, $24,
          $25, $26, $26, $27, $28, $29,
          $30, $31, $32, $33, TRUE, 'PENDING'
@@ -606,9 +619,22 @@ async function createPurchase({ shopId, userId, firmId, payload, ipAddress, devi
         status,
         payload.notes ? String(payload.notes).trim() : null,
         userId,
+        financialYearId,
+        cdDays,
+        cdSlabNote,
+        calc.freight_gst_rate,
       ]
     );
     const createdPurchase = purRes.rows[0];
+
+    if (payload.bill_doc_id) {
+      await client.query(
+        `UPDATE supplier_documents
+         SET entity_type = 'PURCHASE', entity_id = $1, supplier_id = COALESCE(supplier_id, $2)
+         WHERE id = $3 AND shop_id = $4`,
+        [purchaseId, supplierId, payload.bill_doc_id, shopId]
+      );
+    }
 
     const totalReceivedUnits = calc.computedItems.reduce((sum, it) => sum + it.received_qty, 0);
     const defaultPerUnitFreight =
@@ -622,12 +648,14 @@ async function createPurchase({ shopId, userId, firmId, payload, ipAddress, devi
       const piRes = await client.query(
         `INSERT INTO purchase_items (
            id, shop_id, purchase_id, variant_id, hsn_code, unit_uqc,
+           supplier_item_id, pack_qty, pack_unit,
            quantity, invoiced_qty, received_qty,
            list_price, discount_percent, purchase_rate, unit_price,
            gst_rate, gst_amount, line_total, total_amount, sync_status
          )
          VALUES (
            $1, $2, $3, $4, $5, 'PCS',
+           $15, $16, $17,
            $6, $7, $8,
            $9, $10, $11, $11,
            $12, $13, $14, $14, 'PENDING'
@@ -648,9 +676,21 @@ async function createPurchase({ shopId, userId, firmId, payload, ipAddress, devi
           item.gst_rate,
           item.gst_amount,
           item.line_total,
+          item.supplier_item_id,
+          item.pack_qty,
+          item.pack_unit,
         ]
       );
       insertedItems.push(piRes.rows[0]);
+
+      if (item.units.length === 0 && item.received_qty > 0 && String(status).toUpperCase() !== 'DRAFT') {
+        await client.query(
+          `UPDATE cycle_variants
+           SET bulk_qty = COALESCE(bulk_qty, 0) + $1, updated_at = NOW()
+           WHERE id = $2 AND shop_id = $3`,
+          [item.received_qty, item.variant_id, shopId]
+        );
+      }
 
       if (item.units.length > 0) {
         const vRes = await client.query(

@@ -13,6 +13,7 @@ const {
   validateBulkImport,
   listUnitReplacements,
   replaceEcyclePart,
+  convertBulkUnit,
 } = require('../controllers/stock.controller');
 
 const router = express.Router();
@@ -27,6 +28,7 @@ router.post('/units/:id/replace-part', replaceEcyclePart);
 router.post('/opening', addOpeningStock);
 router.post('/bulk', bulkAddStock);
 router.post('/bulk-add', bulkAddStock);
+router.post('/convert-bulk-unit', convertBulkUnit);
 router.get('/adjustments', listAdjustments);
 router.post('/adjust', adjustStock);
 router.post('/reconcile', reconcileStock);

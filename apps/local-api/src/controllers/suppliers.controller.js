@@ -1,5 +1,12 @@
+const fs = require('fs');
 const crypto = require('crypto');
 const { withShopRls } = require('../middleware/authRls');
+const {
+  saveSupplierDocFile,
+  resolveSafeSupplierDocPath,
+  deleteSupplierDocFile,
+} = require('../utils/supplierDocUpload');
+const { resolveActiveFinancialYear } = require('../services/financialYears.service');
 
 function normalizeSupplierType(raw) {
   const upper = String(raw || 'Distributor').trim().toUpperCase();
@@ -520,25 +527,37 @@ async function getSupplierLedger(req, res) {
           [shopId, id]
         ),
         client.query(
-          `SELECT id, COALESCE(invoice_number, internal_pur_no) AS reference_no,
-                  COALESCE(invoice_date, purchase_date::date) AS entry_date,
-                  total_amount, notes, created_at
-           FROM purchases
-           WHERE shop_id = $1 AND supplier_id = $2
-           ORDER BY COALESCE(invoice_date, purchase_date::date) ASC, created_at ASC`,
+          `SELECT p.id, COALESCE(p.invoice_number, p.internal_pur_no) AS reference_no,
+                  p.internal_pur_no, p.invoice_number,
+                  COALESCE(p.invoice_date, p.purchase_date::date) AS entry_date,
+                  p.due_date, p.credit_days, p.cd_days, p.cd_slab_note,
+                  p.total_amount, COALESCE(p.paid_amount, 0) AS paid_amount,
+                  COALESCE(p.balance_amount, GREATEST(p.total_amount - COALESCE(p.paid_amount, 0), 0)) AS balance_amount,
+                  p.payment_status, p.notes, p.created_at,
+                  (SELECT sd.id FROM supplier_documents sd
+                   WHERE sd.shop_id = $1 AND sd.entity_type = 'PURCHASE' AND sd.entity_id = p.id AND sd.doc_type = 'SUPPLIER_BILL'
+                   ORDER BY sd.uploaded_at DESC LIMIT 1) AS bill_doc_id
+           FROM purchases p
+           WHERE p.shop_id = $1 AND p.supplier_id = $2
+           ORDER BY COALESCE(p.invoice_date, p.purchase_date::date) ASC, p.created_at ASC`,
           [shopId, id]
         ),
         client.query(
-          `SELECT id, COALESCE(payment_no, reference_number) AS reference_no,
-                  payment_date AS entry_date, payment_mode, amount, notes, created_at
-           FROM payments
-           WHERE shop_id = $1
-             AND (supplier_id = $2 OR (party_type = 'SUPPLIER' AND party_id = $2))
-           ORDER BY payment_date ASC, created_at ASC`,
+          `SELECT pay.id, COALESCE(pay.payment_no, pay.reference_number) AS reference_no,
+                  pay.payment_date AS entry_date, pay.payment_mode, pay.amount,
+                  COALESCE(pay.rrn_utr_no, pay.transaction_ref_no) AS rrn_utr_no,
+                  pay.notes, pay.created_at,
+                  (SELECT sd.id FROM supplier_documents sd
+                   WHERE sd.shop_id = $1 AND sd.entity_type = 'PAYMENT' AND sd.entity_id = pay.id AND sd.doc_type = 'PAYMENT_RECEIPT'
+                   ORDER BY sd.uploaded_at DESC LIMIT 1) AS receipt_doc_id
+           FROM payments pay
+           WHERE pay.shop_id = $1
+             AND (pay.supplier_id = $2 OR (pay.party_type = 'SUPPLIER' AND pay.party_id = $2))
+           ORDER BY pay.payment_date ASC, pay.created_at ASC`,
           [shopId, id]
         ),
         client.query(
-          `SELECT id, internal_pur_no, invoice_number, invoice_date, credit_days, due_date,
+          `SELECT id, internal_pur_no, invoice_number, invoice_date, credit_days, due_date, cd_days, cd_slab_note,
                   total_amount, paid_amount, payment_status,
                   (due_date < CURRENT_DATE) AS is_overdue,
                   GREATEST(0, (CURRENT_DATE - due_date))::int AS days_overdue
@@ -568,10 +587,19 @@ async function getSupplierLedger(req, res) {
           id: p.id,
           entry_type: 'PURCHASE',
           date: p.entry_date,
+          due_date: p.due_date,
+          cd_days: p.cd_days,
+          cd_slab_note: p.cd_slab_note,
+          payment_status: p.payment_status,
           reference_no: p.reference_no || 'PURCHASE',
           payment_mode: 'CREDIT_BILL',
           billed_amount: Number(p.total_amount || 0),
           paid_amount: 0,
+          bill_paid_amount: Number(p.paid_amount || 0),
+          bill_balance_amount: Number(p.balance_amount || 0),
+          bill_doc_id: p.bill_doc_id || null,
+          receipt_doc_id: null,
+          missing_photo: !p.bill_doc_id,
           remarks: p.notes || 'Purchase Bill',
           created_at: p.created_at,
         })),
@@ -581,8 +609,12 @@ async function getSupplierLedger(req, res) {
           date: p.entry_date,
           reference_no: p.reference_no || 'PAYMENT',
           payment_mode: p.payment_mode || 'CASH',
+          rrn_utr_no: p.rrn_utr_no || null,
           billed_amount: 0,
           paid_amount: Number(p.amount || 0),
+          bill_doc_id: null,
+          receipt_doc_id: p.receipt_doc_id || null,
+          missing_photo: !p.receipt_doc_id,
           remarks: p.notes || 'Supplier Payment',
           created_at: p.created_at,
         })),
@@ -631,6 +663,129 @@ async function getSupplierLedger(req, res) {
   }
 }
 
+async function uploadSupplierDoc(req, res) {
+  const { shop_id: shopId, user_id: userId } = req.user;
+  const file = req.file;
+  if (!file) {
+    return res.status(400).json({ error: 'Please select an image (JPG/PNG/WEBP) or PDF file.' });
+  }
+  const supplierId = req.body?.supplier_id || null;
+  const purchaseId = req.body?.purchase_id || null;
+  const paymentId = req.body?.payment_id || null;
+  const docType = String(req.body?.doc_type || 'SUPPLIER_BILL').trim().toUpperCase();
+  if (!['SUPPLIER_BILL', 'PAYMENT_RECEIPT'].includes(docType)) {
+    return res.status(400).json({ error: 'doc_type must be SUPPLIER_BILL or PAYMENT_RECEIPT' });
+  }
+
+  try {
+    const doc = await withShopRls(shopId, async (client) => {
+      let supplierCode = 'general';
+      if (supplierId) {
+        const supRes = await client.query(
+          `SELECT id, COALESCE(name, supplier_name, id::text) AS code_label FROM suppliers WHERE id = $1 AND shop_id = $2 LIMIT 1`,
+          [supplierId, shopId]
+        );
+        if (supRes.rows.length === 0) {
+          const err = new Error('Supplier not found');
+          err.statusCode = 404;
+          throw err;
+        }
+        supplierCode = supRes.rows[0].code_label;
+      }
+      const activeFy = await resolveActiveFinancialYear(client, shopId);
+      const fyCode = activeFy?.fy_code || currentIndianFy();
+      const fyId = req.body?.financial_year_id || activeFy?.id || null;
+
+      const saved = saveSupplierDocFile({
+        fyCode,
+        supplierCode,
+        docType,
+        originalName: file.originalname,
+        buffer: file.buffer,
+        mimeType: file.mimetype,
+      });
+
+      const docId = crypto.randomUUID();
+      const entityType = purchaseId ? 'PURCHASE' : paymentId ? 'PAYMENT' : docType === 'SUPPLIER_BILL' ? 'PURCHASE' : 'PAYMENT';
+      const entityId = purchaseId || paymentId || docId;
+      const ins = await client.query(
+        `INSERT INTO supplier_documents (
+           id, shop_id, financial_year_id, supplier_id,
+           doc_type, entity_type, entity_id, file_path, original_name, mime_type, file_size, uploaded_by
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+         RETURNING id, shop_id, financial_year_id, supplier_id, entity_type, entity_id,
+                   doc_type, original_name AS file_name, mime_type, file_size AS file_size_bytes, uploaded_at AS created_at`,
+        [
+          docId,
+          shopId,
+          fyId,
+          supplierId,
+          docType,
+          entityType,
+          entityId,
+          saved.filePath,
+          saved.fileName,
+          saved.mimeType,
+          saved.fileSizeBytes,
+          userId,
+        ]
+      );
+      return ins.rows[0];
+    });
+    return res.status(201).json({ doc });
+  } catch (err) {
+    console.error('uploadSupplierDoc error:', err);
+    return res.status(err.statusCode || 500).json({ error: err.message || 'Failed to upload supplier document' });
+  }
+}
+
+async function getSupplierDocFile(req, res) {
+  const { shop_id: shopId } = req.user;
+  const { id } = req.params;
+  try {
+    const doc = await withShopRls(shopId, async (client) => {
+      const r = await client.query(
+        `SELECT id, file_path, original_name AS file_name, mime_type FROM supplier_documents WHERE id = $1 AND shop_id = $2 LIMIT 1`,
+        [id, shopId]
+      );
+      return r.rows[0] || null;
+    });
+    if (!doc) return res.status(404).json({ error: 'Document not found' });
+
+    const absPath = resolveSafeSupplierDocPath(doc.file_path);
+    if (!absPath || !fs.existsSync(absPath)) {
+      return res.status(404).json({ error: 'Document file missing on disk' });
+    }
+    res.setHeader('Content-Type', doc.mime_type || 'application/octet-stream');
+    res.setHeader('Content-Disposition', `inline; filename="${String(doc.file_name || 'document').replace(/"/g, '')}"`);
+    return res.sendFile(absPath);
+  } catch (err) {
+    console.error('getSupplierDocFile error:', err);
+    return res.status(500).json({ error: 'Failed to load document' });
+  }
+}
+
+async function deleteSupplierDoc(req, res) {
+  const { shop_id: shopId } = req.user;
+  const { id } = req.params;
+  try {
+    const deleted = await withShopRls(shopId, async (client) => {
+      const r = await client.query(
+        `DELETE FROM supplier_documents WHERE id = $1 AND shop_id = $2 RETURNING file_path`,
+        [id, shopId]
+      );
+      return r.rows[0] || null;
+    });
+    if (!deleted) return res.status(404).json({ error: 'Document not found' });
+    deleteSupplierDocFile(deleted.file_path);
+    return res.json({ success: true });
+  } catch (err) {
+    console.error('deleteSupplierDoc error:', err);
+    return res.status(500).json({ error: 'Failed to delete document' });
+  }
+}
+
 module.exports = {
   listSuppliers,
   createSupplier,
@@ -642,4 +797,7 @@ module.exports = {
   getSupplierRateHistory,
   getSupplierFrames,
   getSupplierLedger,
+  uploadSupplierDoc,
+  getSupplierDocFile,
+  deleteSupplierDoc,
 };

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { AlertCircle, ArrowLeftRight, CheckCircle2, Plus, Trash2, X } from 'lucide-react';
+import { AlertCircle, ArrowLeftRight, CheckCircle2, FileText, Plus, Trash2, Upload, X } from 'lucide-react';
 import apiClient from '../../api/client';
 import { formatINR, formatIndianDate } from '../../utils/formatters';
+import { compressImageIfNeeded } from '../../utils/imageCompress';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { useNotifications } from '../../context/NotificationContext';
 
@@ -32,6 +33,10 @@ export default function PaymentEntryModal({
 
   const [pendingBills, setPendingBills] = useState([]);
   const [selectedBillId, setSelectedBillId] = useState('');
+  const [allocationsMap, setAllocationsMap] = useState({});
+  const [rrnUtrNo, setRrnUtrNo] = useState('');
+  const [receiptDoc, setReceiptDoc] = useState(null);
+  const [receiptUploading, setReceiptUploading] = useState(false);
   const [udharSummary, setUdharSummary] = useState(null);
   const [loadingUdhar, setLoadingUdhar] = useState(false);
   const [supplierSummary, setSupplierSummary] = useState(null);
@@ -46,6 +51,9 @@ export default function PaymentEntryModal({
     setPartyId(initialPartyId || '');
     setSelectedBillId('');
     setPendingBills([]);
+    setAllocationsMap({});
+    setRrnUtrNo('');
+    setReceiptDoc(null);
     setUdharSummary(null);
     setSupplierSummary(null);
     setRemarks('');
@@ -152,11 +160,21 @@ export default function PaymentEntryModal({
       const paymentType =
         mode === 'CONTRA' ? 'CONTRA' : mode === 'PAYMENT' ? 'PAYMENT' : isAdvance ? 'ADVANCE' : 'RECEIPT';
 
+      const explicitAllocs =
+        mode === 'PAYMENT'
+          ? Object.entries(allocationsMap)
+              .filter(([, v]) => v?.checked && Number(v.amount) > 0)
+              .map(([purchaseId, v]) => ({ purchase_id: purchaseId, id: purchaseId, amount: Number(v.amount) }))
+          : [];
+
       const payload = {
         payment_type: paymentType,
         party_type: mode === 'CONTRA' ? 'SELF_ACCOUNT' : mode === 'PAYMENT' ? 'SUPPLIER' : 'CUSTOMER',
         party_id: mode === 'CONTRA' ? undefined : partyId,
-        reference_id: selectedBillId || undefined,
+        reference_id: explicitAllocs.length === 0 ? selectedBillId || undefined : undefined,
+        allocations: explicitAllocs.length > 0 ? explicitAllocs : undefined,
+        rrn_utr_no: rrnUtrNo.trim() || undefined,
+        receipt_doc_id: receiptDoc?.id || undefined,
         to_account_id: mode === 'CONTRA' ? toAccountId : undefined,
         payment_date: paymentDate,
         remarks,
@@ -164,7 +182,7 @@ export default function PaymentEntryModal({
           account_id: s.account_id,
           payment_mode: s.payment_mode,
           amount: Number(s.amount) || 0,
-          transaction_ref_no: s.transaction_ref_no || undefined,
+          transaction_ref_no: s.transaction_ref_no || rrnUtrNo.trim() || undefined,
         })),
       };
 
@@ -422,7 +440,161 @@ export default function PaymentEntryModal({
             </div>
           )}
 
-          {mode !== 'CONTRA' && pendingBills.length > 0 && (
+          {mode === 'PAYMENT' && pendingBills.length > 0 && (
+            <div className="sm:col-span-2 rounded-xl border border-blue-200 bg-blue-50/40 p-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="font-bold text-slate-800 text-xs">
+                  {mr ? 'बिलानुसार रक्कम वाटप (ऐच्छिक)' : 'Bill-Wise Allocation (Select Exact Bills to Settle)'}
+                </label>
+                <span className="text-[11px] font-semibold text-[#0F3D91]">
+                  Allocated:{' '}
+                  {formatINR(
+                    Object.values(allocationsMap).reduce(
+                      (s, v) => s + (v?.checked ? Number(v.amount) || 0 : 0),
+                      0
+                    )
+                  )}
+                </span>
+              </div>
+              <div className="max-h-40 overflow-y-auto rounded-lg border border-blue-100 bg-white divide-y divide-slate-100">
+                {pendingBills.map((b) => {
+                  const row = allocationsMap[b.id] || { checked: false, amount: String(b.balance_amount) };
+                  return (
+                    <div key={b.id} className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs">
+                      <label className="flex items-center gap-2 cursor-pointer min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(row.checked)}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setAllocationsMap((prev) => {
+                              const next = {
+                                ...prev,
+                                [b.id]: {
+                                  checked,
+                                  amount: prev[b.id]?.amount || String(b.balance_amount),
+                                },
+                              };
+                              const allocSum = Object.values(next).reduce(
+                                (s, v) => s + (v?.checked ? Number(v.amount) || 0 : 0),
+                                0
+                              );
+                              if (!splitMode && allocSum > 0) {
+                                updateSplit(0, { amount: String(allocSum) });
+                              }
+                              return next;
+                            });
+                          }}
+                        />
+                        <span className="font-bold text-slate-800 truncate">
+                          {b.supplier_inv_no || b.bill_no}
+                        </span>
+                        <span className="text-slate-500 shrink-0">({formatIndianDate(b.bill_date)})</span>
+                        <span className="text-rose-700 font-semibold shrink-0">
+                          Due: {formatINR(b.balance_amount)}
+                        </span>
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={Number(b.balance_amount)}
+                        step="0.01"
+                        disabled={!row.checked}
+                        value={row.amount}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setAllocationsMap((prev) => {
+                            const next = {
+                              ...prev,
+                              [b.id]: { checked: true, amount: val },
+                            };
+                            const allocSum = Object.values(next).reduce(
+                              (s, v) => s + (v?.checked ? Number(v.amount) || 0 : 0),
+                              0
+                            );
+                            if (!splitMode && allocSum > 0) {
+                              updateSplit(0, { amount: String(allocSum) });
+                            }
+                            return next;
+                          });
+                        }}
+                        className="w-24 rounded border border-slate-300 px-2 py-1 text-right text-xs disabled:bg-slate-100"
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {mode === 'PAYMENT' && (
+            <>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  {mr ? 'RRN / UTR क्रमांक' : 'RRN / UTR No. (UPI / NEFT / RTGS)'}
+                </label>
+                <input
+                  type="text"
+                  value={rrnUtrNo}
+                  onChange={(e) => setRrnUtrNo(e.target.value)}
+                  placeholder="e.g. 412345678901"
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  {mr ? 'पेमेंट पावती / स्क्रीनशॉट' : 'Payment Receipt / Screenshot (JPG/PNG/PDF)'}
+                </label>
+                <div className="flex items-center gap-2">
+                  <label className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-[#0F3D91] hover:bg-blue-100 cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" />
+                    {receiptUploading
+                      ? 'Uploading...'
+                      : receiptDoc
+                      ? receiptDoc.file_name.slice(0, 20)
+                      : 'Attach Receipt'}
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,application/pdf"
+                      onChange={async (e) => {
+                        const rawFile = e.target.files?.[0];
+                        if (!rawFile) return;
+                        setReceiptUploading(true);
+                        setError('');
+                        try {
+                          const processed = await compressImageIfNeeded(rawFile);
+                          const fd = new FormData();
+                          fd.append('file', processed);
+                          fd.append('doc_type', 'PAYMENT_RECEIPT');
+                          if (partyId) fd.append('supplier_id', partyId);
+                          const { data } = await apiClient.post('/suppliers/docs/upload', fd, {
+                            headers: { 'Content-Type': 'multipart/form-data' },
+                          });
+                          setReceiptDoc(data.doc);
+                        } catch (err) {
+                          setError(err.response?.data?.error || 'Failed to upload receipt');
+                        } finally {
+                          setReceiptUploading(false);
+                        }
+                      }}
+                      className="hidden"
+                    />
+                  </label>
+                  {receiptDoc && (
+                    <button
+                      type="button"
+                      onClick={() => setReceiptDoc(null)}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-rose-600 hover:underline cursor-pointer"
+                    >
+                      <FileText className="w-3.5 h-3.5" /> Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+            </>
+          )}
+
+          {mode !== 'CONTRA' && mode !== 'PAYMENT' && pendingBills.length > 0 && (
             <div className="sm:col-span-2">
               <label className="block font-semibold text-slate-700 mb-1">
                 {mr ? 'प्रलंबित पावती विरुद्ध समायोजित करा (वैकल्पिक)' : 'Settle Against Pending Bill (Optional)'}
