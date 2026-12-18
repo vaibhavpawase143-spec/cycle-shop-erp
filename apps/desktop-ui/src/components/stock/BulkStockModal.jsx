@@ -25,6 +25,7 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
 
   const [modelId, setModelId] = useState('');
   const [firmId, setFirmId] = useState('');
+  const [isECycleMode, setIsECycleMode] = useState(false);
   const [hsnCode, setHsnCode] = useState('87120010');
   const [purchasePrice, setPurchasePrice] = useState('');
   const [sellingPrice, setSellingPrice] = useState('');
@@ -59,7 +60,8 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
         if (modelList.length > 0 && !modelId) {
           const first = modelList[0];
           setModelId(first.id);
-          setHsnCode(first.hsn_code || '87120010');
+          setHsnCode(first.hsn_code || (first.is_electric || first.is_e_cycle ? '87116010' : '87120010'));
+          setIsECycleMode(Boolean(first.is_electric || first.is_e_cycle));
         }
         if (firmList.length > 0 && !firmId) {
           const defFirm = firmList.find((f) => f.is_default || f.is_active) || firmList[0];
@@ -87,7 +89,9 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
     setModelId(nextId);
     const m = models.find((item) => item.id === nextId);
     if (m) {
-      setHsnCode(m.hsn_code || '87120010');
+      const nextElectric = Boolean(m.is_electric || m.is_e_cycle);
+      setIsECycleMode(nextElectric);
+      setHsnCode(m.hsn_code || (nextElectric ? '87116010' : '87120010'));
     }
   }
 
@@ -129,6 +133,7 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
           battery_serial: '',
           motor_serial: '',
           charger_serial: '',
+          controller_no: '',
         });
       }
     }
@@ -220,6 +225,7 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
                 battery_serial: String(r.battery_serial || '').trim() || undefined,
                 motor_serial: String(r.motor_serial || '').trim() || undefined,
                 charger_serial: String(r.charger_serial || '').trim() || undefined,
+                controller_no: String(r.controller_no || '').trim() || undefined,
               })),
             }),
       };
@@ -322,6 +328,32 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
                   </option>
                 ))}
               </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                {mr ? 'सायकल प्रकार' : 'Cycle Type'}
+              </label>
+              <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setIsECycleMode(false)}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
+                    !isECycleMode ? 'bg-slate-800 text-white' : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  {mr ? 'सामान्य (Normal)' : 'Normal'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsECycleMode(true)}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
+                    isECycleMode ? 'bg-amber-600 text-white' : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  {mr ? 'ई-सायकल (E-Cycle)' : 'E-Cycle'}
+                </button>
+              </div>
             </div>
 
             <div>
@@ -510,7 +542,7 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
             <div className="flex items-center justify-between mb-2">
               <h4 className="text-sm font-bold text-slate-800 flex items-center gap-2">
                 {mr ? 'नग पूर्वावलोकन' : 'Preview Units'} ({rows.length})
-                {selectedModel?.is_electric && (
+                {(isECycleMode || selectedModel?.is_electric) && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700 border border-amber-200">
                     <Zap className="w-3 h-3" /> {mr ? 'ई-सायकल अनुक्रमांक सक्रिय' : 'E-Cycle Serials Enabled'}
                   </span>
@@ -530,11 +562,12 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
                       <th className="px-3 py-2 w-10">#</th>
                       <th className="px-3 py-2">{mr ? 'फ्रेम क्रमांक *' : 'Frame Number *'}</th>
                       <th className="px-3 py-2">{mr ? 'रंग' : 'Color'}</th>
-                      {selectedModel?.is_electric && (
+                      {(isECycleMode || selectedModel?.is_electric) && (
                         <>
                           <th className="px-3 py-2">{mr ? 'बॅटरी अनुक्रमांक' : 'Battery Serial'}</th>
                           <th className="px-3 py-2">{mr ? 'मोटर अनुक्रमांक' : 'Motor Serial'}</th>
                           <th className="px-3 py-2">{mr ? 'चार्जर अनुक्रमांक' : 'Charger Serial'}</th>
+                          <th className="px-3 py-2">{mr ? 'कंट्रोलर क्र.' : 'Controller No.'}</th>
                         </>
                       )}
                       <th className="px-3 py-2 text-right w-12">{mr ? 'हटवा' : 'Del'}</th>
@@ -566,7 +599,7 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
                               className="w-full rounded border border-slate-300 px-2 py-1"
                             />
                           </td>
-                          {selectedModel?.is_electric && (
+                          {(isECycleMode || selectedModel?.is_electric) && (
                             <>
                               <td className="px-3 py-1.5">
                                 <input
@@ -589,6 +622,14 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
                                   type="text"
                                   value={r.charger_serial}
                                   onChange={(e) => updateRow(idx, 'charger_serial', e.target.value)}
+                                  className="w-full rounded border border-slate-300 px-2 py-1 font-mono"
+                                />
+                              </td>
+                              <td className="px-3 py-1.5">
+                                <input
+                                  type="text"
+                                  value={r.controller_no || ''}
+                                  onChange={(e) => updateRow(idx, 'controller_no', e.target.value)}
                                   className="w-full rounded border border-slate-300 px-2 py-1 font-mono"
                                 />
                               </td>

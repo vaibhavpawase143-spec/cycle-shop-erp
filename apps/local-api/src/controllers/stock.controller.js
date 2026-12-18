@@ -217,6 +217,7 @@ async function listUnits(req, res) {
              OR COALESCE(cu.battery_no, cu.battery_serial, '') ILIKE '%' || $4 || '%'
              OR COALESCE(cu.motor_no, cu.motor_serial, '') ILIKE '%' || $4 || '%'
              OR COALESCE(cu.charger_no, cu.charger_serial, '') ILIKE '%' || $4 || '%'
+             OR COALESCE(cu.controller_no, '') ILIKE '%' || $4 || '%'
            )
            ${ageingClause}
          ORDER BY cu.created_at DESC`,
@@ -237,13 +238,14 @@ async function listUnits(req, res) {
 async function updateUnit(req, res) {
   const { shop_id: shopId } = req.user;
   const { id } = req.params;
-  const { selling_price, hsn_code, battery_no, charger_no, motor_no, notes } = req.body || {};
+  const { selling_price, hsn_code, battery_no, charger_no, motor_no, controller_no, notes } = req.body || {};
 
   try {
     const updated = await withShopRls(shopId, async (client) => {
       const cleanBat = battery_no !== undefined ? String(battery_no || '').trim() || null : null;
       const cleanChg = charger_no !== undefined ? String(charger_no || '').trim() || null : null;
       const cleanMot = motor_no !== undefined ? String(motor_no || '').trim() || null : null;
+      const cleanCtrl = controller_no !== undefined ? String(controller_no || '').trim() || null : null;
       const r = await client.query(
         `UPDATE cycle_units
          SET selling_price = COALESCE($1, selling_price),
@@ -254,9 +256,10 @@ async function updateUnit(req, res) {
              charger_serial = COALESCE($4, charger_serial),
              motor_no = COALESCE($5, motor_no),
              motor_serial = COALESCE($5, motor_serial),
-             notes = COALESCE($6, notes),
+             controller_no = COALESCE($6, controller_no),
+             notes = COALESCE($7, notes),
              updated_at = NOW()
-         WHERE id = $7 AND shop_id = $8
+         WHERE id = $8 AND shop_id = $9
          RETURNING *`,
         [
           selling_price !== undefined ? Number(selling_price) : null,
@@ -264,6 +267,7 @@ async function updateUnit(req, res) {
           cleanBat,
           cleanChg,
           cleanMot,
+          cleanCtrl,
           notes !== undefined ? String(notes || '').trim() || null : null,
           id,
           shopId,
@@ -299,6 +303,7 @@ async function addOpeningStock(req, res) {
     battery_no = null,
     charger_no = null,
     motor_no = null,
+    controller_no = null,
     purchase_price = 0,
     gst_amount = 0,
     transport_cost = 0,
@@ -332,6 +337,7 @@ async function addOpeningStock(req, res) {
   const cleanBat = String(battery_no || '').trim() || null;
   const cleanChg = String(charger_no || '').trim() || null;
   const cleanMot = String(motor_no || '').trim() || null;
+  const cleanCtrl = String(controller_no || '').trim() || null;
 
   if (String(req.body?.stock_mode || '').toUpperCase() === 'BULK' && variant_id && qty >= 1) {
     try {
@@ -412,7 +418,7 @@ async function addOpeningStock(req, res) {
         const r = await client.query(
           `INSERT INTO cycle_units (
              id, shop_id, firm_id, variant_id, frame_number, hsn_code,
-             battery_no, charger_no, motor_no,
+             battery_no, charger_no, motor_no, controller_no,
              battery_serial, charger_serial, motor_serial,
              purchase_price, gst_amount, transport_cost, fitting_cost,
              lock_bell_cost, accessories_cost, mrp, selling_price,
@@ -420,7 +426,7 @@ async function addOpeningStock(req, res) {
            )
            VALUES (
              $1, $2, $3, $4, $5, $6,
-             $7, $8, $9,
+             $7, $8, $9, $19,
              $7, $8, $9,
              $10, $11, $12, $13,
              $14, $14, $15, $16,
@@ -446,6 +452,7 @@ async function addOpeningStock(req, res) {
             Number(selling_price) || 0,
             String(condition || 'NEW').trim().toUpperCase(),
             String(notes || '').trim() || 'Opening Stock',
+            cleanCtrl,
           ]
         );
         await enqueueSync(client, shopId, 'cycle_units', unitId, 'INSERT', r.rows[0]);
@@ -1503,6 +1510,7 @@ async function bulkAddStock(req, res) {
       battery_serial: String(u?.battery_serial || u?.battery_no || '').trim() || null,
       motor_serial: String(u?.motor_serial || u?.motor_no || '').trim() || null,
       charger_serial: String(u?.charger_serial || u?.charger_no || '').trim() || null,
+      controller_no: String(u?.controller_no || '').trim() || null,
       color: String(u?.color || '').trim() || null,
     }))
     .filter((u) => u.frame_number.length > 0);
@@ -1666,7 +1674,7 @@ async function bulkAddStock(req, res) {
         const ins = await client.query(
           `INSERT INTO cycle_units (
              id, shop_id, firm_id, variant_id, frame_number, hsn_code,
-             battery_no, charger_no, motor_no,
+             battery_no, charger_no, motor_no, controller_no,
              battery_serial, charger_serial, motor_serial,
              purchase_price, gst_amount, transport_cost, fitting_cost,
              lock_bell_cost, accessories_cost, mrp, selling_price,
@@ -1674,7 +1682,7 @@ async function bulkAddStock(req, res) {
            )
            VALUES (
              $1, $2, $3, $4, $5, $6,
-             $7, $8, $9,
+             $7, $8, $9, $17,
              $7, $8, $9,
              $10, $11, $12, $13,
              $14, $14, $15, $16,
@@ -1698,6 +1706,7 @@ async function bulkAddStock(req, res) {
             accCost,
             mrpVal,
             sellPrice,
+            u.controller_no,
           ]
         );
         const row = ins.rows[0];

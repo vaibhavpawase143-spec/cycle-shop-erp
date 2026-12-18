@@ -1274,8 +1274,54 @@ function MastersContent() {
                         <input type="number" placeholder="12" value={form.warranty_months ?? ''} onChange={(e) => setForm({ ...form, warranty_months: sanitizeNumericInput(e.target.value, { allowDecimal: false }) })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                       </div>
                     </div>
-                    <label className="flex items-center gap-2 text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-                      <input type="checkbox" checked={Boolean(form.is_electric)} onChange={(e) => setForm({ ...form, is_electric: e.target.checked })} />{tr("Electric Cycle (E-Cycle) — Enables Battery/Charger/Motor Serial Tracking")}</label>
+                    <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-2.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-amber-900">
+                          {tr("Cycle Type")}
+                        </span>
+                        <div className="inline-flex rounded-lg border border-amber-300 bg-white p-0.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setForm((prev) => ({
+                                ...prev,
+                                is_electric: false,
+                                hsn_code: prev.hsn_code === '87116010' ? '87120010' : prev.hsn_code,
+                              }))
+                            }
+                            className={`px-2.5 py-1 text-xs font-semibold rounded-md cursor-pointer ${
+                              !form.is_electric
+                                ? 'bg-slate-800 text-white'
+                                : 'text-slate-600 hover:bg-slate-100'
+                            }`}
+                          >
+                            {tr("Normal Cycle")}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setForm((prev) => ({
+                                ...prev,
+                                is_electric: true,
+                                hsn_code: !prev.hsn_code || prev.hsn_code === '87120010' ? '87116010' : prev.hsn_code,
+                              }))
+                            }
+                            className={`px-2.5 py-1 text-xs font-semibold rounded-md cursor-pointer ${
+                              form.is_electric
+                                ? 'bg-amber-600 text-white'
+                                : 'text-slate-600 hover:bg-slate-100'
+                            }`}
+                          >
+                            {tr("E-Cycle")}
+                          </button>
+                        </div>
+                      </div>
+                      <p className="text-[11px] text-amber-800">
+                        {form.is_electric
+                          ? tr("E-Cycle mode enabled — tracks Battery, Motor, Charger & Controller serials (HSN 87116010).")
+                          : tr("Standard bicycle mode (HSN 87120010). Switch to E-Cycle for electric bikes.")}
+                      </p>
+                    </div>
                     <div className="grid grid-cols-2 gap-3">
                       <CreatableSelectField
                         label={tr("Gear")}

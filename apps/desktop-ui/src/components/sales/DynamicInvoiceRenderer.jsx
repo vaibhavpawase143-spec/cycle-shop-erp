@@ -512,11 +512,15 @@ export default function DynamicInvoiceRenderer({
                   {getColumnLabel('frame_number', columns.frame_number?.label)}: {it.frame_number_snapshot}
                 </div>
               )}
-              {columns.ecycle_serials?.visible && it.e_cycle_serials_json && (
+              {columns.ecycle_serials?.visible &&
+                it.e_cycle_serials_json &&
+                (invoice?.invoice_type !== 'WHOLESALE' || showWholesaleFrames) && (
                 <div style={{ fontSize: '0.82em', color: '#475569' }}>
                   {[
                     it.e_cycle_serials_json.battery_no && `${labels.battery}:${it.e_cycle_serials_json.battery_no}`,
                     it.e_cycle_serials_json.motor_no && `${labels.motor}:${it.e_cycle_serials_json.motor_no}`,
+                    it.e_cycle_serials_json.charger_no && `${labels.charger}:${it.e_cycle_serials_json.charger_no}`,
+                    it.e_cycle_serials_json.controller_no && `Ctrl:${it.e_cycle_serials_json.controller_no}`,
                   ]
                     .filter(Boolean)
                     .join(' ')}
@@ -905,11 +909,15 @@ export default function DynamicInvoiceRenderer({
                     }
 
                     if (col.key === 'ecycle_serials') {
-                      const parts = [
-                        serials.battery_no ? `${labels.battery}: ${serials.battery_no}` : '',
-                        serials.motor_no ? `${labels.motor}: ${serials.motor_no}` : '',
-                        serials.charger_no ? `${labels.charger}: ${serials.charger_no}` : '',
-                      ].filter(Boolean);
+                      const showSerials = invoice?.invoice_type !== 'WHOLESALE' || showWholesaleFrames;
+                      const parts = showSerials
+                        ? [
+                            serials.battery_no ? `${labels.battery}: ${serials.battery_no}` : '',
+                            serials.motor_no ? `${labels.motor}: ${serials.motor_no}` : '',
+                            serials.charger_no ? `${labels.charger}: ${serials.charger_no}` : '',
+                            serials.controller_no ? `Ctrl: ${serials.controller_no}` : '',
+                          ].filter(Boolean)
+                        : [];
                       return (
                         <td key={col.key} style={{ ...tdStyle, fontFamily: 'monospace', fontSize: '0.84em' }}>
                           {parts.length > 0 ? parts.join(' | ') : '—'}
