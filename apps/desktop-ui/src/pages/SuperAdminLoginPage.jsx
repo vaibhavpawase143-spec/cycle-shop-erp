@@ -13,7 +13,7 @@ export default function SuperAdminLoginPage() {
   const s = REMAINING_STRINGS[language].superAdminLogin;
   const tr = (value) => remainingText(s, value);
   const navigate = useNavigate();
-  const [identifier, setIdentifier] = useState('');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -21,17 +21,32 @@ export default function SuperAdminLoginPage() {
   async function handleSubmit(e) {
     e.preventDefault();
     setError('');
+
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail) {
+      setError(tr('Email is required.'));
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setError(tr('Please enter a valid email address.'));
+      return;
+    }
+    if (!password || !password.trim()) {
+      setError(tr('Password is required.'));
+      return;
+    }
+
     setLoading(true);
     try {
       const res = await axios.post(`${API_BASE}/super-admin/login`, {
-        identifier: identifier.trim(),
+        email: cleanEmail,
         password,
       });
       localStorage.setItem('super_admin_token', res.data.token);
       localStorage.setItem('super_admin_user', JSON.stringify(res.data.super_admin));
       navigate('/super-admin', { replace: true });
     } catch (err) {
-      setError(err.response?.data?.message || tr("Super Admin login failed."));
+      setError(err.response?.data?.error || err.response?.data?.message || tr("Super Admin login failed."));
     } finally {
       setLoading(false);
     }
@@ -65,24 +80,24 @@ export default function SuperAdminLoginPage() {
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} noValidate className="space-y-4">
           <div>
             <label className="block text-xs font-semibold text-slate-300 mb-1">
-              {s.emailMobile}
+              {tr("Email")} <span className="text-red-400">*</span>
             </label>
             <input
-              type="text"
+              type="email"
               required
-              value={identifier}
-              onChange={(e) => setIdentifier(e.target.value)}
-              placeholder={tr("admin@cyclepro.in or 9000000000")}
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder={tr("admin@cyclepro.in")}
               className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
             />
           </div>
 
           <div>
             <label className="block text-xs font-semibold text-slate-300 mb-1">
-              {s.password}
+              {s.password} <span className="text-red-400">*</span>
             </label>
             <input
               type="password"

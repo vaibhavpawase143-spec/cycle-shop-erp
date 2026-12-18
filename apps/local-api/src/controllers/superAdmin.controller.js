@@ -38,12 +38,33 @@ async function logSuperAdminAudit(client, { superAdminId, actionType, targetShop
   );
 }
 
+const SA_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const SA_MOBILE_REGEX = /^\d{10}$/;
+
 async function loginSuperAdmin(req, res) {
-  const identifier = String(req.body?.identifier || req.body?.mobile || req.body?.email || '').trim();
+  const hasExplicitEmail = req.body?.email !== undefined;
+  const rawEmail = String(req.body?.email || '').trim().toLowerCase();
+  const rawIdentifier = String(req.body?.identifier || req.body?.mobile || '').trim();
   const password = String(req.body?.password || '');
 
-  if (!identifier || !password) {
-    return res.status(400).json({ error: 'Email/mobile and password are required' });
+  if (!password.trim()) {
+    return res.status(400).json({ error: 'Email and password are required' });
+  }
+
+  let identifier = '';
+  if (hasExplicitEmail || !rawIdentifier) {
+    if (!rawEmail) {
+      return res.status(400).json({ error: 'Email and password are required' });
+    }
+    if (!SA_EMAIL_REGEX.test(rawEmail)) {
+      return res.status(400).json({ error: 'Enter a valid Super Admin email address' });
+    }
+    identifier = rawEmail;
+  } else {
+    if (!SA_EMAIL_REGEX.test(rawIdentifier) && !SA_MOBILE_REGEX.test(rawIdentifier)) {
+      return res.status(400).json({ error: 'Enter a valid Super Admin email address or 10-digit mobile number' });
+    }
+    identifier = rawIdentifier;
   }
 
   try {
@@ -203,6 +224,20 @@ async function updateShopStatus(req, res) {
     if (r.rows.length === 0) {
       await client.query('ROLLBACK');
       return res.status(404).json({ error: 'Shop not found' });
+    }
+    if (status === 'SUSPENDED') {
+      await client.query(
+        `UPDATE licenses SET status = 'SUSPENDED', updated_at = NOW() WHERE shop_id = $1`,
+        [id]
+      );
+    } else if (status === 'ACTIVE') {
+      await client.query(
+        `UPDATE licenses
+         SET status = CASE WHEN COALESCE(expiry_date, trial_ends_at) > NOW() THEN 'ACTIVE' ELSE 'EXPIRED_READ_ONLY' END,
+             updated_at = NOW()
+         WHERE shop_id = $1 AND status = 'SUSPENDED'`,
+        [id]
+      );
     }
     await logSuperAdminAudit(client, {
       superAdminId: adminId,

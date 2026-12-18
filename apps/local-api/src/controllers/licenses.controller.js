@@ -125,7 +125,10 @@ async function getCurrentLicense(req, res) {
 }
 
 async function activateLicense(req, res) {
-  const { shop_id: shopId, user_id: userId, owner_id: ownerId } = req.user;
+  const { shop_id: shopId, user_id: userId, owner_id: ownerId, role } = req.user;
+  if (role !== 'OWNER') {
+    return res.status(403).json({ error: 'Only the Shop Owner can activate or renew a license key' });
+  }
   const licenseKey = String(req.body?.license_key || '').trim().toUpperCase();
 
   if (!LICENSE_KEY_REGEX.test(licenseKey)) {
@@ -160,9 +163,23 @@ async function activateLicense(req, res) {
         throw err;
       }
 
+      const existingLicRes = await client.query(
+        `SELECT plan_type, status, expiry_date FROM licenses WHERE shop_id = $1 LIMIT 1`,
+        [shopId]
+      );
+      const existingLic = existingLicRes.rows[0] || null;
+      const isPaidRenewal =
+        existingLic &&
+        existingLic.status === 'ACTIVE' &&
+        existingLic.plan_type !== 'TRIAL_7D' &&
+        existingLic.expiry_date &&
+        new Date(existingLic.expiry_date).getTime() > Date.now();
+
       const startDate = new Date();
-      const expiryDate = new Date(startDate.getTime() + keyRow.duration_days * 24 * 60 * 60 * 1000);
+      const baseExpiryStart = isPaidRenewal ? new Date(existingLic.expiry_date) : startDate;
+      const expiryDate = new Date(baseExpiryStart.getTime() + keyRow.duration_days * 24 * 60 * 60 * 1000);
       const expiryIso = expiryDate.toISOString();
+      const historyAction = isPaidRenewal ? 'RENEWED' : 'ACTIVATED';
       const offlineHash = signOfflineLicenseToken({
         shopId,
         licenseKey,
@@ -227,8 +244,8 @@ async function activateLicense(req, res) {
       const histId = crypto.randomUUID();
       await client.query(
         `INSERT INTO license_history (id, shop_id, license_key, plan_type, duration_days, start_date, expiry_date, action, activated_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 'ACTIVATED', $8)`,
-        [histId, shopId, licenseKey, keyRow.plan_type, keyRow.duration_days, startDate.toISOString(), expiryIso, userId]
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        [histId, shopId, licenseKey, keyRow.plan_type, keyRow.duration_days, startDate.toISOString(), expiryIso, historyAction, userId]
       );
 
       const userRes = await client.query(`SELECT full_name FROM users WHERE id = $1 LIMIT 1`, [userId]);
