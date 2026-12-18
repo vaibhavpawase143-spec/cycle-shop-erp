@@ -298,36 +298,43 @@ async function run() {
     });
     assert.strictEqual(crossFirm.status, 403, 'Cross-firm template upload must return 403');
 
-    // 5. Stock & Frame No. Real-Data .xlsx Test
+    // 5. Stock & Frame No. Real-Data .xlsx Test (new column order + FRAME Qty guard + backward compat)
     const v2Ws = v2Wb.getWorksheet('Import_Data');
+    assert.strictEqual(v2Ws.getRow(1).getCell(1).value, 'Model / Variant *', 'Model / Variant * must be column A');
+    assert.ok(v2Ws.getColumn(1).width >= 48, 'Model / Variant * width must be >= 48');
+    assert.ok(v2Ws.getColumn(8).width >= 34, 'Supplier Name width must be >= 34');
+    assert.strictEqual(v2Ws.getRow(1).getCell(9).value, 'Auto: Brand', 'Auto: Brand must be column I');
+    assert.ok(!v2Ws.getCell('I3').dataValidation?.type, 'Auto: Brand must NOT have dropdown validation');
+
     const archerKey = `${seededBrand} | Keysto Archer 29 SS | 29T | Black`;
     const insaneKey = `${seededBrand} | Keysto Insane 29x2.40 SS | 29T | Blue`;
 
-    // 4 valid FRAME rows (row 1 lowercase with spaces to test trim+uppercase; row 5 blank Brand/Cat/Size auto-fill)
-    v2Ws.addRow([seededBrand, seededCat, archerKey, '29T', 'Black', 'Pune E-Wheels', 'FRAME', '  kys-arc-26-0001  ', 1, 11000, 14500, 15000]);
-    v2Ws.addRow([seededBrand, seededCat, archerKey, '29T', 'Black', 'Pune E-Wheels', 'FRAME', 'KYS-ARC-26-0002', 1, 11000, 14500, 15000]);
-    v2Ws.addRow([seededBrand, seededCat, archerKey, '29T', 'Black', 'Pune E-Wheels', 'FRAME', 'KYS-ARC-26-0003', 1, 11000, 14500, 15000]);
-    v2Ws.addRow([seededBrand, seededCat, archerKey, '29T', 'Black', 'Pune E-Wheels', 'FRAME', 'KYS-ARC-26-0004', 1, 11000, 14500, 15000]);
-    v2Ws.addRow(['', '', archerKey, '', '', 'Pune E-Wheels', 'FRAME', 'KYS-ARC-26-0006', 1, 11000, 14500, 15000]);
+    // New column order: [model_key, entry_type, frame_number, quantity, purchase_rate, selling_price, mrp, supplier_name, auto_brand, auto_category, auto_size, auto_color]
+    v2Ws.addRow([archerKey, 'FRAME', '  kys-arc-26-0001  ', 1, 11000, 14500, 15000, 'Pune E-Wheels', seededBrand, seededCat, '29T', 'Black']);
+    v2Ws.addRow([archerKey, 'FRAME', 'KYS-ARC-26-0002', 1, 11000, 14500, 15000, 'Pune E-Wheels', seededBrand, seededCat, '29T', 'Black']);
+    v2Ws.addRow([archerKey, 'FRAME', 'KYS-ARC-26-0003', 1, 11000, 14500, 15000, 'Pune E-Wheels', seededBrand, seededCat, '29T', 'Black']);
+    v2Ws.addRow([archerKey, 'FRAME', 'KYS-ARC-26-0004', 1, 11000, 14500, 15000, 'Pune E-Wheels', seededBrand, seededCat, '29T', 'Black']);
+    v2Ws.addRow([archerKey, 'FRAME', 'KYS-ARC-26-0006', '', 11000, 14500, 15000, 'Pune E-Wheels', '', '', '', '']);
     // 2 valid BULK rows (6 + 2)
-    v2Ws.addRow([seededBrand, seededCat, archerKey, '29T', 'Black', 'Pune E-Wheels', 'BULK', '', 6, 11000, 14500, 15000]);
-    v2Ws.addRow([seededBrand, seededCat, insaneKey, '29T', 'Blue', 'Pune E-Wheels', 'BULK', '', 2, 12500, 16500, 17000]);
+    v2Ws.addRow([archerKey, 'BULK', '', 6, 11000, 14500, 15000, 'Pune E-Wheels', seededBrand, seededCat, '29T', 'Black']);
+    v2Ws.addRow([insaneKey, 'BULK', '', 2, 12500, 16500, 17000, 'Pune E-Wheels', seededBrand, seededCat, '29T', 'Blue']);
     // Error rows:
-    v2Ws.addRow([seededBrand, seededCat, archerKey, '29T', 'Black', '', 'FRAME', 'KYS-ARC-26-0001', 1, 11000, 14500, 15000]); // dup in file
-    v2Ws.addRow([seededBrand, seededCat, archerKey, '24T', 'Black', '', 'FRAME', 'KYS-ARC-26-0005', 1, 11000, 14500, 15000]); // size mismatch
-    v2Ws.addRow(['Avon', 'Electric Cycles (E-Cycles)', archerKey, '16T', 'Black', '', 'FRAME', 'KYS-ARC-26-0007', 1, 11000, 14500, 15000]); // 3-way mismatch + matched_variant check
-    v2Ws.addRow([seededBrand, seededCat, archerKey, '29T', 'Black', '', 'BULK', '', 0, 11000, 14500, 15000]); // invalid qty 0
-    v2Ws.addRow([seededBrand, seededCat, archerKey, '29T', 'Black', '', 'BULK', '', -3, 11000, 14500, 15000]); // invalid qty -3
-    v2Ws.addRow([seededBrand, seededCat, archerKey, '29T', 'Black', '', 'FRAME', '=SUM(1+1)', 0, 0, 0, 0]); // formula injection + bad purchase rate
+    v2Ws.addRow([archerKey, 'FRAME', 'KYS-ARC-26-0001', 1, 11000, 14500, 15000, '', seededBrand, seededCat, '29T', 'Black']); // dup in file
+    v2Ws.addRow([archerKey, 'FRAME', 'KYS-ARC-26-0005', 1, 11000, 14500, 15000, '', seededBrand, seededCat, '24T', 'Black']); // size mismatch
+    v2Ws.addRow([archerKey, 'FRAME', 'KYS-ARC-26-0007', 1, 11000, 14500, 15000, '', 'Avon', 'Electric Cycles (E-Cycles)', '16T', 'Black']); // 3-way mismatch
+    v2Ws.addRow([archerKey, 'FRAME', '2', 20, 11000, 14500, 15000, '', seededBrand, seededCat, '29T', 'Black']); // FRAME with Qty=20 -> MUST reject + suggest_switch_to_bulk
+    v2Ws.addRow([archerKey, 'BULK', '', 0, 11000, 14500, 15000, '', seededBrand, seededCat, '29T', 'Black']); // invalid qty 0
+    v2Ws.addRow([archerKey, 'BULK', '', -3, 11000, 14500, 15000, '', seededBrand, seededCat, '29T', 'Black']); // invalid qty -3
+    v2Ws.addRow([archerKey, 'FRAME', '=SUM(1+1)', 0, 0, 0, 0, '', seededBrand, seededCat, '29T', 'Black']); // formula injection + bad purchase rate
 
     const stockBuf = Buffer.from(await v2Wb.xlsx.writeBuffer());
     const stockPreview = await uploadXlsx('/bulk-import/STOCK/preview', { buffer: stockBuf, headers: authA });
     assert.strictEqual(stockPreview.status, 200);
     assert.strictEqual(stockPreview.data.counts.valid, 7, `Expected 7 valid stock rows, got ${JSON.stringify(stockPreview.data.counts)}`);
-    assert.strictEqual(stockPreview.data.counts.error, 6, `Expected 6 error stock rows, got ${JSON.stringify(stockPreview.data.counts)}`);
+    assert.strictEqual(stockPreview.data.counts.error, 7, `Expected 7 error stock rows, got ${JSON.stringify(stockPreview.data.counts)}`);
 
     const blankAutoFillRow = stockPreview.data.rows[4];
-    assert.strictEqual(blankAutoFillRow.status, 'VALID', 'Blank Brand/Category/Size with valid Model/Variant must auto-fill as VALID');
+    assert.strictEqual(blankAutoFillRow.status, 'VALID', 'Blank Auto: Brand/Category/Size with valid Model/Variant must auto-fill as VALID');
     assert.strictEqual(blankAutoFillRow.normalized.brand, seededBrand);
     assert.strictEqual(blankAutoFillRow.normalized.size, '29T');
 
@@ -338,6 +345,45 @@ async function run() {
     assert.strictEqual(threeWayMismatchRow.matched_variant?.brand, seededBrand);
     assert.strictEqual(threeWayMismatchRow.matched_variant?.category, seededCat);
     assert.strictEqual(threeWayMismatchRow.matched_variant?.size, '29T');
+
+    const frameQty20Row = stockPreview.data.rows[10];
+    assert.strictEqual(frameQty20Row.status, 'ERROR', 'FRAME with Qty=20 must NOT silently coerce to 1');
+    assert.strictEqual(frameQty20Row.suggest_switch_to_bulk, true);
+    assert.strictEqual(frameQty20Row.normalized.quantity, 20);
+    assert.ok(frameQty20Row.errors.some((e) => e.includes('Entry Type is FRAME but Qty is 20')));
+
+    // Backward compatibility: old column-order template (Brand, Category, Model, Size...) + BULK Qty=20 test
+    const oldOrderPreview = await requestRaw(
+      'POST',
+      '/bulk-import/STOCK/preview',
+      {
+        rows: [
+          {
+            Brand: seededBrand,
+            Category: seededCat,
+            'Model / Variant *': insaneKey,
+            Size: '29T',
+            Color: 'Blue',
+            'Entry Type *': 'BULK',
+            'Frame No.': '',
+            Qty: 20,
+            'Purchase Rate *': 12500,
+          },
+        ],
+        skip_sample_rows: false,
+      },
+      authA
+    );
+    assert.strictEqual(oldOrderPreview.status, 200);
+    assert.strictEqual(oldOrderPreview.data.counts.valid, 1);
+    const bulk20Commit = await requestRaw(
+      'POST',
+      '/bulk-import/STOCK/commit',
+      { rows: oldOrderPreview.data.rows },
+      authA
+    );
+    assert.strictEqual(bulk20Commit.status, 201);
+    assert.strictEqual(bulk20Commit.data.inserted_count, 20, 'BULK Qty=20 must import 20 into bulk_qty');
 
     const stockCommit = await requestRaw(
       'POST',
@@ -425,7 +471,7 @@ async function run() {
     const dbDupWb = new ExcelJS.Workbook();
     await dbDupWb.xlsx.load(stockTplV2.buffer);
     const dbDupWs = dbDupWb.getWorksheet('Import_Data');
-    dbDupWs.addRow([seededBrand, seededCat, archerKey, '29T', 'Black', '', 'FRAME', 'KYS-ARC-26-0002', 1, 11000, 14500, 15000]);
+    dbDupWs.addRow([archerKey, 'FRAME', 'KYS-ARC-26-0002', 1, 11000, 14500, 15000, '', seededBrand, seededCat, '29T', 'Black']);
     const dbDupPreview = await uploadXlsx('/bulk-import/STOCK/preview', {
       buffer: Buffer.from(await dbDupWb.xlsx.writeBuffer()),
       headers: authA,

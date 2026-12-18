@@ -47,7 +47,7 @@ function normalizeHeaderKey(h) {
     .replace(/[*₹%.]+/g, '')
     .trim()
     .toLowerCase()
-    .replace(/[\s/()-]+/g, '_')
+    .replace(/[:\s/()-]+/g, '_')
     .replace(/_+/g, '_')
     .replace(/^_|_$/g, '');
 }
@@ -107,6 +107,10 @@ const HEADER_ALIASES = {
   model_variant: 'model_key',
   model_key: 'model_key',
   cycle_model_or_sku: 'model_key',
+  auto_brand: 'brand',
+  auto_category: 'category',
+  auto_size: 'size',
+  auto_color: 'color',
   sku: 'sku',
   entry_type: 'entry_type',
   frame_no: 'frame_number',
@@ -271,18 +275,18 @@ function getModuleColumns(moduleName) {
       ];
     case 'STOCK':
       return [
-        { key: 'brand', header: 'Brand', required: false, width: 18 },
-        { key: 'category', header: 'Category', required: false, width: 18 },
-        { key: 'model_key', header: 'Model / Variant *', required: true, width: 34 },
-        { key: 'size', header: 'Size', required: false, width: 12 },
-        { key: 'color', header: 'Color', required: false, width: 14 },
-        { key: 'supplier_name', header: 'Supplier Name', required: false, width: 24 },
+        { key: 'model_key', header: 'Model / Variant *', required: true, width: 48 },
         { key: 'entry_type', header: 'Entry Type *', required: true, width: 14 },
         { key: 'frame_number', header: 'Frame No.', required: false, width: 22 },
         { key: 'quantity', header: 'Qty', required: false, width: 10 },
-        { key: 'purchase_rate', header: 'Purchase Rate *', required: true, width: 16 },
-        { key: 'selling_price', header: 'Selling Price', required: false, width: 16 },
-        { key: 'mrp', header: 'MRP', required: false, width: 14 },
+        { key: 'purchase_rate', header: 'Purchase Rate *', required: true, width: 15 },
+        { key: 'selling_price', header: 'Selling Price', required: false, width: 14 },
+        { key: 'mrp', header: 'MRP', required: false, width: 12 },
+        { key: 'supplier_name', header: 'Supplier Name', required: false, width: 34 },
+        { key: 'brand', header: 'Auto: Brand', required: false, width: 18 },
+        { key: 'category', header: 'Auto: Category', required: false, width: 20 },
+        { key: 'size', header: 'Auto: Size', required: false, width: 12 },
+        { key: 'color', header: 'Auto: Color', required: false, width: 14 },
       ];
     case 'CUSTOMERS':
       return [
@@ -467,7 +471,14 @@ async function generateTemplateWorkbook(shopId, firmId, moduleName) {
   wsReadme.addRow(['Red Columns (*)', 'Compulsory fields. Rows missing required red columns will be rejected cleanly.']);
   wsReadme.addRow(['Grey Columns', 'Optional fields. For Suppliers, ONLY Branch Name and Opening Payable are optional.']);
   wsReadme.addRow(['Formats', 'GSTIN: 15-char (27AAXPT1234A1Z5) | IFSC: AAAA0XXXXXX | Udyam: UDYAM-MH-01-0001234 | Mobile: 10 digits']);
-  wsReadme.addRow(['Stock Entry Types', 'FRAME = serialized cycle with unique Frame No. (Qty=1) | BULK = non-serialized SKD qty (Qty >= 1)']);
+  wsReadme.addRow([
+    'Stock Entry Types',
+    'For 20 box/bulk cycles without frame numbers -> pick BULK and enter Qty=20 (leave Frame No. blank). For 20 serialized cycles -> pick FRAME and add 1 row per Frame No.',
+  ]);
+  wsReadme.addRow([
+    'Auto-Filled Columns',
+    'Auto: Brand, Auto: Category, Auto: Size, Auto: Color on the right are auto-filled from Model / Variant — do not edit.',
+  ]);
   wsReadme.addRow(['Hidden Sheets', 'Do NOT modify or delete _Lookups or _Meta sheets; they power live dropdowns & firm verification.']);
 
   // Define workbook-level Named Ranges so ExcelJS writes standard OOXML <dataValidations> (zero x14 warnings)
@@ -520,30 +531,25 @@ async function generateTemplateWorkbook(shopId, firmId, moduleName) {
     bindDropdown('color', 'Colors');
     bindDropdown('gst_rate', 'GST_Slabs');
   } else if (upper === 'STOCK') {
-    bindDropdown('brand', 'Brands');
-    bindDropdown('category', 'Categories');
     bindDropdown('model_key', 'Model_Keys');
-    bindDropdown('size', 'Sizes');
-    bindDropdown('color', 'Colors');
-    bindDropdown('supplier_name', 'Suppliers');
     bindDropdown('entry_type', 'Entry_Types');
+    bindDropdown('supplier_name', 'Suppliers');
+    const autoColIndices = [
+      { col: 9, def: 'LookupModelBrands' },
+      { col: 10, def: 'LookupModelCategories' },
+      { col: 11, def: 'LookupModelSizes' },
+      { col: 12, def: 'LookupModelColors' },
+    ];
     for (let r = 3; r <= 200; r += 1) {
-      wsData.getCell(r, 1).value = {
-        formula: `IFERROR(INDEX(LookupModelBrands, MATCH($C${r}, LookupModelKeys, 0)), "")`,
-        result: '',
-      };
-      wsData.getCell(r, 2).value = {
-        formula: `IFERROR(INDEX(LookupModelCategories, MATCH($C${r}, LookupModelKeys, 0)), "")`,
-        result: '',
-      };
-      wsData.getCell(r, 4).value = {
-        formula: `IFERROR(INDEX(LookupModelSizes, MATCH($C${r}, LookupModelKeys, 0)), "")`,
-        result: '',
-      };
-      wsData.getCell(r, 5).value = {
-        formula: `IFERROR(INDEX(LookupModelColors, MATCH($C${r}, LookupModelKeys, 0)), "")`,
-        result: '',
-      };
+      for (const ac of autoColIndices) {
+        const cell = wsData.getCell(r, ac.col);
+        cell.value = {
+          formula: `IFERROR(INDEX(${ac.def}, MATCH($A${r}, LookupModelKeys, 0)), "")`,
+          result: '',
+        };
+        cell.font = { italic: true, color: { argb: 'FF64748B' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+      }
     }
   } else if (upper === 'CUSTOMERS') {
     bindDropdown('customer_type', 'Customer_Types');
@@ -863,7 +869,19 @@ async function validateRowsForModule(client, shopId, snap, moduleName, mappedRow
       }
 
       let qty = 1;
+      let suggestSwitchToBulk = false;
+      const warnings = [];
       if (entryType === 'FRAME') {
+        const qNum = rawQty !== '' ? Number(rawQty) : 1;
+        if (rawQty !== '' && Number.isFinite(qNum) && qNum > 1) {
+          errors.push(
+            `Entry Type is FRAME but Qty is ${qNum}. For ${qNum} bulk cycles without frame numbers, switch Entry Type to BULK (clear Frame No.). For individual frames, add ${qNum} separate rows with Qty = 1`
+          );
+          suggestSwitchToBulk = true;
+          qty = qNum;
+        } else if (rawQty !== '' && (!Number.isInteger(qNum) || qNum <= 0)) {
+          errors.push('Qty for Entry Type = FRAME must be 1 (or leave blank)');
+        }
         if (!frameNo) {
           errors.push('Frame No. is required for Entry Type = FRAME');
         } else if (seenKeys.has(frameNo)) {
@@ -874,6 +892,9 @@ async function validateRowsForModule(client, shopId, snap, moduleName, mappedRow
           seenKeys.add(frameNo);
         }
       } else if (entryType === 'BULK') {
+        if (frameNo) {
+          warnings.push(`Frame No. "${frameNo}" ignored because Entry Type = BULK`);
+        }
         const qNum = Number(rawQty);
         if (!rawQty || !Number.isInteger(qNum) || qNum <= 0) {
           errors.push('Qty must be a positive whole number (>= 1) for Entry Type = BULK');
@@ -905,6 +926,8 @@ async function validateRowsForModule(client, shopId, snap, moduleName, mappedRow
         row_number: i + 1,
         status: errors.length === 0 ? 'VALID' : isDupDb ? 'DUPLICATE' : 'ERROR',
         errors,
+        warnings,
+        suggest_switch_to_bulk: suggestSwitchToBulk,
         normalized: norm,
         matched_variant: matchedVariant
           ? {

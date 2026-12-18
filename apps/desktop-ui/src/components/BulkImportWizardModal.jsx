@@ -151,6 +151,62 @@ export default function BulkImportWizardModal({ open, onClose, moduleName, title
     handleRevalidateEdited(nextRows);
   };
 
+  const handleFixAllFromModel = () => {
+    const nextRows = editableRows.map((r) => {
+      const mv = r.matched_variant;
+      const n = r.normalized || {};
+      const hasMismatch =
+        mv &&
+        ((n.brand && mv.brand && n.brand.toLowerCase() !== mv.brand.toLowerCase()) ||
+          (n.category && mv.category && n.category.toLowerCase() !== mv.category.toLowerCase()) ||
+          (n.size && mv.size && n.size.toLowerCase() !== mv.size.toLowerCase()));
+      if (!hasMismatch) return r;
+      return {
+        ...r,
+        normalized: {
+          ...n,
+          brand: mv.brand,
+          category: mv.category,
+          size: mv.size,
+          color: mv.color || n.color || 'Standard',
+        },
+        raw: {
+          ...r.raw,
+          brand: mv.brand,
+          category: mv.category,
+          size: mv.size,
+          color: mv.color || r.raw?.color || 'Standard',
+        },
+      };
+    });
+    setEditableRows(nextRows);
+    handleRevalidateEdited(nextRows);
+  };
+
+  const handleSwitchToBulk = (rowIdx) => {
+    const nextRows = editableRows.map((r, idx) =>
+      idx === rowIdx
+        ? {
+            ...r,
+            normalized: {
+              ...r.normalized,
+              entry_type: 'BULK',
+              frame_number: '',
+              quantity: r.normalized?.quantity || r.raw?.quantity || 1,
+            },
+            raw: {
+              ...r.raw,
+              entry_type: 'BULK',
+              frame_number: '',
+              quantity: r.normalized?.quantity || r.raw?.quantity || 1,
+            },
+          }
+        : r
+    );
+    setEditableRows(nextRows);
+    handleRevalidateEdited(nextRows);
+  };
+
   const handleCommitValidOnly = async () => {
     setBusy(true);
     setError('');
@@ -364,6 +420,26 @@ export default function BulkImportWizardModal({ open, onClose, moduleName, title
                     <option value="UPDATE_EMPTY">Duplicates: Update Empty Fields</option>
                     <option value="OVERWRITE">Duplicates: Overwrite</option>
                   </select>
+                  {moduleName === 'STOCK' &&
+                    editableRows.some((r) => {
+                      const mv = r.matched_variant;
+                      const n = r.normalized || {};
+                      return (
+                        mv &&
+                        ((n.brand && mv.brand && n.brand.toLowerCase() !== mv.brand.toLowerCase()) ||
+                          (n.category && mv.category && n.category.toLowerCase() !== mv.category.toLowerCase()) ||
+                          (n.size && mv.size && n.size.toLowerCase() !== mv.size.toLowerCase()))
+                      );
+                    }) && (
+                      <button
+                        type="button"
+                        onClick={handleFixAllFromModel}
+                        disabled={busy}
+                        className="rounded-lg bg-emerald-600 px-2.5 py-1 font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+                      >
+                        Fix All from Model
+                      </button>
+                    )}
                   <button
                     type="button"
                     onClick={handleRevalidateEdited}
@@ -392,7 +468,7 @@ export default function BulkImportWizardModal({ open, onClose, moduleName, title
                       </th>
                       <th className="py-2 px-2.5">
                         {moduleName === 'STOCK'
-                          ? 'Frame No. / Qty'
+                          ? 'Entry Type / Frame No. / Qty'
                           : moduleName === 'SUPPLIERS'
                           ? 'GSTIN / Mobile'
                           : moduleName === 'MASTERS'
@@ -540,11 +616,47 @@ export default function BulkImportWizardModal({ open, onClose, moduleName, title
                             )}
                           </td>
                           <td className="py-1.5 px-2.5 align-top">
-                            <input
-                              value={n[detailField] ?? ''}
-                              onChange={(e) => handleInlineCellEdit(idx, detailField, e.target.value)}
-                              className="w-full rounded border border-slate-300 px-2 py-1 text-xs bg-white font-mono"
-                            />
+                            {moduleName === 'STOCK' ? (
+                              <div className="space-y-1 min-w-[210px]">
+                                <div className="grid grid-cols-[88px_1fr_64px] gap-1">
+                                  <select
+                                    value={n.entry_type || 'FRAME'}
+                                    onChange={(e) => handleInlineCellEdit(idx, 'entry_type', e.target.value)}
+                                    title="Entry Type"
+                                    className="rounded border border-slate-300 px-1.5 py-1 text-xs bg-white font-semibold"
+                                  >
+                                    <option value="FRAME">FRAME</option>
+                                    <option value="BULK">BULK</option>
+                                  </select>
+                                  <input
+                                    value={n.frame_number ?? ''}
+                                    onChange={(e) => handleInlineCellEdit(idx, 'frame_number', e.target.value)}
+                                    placeholder={n.entry_type === 'BULK' ? '(blank)' : 'Frame No.'}
+                                    title="Frame No."
+                                    className="w-full rounded border border-slate-300 px-2 py-1 text-xs bg-white font-mono"
+                                  />
+                                  <input
+                                    type="number"
+                                    min="1"
+                                    value={n.quantity ?? ''}
+                                    onChange={(e) => handleInlineCellEdit(idx, 'quantity', e.target.value)}
+                                    placeholder="Qty"
+                                    title="Qty"
+                                    className={`w-full rounded border px-1.5 py-1 text-xs bg-white font-mono ${
+                                      r.suggest_switch_to_bulk
+                                        ? 'border-rose-400 text-rose-700 font-bold'
+                                        : 'border-slate-300'
+                                    }`}
+                                  />
+                                </div>
+                              </div>
+                            ) : (
+                              <input
+                                value={n[detailField] ?? ''}
+                                onChange={(e) => handleInlineCellEdit(idx, detailField, e.target.value)}
+                                className="w-full rounded border border-slate-300 px-2 py-1 text-xs bg-white font-mono"
+                              />
+                            )}
                           </td>
                           <td className="py-1.5 px-2.5 text-[11px] align-top">
                             {Array.isArray(r.errors) && r.errors.length > 0 ? (
@@ -554,16 +666,28 @@ export default function BulkImportWizardModal({ open, onClose, moduleName, title
                                     <li key={eIdx}>{msg}</li>
                                   ))}
                                 </ul>
-                                {hasVariantMismatch && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleFixFromModel(idx, mv)}
-                                    disabled={busy}
-                                    className="inline-flex items-center rounded-md bg-emerald-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-emerald-700 cursor-pointer"
-                                  >
-                                    Fix from Model
-                                  </button>
-                                )}
+                                <div className="flex flex-wrap gap-1.5">
+                                  {r.suggest_switch_to_bulk && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleSwitchToBulk(idx)}
+                                      disabled={busy}
+                                      className="inline-flex items-center rounded-md bg-blue-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-blue-700 cursor-pointer"
+                                    >
+                                      Switch to BULK
+                                    </button>
+                                  )}
+                                  {hasVariantMismatch && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleFixFromModel(idx, mv)}
+                                      disabled={busy}
+                                      className="inline-flex items-center rounded-md bg-emerald-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+                                    >
+                                      Fix from Model
+                                    </button>
+                                  )}
+                                </div>
                               </div>
                             ) : Array.isArray(r.warnings) && r.warnings.length > 0 ? (
                               <span className="text-amber-700 font-semibold">Warning: {r.warnings.join('; ')}</span>
