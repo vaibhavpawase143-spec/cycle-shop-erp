@@ -380,14 +380,64 @@ async function run() {
     );
     assert.strictEqual(oversell.status, 400, 'Over-sell without allow_backorder must return 400');
 
-    // 7. Close FY 2026-27 -> Read-Only enforcement on 2026-27 -> Soft Unlock
+    // 7. Audit Pack on real DB tables + Owner role check + Staff 403 + Close & Soft-Unlock
+    const meRes = await requestJson('GET', '/auth/me', null, authA);
+    assert.strictEqual(meRes.status, 200);
+    assert.strictEqual(String(meRes.data.user?.role || '').toUpperCase(), 'OWNER', 'Owner /me must have user.role=OWNER');
+
+    const auditPackRes = await requestJson('GET', `/financial-years/${fy2627Id}/audit-pack`, null, authA);
+    assert.strictEqual(auditPackRes.status, 200, `Audit Pack failed: ${JSON.stringify(auditPackRes.data)}`);
+    assert.ok(Array.isArray(auditPackRes.data.sales_register) && auditPackRes.data.sales_register.length >= 2);
+    assert.ok(auditPackRes.data.sales_register[0].gst_amount !== undefined, 'Audit pack sales_register must include computed gst_amount');
+    assert.ok(Array.isArray(auditPackRes.data.purchase_register) && auditPackRes.data.purchase_register.length >= 2);
+
+    // Create a Staff user and verify Staff is blocked (403) on close & soft-unlock
+    const staffUsername = `staff_${Date.now()}`;
+    const staffCreate = await requestJson(
+      'POST',
+      '/staff',
+      { full_name: 'QA Staff', username: staffUsername, password: 'StaffPass@123', role_name: 'STAFF' },
+      authA
+    );
+    if (staffCreate.status === 201) {
+      const staffLogin = await requestJson('POST', '/auth/login', {
+        username: staffUsername,
+        password: 'StaffPass@123',
+      });
+      if (staffLogin.status === 200 && staffLogin.data.token) {
+        const authStaff = { Authorization: `Bearer ${staffLogin.data.token}` };
+        const staffClose = await requestJson(
+          'POST',
+          `/financial-years/${fy2627Id}/close`,
+          { owner_password: 'StaffPass@123' },
+          authStaff
+        );
+        assert.strictEqual(staffClose.status, 403, 'Staff must be blocked (403) from closing FY');
+        const staffUnlock = await requestJson(
+          'POST',
+          `/financial-years/${fy2627Id}/soft-unlock`,
+          { owner_password: 'StaffPass@123', unlock: true },
+          authStaff
+        );
+        assert.strictEqual(staffUnlock.status, 403, 'Staff must be blocked (403) from soft-unlocking FY');
+      }
+    }
+
+    const ownerPass = tA.data.credentials?.password || tA.data.password || 'Demo@1234';
+    const badCloseRes = await requestJson(
+      'POST',
+      `/financial-years/${fy2627Id}/close`,
+      { owner_password: 'WrongPassword!1', next_code: '27-28' },
+      authA
+    );
+    assert.strictEqual(badCloseRes.status, 401, 'Wrong Owner password on close must return 401');
+
     const closeRes = await requestJson(
       'POST',
       `/financial-years/${fy2627Id}/close`,
-      { owner_password: tA.data.credentials?.password || 'Demo@1234', next_fy_code: '2027-28' },
+      { owner_password: ownerPass, next_code: '27-28' },
       authA
     );
-    // Note: trial credentials may vary; if password mismatch (401), skip close/unlock check gracefully
     if (closeRes.status === 200) {
       const blockedWrite = await requestJson(
         'POST',
@@ -400,6 +450,14 @@ async function run() {
         { ...authA, 'X-Financial-Year-Id': fy2627Id }
       );
       assert.strictEqual(blockedWrite.status, 403, 'Writing to closed FY must return 403');
+
+      const unlockRes = await requestJson(
+        'POST',
+        `/financial-years/${fy2627Id}/soft-unlock`,
+        { owner_password: ownerPass, unlock: true, reason: 'CA audit check' },
+        authA
+      );
+      assert.strictEqual(unlockRes.status, 200, `Owner soft-unlock failed: ${JSON.stringify(unlockRes.data)}`);
     }
 
     console.log('ALL FY + SUPPLIER DOCS + UNIFIED STOCK TESTS PASSED!');

@@ -19,7 +19,8 @@ export default function FyClosingModal({ open, onClose }) {
   if (!open) return null;
 
   const targetFy = selectedFy || activeFy;
-  const isOwner = authUser?.role === 'SHOP_OWNER';
+  const roleStr = String(authUser?.user?.role || authUser?.role || authUser?.access?.role || '').toUpperCase();
+  const isOwner = Boolean(authUser?.access?.isOwner || ['OWNER', 'SHOP_OWNER'].includes(roleStr));
 
   const handleCloseFy = async (e) => {
     e.preventDefault();
@@ -28,6 +29,8 @@ export default function FyClosingModal({ open, onClose }) {
     try {
       const { data } = await apiClient.post(`/financial-years/${targetFy.id}/close`, {
         owner_password: ownerPassword,
+        current_password: ownerPassword,
+        next_code: nextFyCode || undefined,
         next_fy_code: nextFyCode || undefined,
         next_start_date: nextStartDate || undefined,
         next_end_date: nextEndDate || undefined,
@@ -54,6 +57,7 @@ export default function FyClosingModal({ open, onClose }) {
     try {
       await apiClient.post(`/financial-years/${targetFy.id}/soft-unlock`, {
         owner_password: ownerPassword,
+        current_password: ownerPassword,
         unlock,
         reason: unlockReason || 'Owner audit adjustment',
       });

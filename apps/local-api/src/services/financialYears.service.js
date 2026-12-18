@@ -2,6 +2,7 @@ const bcrypt = require('bcryptjs');
 const { withShopRls } = require('../middleware/authRls');
 const { createEncryptedDatabaseSnapshot } = require('../db/safetyBackup');
 const { recordAuditLog } = require('../utils/auditLogger');
+const { getUserAccessContext } = require('../utils/schemaHelpers');
 
 function getDefaultIndianFyBounds(refDate = new Date()) {
   const istStr = refDate.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
@@ -149,14 +150,21 @@ async function closeAndCarryForwardFy(shopId, userId, fyId, payload = {}) {
   }
 
   return withShopRls(shopId, async (client) => {
-    const roleCheck = await client.query(
-      `SELECT role FROM user_shop_access WHERE user_id = $1 AND shop_id = $2 LIMIT 1`,
-      [userId, shopId]
-    );
-    if (roleCheck.rows[0]?.role !== 'SHOP_OWNER') {
+    const access = await getUserAccessContext(client, userId);
+    if (!access.isOwner) {
       const err = new Error('Only Shop Owner can close a Financial Year');
       err.statusCode = 403;
       throw err;
+    }
+    const rawPass = payload.owner_password || payload.current_password;
+    if (rawPass !== undefined) {
+      const uRes = await client.query(`SELECT password_hash FROM users WHERE id = $1 LIMIT 1`, [userId]);
+      const valid = await bcrypt.compare(String(rawPass || ''), uRes.rows[0]?.password_hash || '');
+      if (!valid) {
+        const err = new Error('Invalid Owner password');
+        err.statusCode = 401;
+        throw err;
+      }
     }
 
     const curRes = await client.query(
@@ -279,22 +287,20 @@ async function closeAndCarryForwardFy(shopId, userId, fyId, payload = {}) {
   });
 }
 
-async function softUnlockFy(shopId, userId, fyId, { current_password, minutes = 30, reason = '' }) {
+async function softUnlockFy(shopId, userId, fyId, { current_password, owner_password, unlock = true, minutes = 30, reason = '' }) {
   return withShopRls(shopId, async (client) => {
-    const userRes = await client.query(
-      `SELECT u.id, u.password_hash, usa.role
-       FROM users u
-       JOIN user_shop_access usa ON usa.user_id = u.id AND usa.shop_id = $2
-       WHERE u.id = $1 LIMIT 1`,
-      [userId, shopId]
-    );
-    const u = userRes.rows[0];
-    if (!u || u.role !== 'SHOP_OWNER') {
+    const access = await getUserAccessContext(client, userId);
+    if (!access.isOwner) {
       const err = new Error('Only Shop Owner can unlock a closed Financial Year');
       err.statusCode = 403;
       throw err;
     }
-    const valid = await bcrypt.compare(String(current_password || ''), u.password_hash || '');
+    const userRes = await client.query(
+      `SELECT id, password_hash FROM users WHERE id = $1 LIMIT 1`,
+      [userId]
+    );
+    const u = userRes.rows[0];
+    const valid = await bcrypt.compare(String(owner_password || current_password || ''), u?.password_hash || '');
     if (!valid) {
       const err = new Error('Invalid Owner password / PIN');
       err.statusCode = 401;
@@ -303,10 +309,11 @@ async function softUnlockFy(shopId, userId, fyId, { current_password, minutes = 
     const mins = Math.min(240, Math.max(5, Number(minutes) || 30));
     const upd = await client.query(
       `UPDATE financial_years
-       SET soft_unlock_until = NOW() + ($3 * INTERVAL '1 minute'), updated_at = NOW()
+       SET soft_unlock_until = CASE WHEN $4 THEN NOW() + ($3 * INTERVAL '1 minute') ELSE NULL END,
+           updated_at = NOW()
        WHERE id = $1 AND shop_id = $2
        RETURNING id, label, code, soft_unlock_until`,
-      [fyId, shopId, mins]
+      [fyId, shopId, mins, Boolean(unlock)]
     );
     if (upd.rows.length === 0) {
       const err = new Error('Financial year not found');
@@ -341,23 +348,34 @@ async function getFyAuditPack(shopId, fyId) {
     const fy = fyRes.rows[0];
     const [sales, purchases, customers, suppliers] = await Promise.all([
       client.query(
-        `SELECT invoice_no, invoice_date::text AS invoice_date, invoice_type, billing_mode,
-                taxable_amount, gst_amount, grand_total, paid_amount, payment_status, status
+        `SELECT COALESCE(invoice_no, invoice_number) AS invoice_no,
+                invoice_date::text AS invoice_date, invoice_type, billing_mode,
+                taxable_amount,
+                cgst_amount, sgst_amount, igst_amount,
+                (COALESCE(cgst_amount, 0) + COALESCE(sgst_amount, 0) + COALESCE(igst_amount, 0))::numeric(14,2) AS gst_amount,
+                COALESCE(grand_total, total_amount) AS grand_total,
+                paid_amount, payment_status, status
          FROM sales_invoices
          WHERE shop_id = $1 AND (financial_year_id = $2 OR (invoice_date::date BETWEEN $3::date AND $4::date))
          ORDER BY invoice_date ASC`,
         [shopId, fyId, fy.start_date, fy.end_date]
       ),
       client.query(
-        `SELECT internal_pur_no, invoice_number, invoice_date::text AS invoice_date, due_date::text AS due_date,
-                total_amount, paid_amount, payment_status
+        `SELECT internal_pur_no, invoice_number,
+                COALESCE(invoice_date, purchase_date::date)::text AS invoice_date,
+                due_date::text AS due_date,
+                COALESCE(grand_total, total_amount) AS total_amount,
+                paid_amount, payment_status
          FROM purchases
          WHERE shop_id = $1 AND (financial_year_id = $2 OR (COALESCE(invoice_date, purchase_date::date) BETWEEN $3::date AND $4::date))
          ORDER BY invoice_date ASC`,
         [shopId, fyId, fy.start_date, fy.end_date]
       ),
       client.query(
-        `SELECT full_name, mobile, current_balance, advance_balance FROM customers WHERE shop_id = $1 ORDER BY full_name ASC`,
+        `SELECT COALESCE(full_name, name) AS full_name,
+                COALESCE(mobile, phone) AS mobile,
+                current_balance, advance_balance
+         FROM customers WHERE shop_id = $1 ORDER BY full_name ASC`,
         [shopId]
       ),
       client.query(
