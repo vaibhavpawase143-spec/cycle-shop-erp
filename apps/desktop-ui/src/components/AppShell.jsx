@@ -946,7 +946,7 @@ export default function AppShell({ children }) {
             {locale.common.trialDemo} ({licenseInfo?.days_remaining ?? trialDays} {locale.common.daysLeft}). {locale.common.trialExplore}
           </span>
           <Link
-            to="/license"
+            to="/register?mode=upgrade"
             className="rounded bg-white text-indigo-700 px-3 py-1 font-bold hover:bg-indigo-50"
           >
             {locale.common.registerShop}

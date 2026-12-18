@@ -152,6 +152,7 @@ async function register(req, res) {
     gstin = '',
     state,
     password,
+    license_key = '',
   } = req.body || {};
 
   const cleanOwnerName = String(ownerName || '').trim();
@@ -160,6 +161,11 @@ async function register(req, res) {
   const cleanShopName = String(shopName || '').trim();
   const cleanState = String(state || '').trim();
   const cleanGstin = String(gstin || '').trim().toUpperCase();
+  const cleanLicenseKey = String(license_key || '').trim().toUpperCase();
+
+  if (cleanLicenseKey && !/^CPRO-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(cleanLicenseKey)) {
+    return res.status(400).json({ error: 'Invalid license key format (expected CPRO-XXXX-XXXX-XXXX)' });
+  }
 
   if (!cleanOwnerName || !cleanMobile || !cleanShopName || !cleanState || !password) {
     return res.status(400).json({ error: 'All required onboarding fields must be provided' });
@@ -287,14 +293,90 @@ async function register(req, res) {
       [accountId, shopId, firmId]
     );
 
-    // 10. Create 7-day free trial license
-    const licenseRes = await client.query(
-      `INSERT INTO licenses (id, owner_id, shop_id, plan_name, status, trial_starts_at, trial_ends_at)
-       VALUES ($1, $2, $3, 'TRIAL_7_DAY', 'TRIAL', NOW(), NOW() + INTERVAL '7 days')
-       RETURNING id, plan_name, status, trial_starts_at, trial_ends_at`,
-      [licenseId, ownerId, shopId]
-    );
-    const license = licenseRes.rows[0];
+    // 10. Create License (Active Paid License if license_key provided, else 7-Day Free Trial)
+    let license;
+    if (cleanLicenseKey) {
+      const poolRes = await client.query(
+        `SELECT * FROM license_key_pool WHERE license_key = $1 FOR UPDATE`,
+        [cleanLicenseKey]
+      );
+      if (poolRes.rows.length === 0) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'License key not found' });
+      }
+      const keyRow = poolRes.rows[0];
+      if (keyRow.is_revoked) {
+        await client.query('ROLLBACK');
+        return res.status(403).json({ error: 'This license key has been revoked by Super Admin' });
+      }
+      if (keyRow.is_redeemed) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({ error: 'This license key has already been redeemed' });
+      }
+      if (keyRow.target_shop_id) {
+        await client.query('ROLLBACK');
+        return res.status(403).json({ error: 'This license key was issued for a different shop' });
+      }
+
+      const startDate = new Date();
+      const expiryDate = new Date(startDate.getTime() + keyRow.duration_days * 24 * 60 * 60 * 1000);
+      const expiryIso = expiryDate.toISOString();
+      const secret = process.env.JWT_SECRET || 'cyclepro-india-license-secret';
+      const offlineHash = crypto
+        .createHmac('sha256', secret)
+        .update(`${shopId}:${cleanLicenseKey}:${keyRow.plan_type}:${expiryIso}`)
+        .digest('hex');
+
+      await client.query(
+        `UPDATE license_key_pool
+         SET is_redeemed = TRUE, redeemed_shop_id = $1, redeemed_at = NOW()
+         WHERE id = $2`,
+        [shopId, keyRow.id]
+      );
+      await client.query(
+        `UPDATE shops SET account_type = 'REGISTERED', updated_at = NOW() WHERE id = $1`,
+        [shopId]
+      );
+
+      const licenseRes = await client.query(
+        `INSERT INTO licenses (
+           id, owner_id, shop_id, plan_name, plan_type, license_key, status,
+           trial_starts_at, trial_ends_at, start_date, expiry_date,
+           max_users, max_devices, offline_token_hash, last_validated_at, activated_by, updated_at
+         )
+         VALUES ($1, $2, $3, $4, $4, $5, 'ACTIVE', $6, $7, $6, $7, $8, $9, $10, NOW(), $11, NOW())
+         RETURNING id, plan_name, plan_type, license_key, status, start_date, expiry_date, trial_starts_at, trial_ends_at`,
+        [
+          licenseId,
+          ownerId,
+          shopId,
+          keyRow.plan_type,
+          cleanLicenseKey,
+          startDate.toISOString(),
+          expiryIso,
+          keyRow.max_users,
+          keyRow.max_devices,
+          offlineHash,
+          userId,
+        ]
+      );
+      license = licenseRes.rows[0];
+      shop.account_type = 'REGISTERED';
+
+      await client.query(
+        `INSERT INTO license_history (id, shop_id, license_key, plan_type, duration_days, start_date, expiry_date, action, activated_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'ACTIVATED', $8)`,
+        [crypto.randomUUID(), shopId, cleanLicenseKey, keyRow.plan_type, keyRow.duration_days, startDate.toISOString(), expiryIso, userId]
+      );
+    } else {
+      const licenseRes = await client.query(
+        `INSERT INTO licenses (id, owner_id, shop_id, plan_name, status, trial_starts_at, trial_ends_at)
+         VALUES ($1, $2, $3, 'TRIAL_7_DAY', 'TRIAL', NOW(), NOW() + INTERVAL '7 days')
+         RETURNING id, plan_name, status, trial_starts_at, trial_ends_at`,
+        [licenseId, ownerId, shopId]
+      );
+      license = licenseRes.rows[0];
+    }
 
     // 11. Auto-seed Standard Indian Cycle Catalog Presets for the new shop
     await client.query(`SELECT set_config('app.current_shop_id', $1, true)`, [shopId]);

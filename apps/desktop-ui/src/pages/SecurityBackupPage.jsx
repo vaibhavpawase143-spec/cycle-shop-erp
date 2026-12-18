@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   AlertTriangle,
@@ -11,6 +12,7 @@ import {
   Lock,
   RefreshCw,
   ShieldCheck,
+  Trash2,
   Unlink,
   Upload,
   X,
@@ -19,19 +21,33 @@ import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
 import { useLanguage } from '../i18n/LanguageContext';
 import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
+import { emitDataUpdated } from '../utils/dataSync';
 
 const TABS = [
   { id: 'backup', label: 'Backup & Health' },
   { id: 'restore', label: 'Restore Wizard (Selective & PITR)' },
   { id: 'dr', label: 'Monthly DR Testing' },
   { id: 'audit', label: 'Tamper-Proof Audit Logs' },
+  { id: 'clean-data', label: 'Clean Trial / Test Data' },
+];
+
+const CLEAN_CATEGORIES = [
+  { id: 'sales', label: 'Sales Invoices, Estimations & Customer Payments', countKey: 'sales' },
+  { id: 'purchases', label: 'Purchases / GRN & Supplier Payments', countKey: 'purchases' },
+  { id: 'stock', label: 'Serialized Frames (cycle_units) & Bulk Quantities', countKey: 'stock' },
+  { id: 'customers', label: 'Customer Records', countKey: 'customers' },
+  { id: 'suppliers', label: 'Supplier Records', countKey: 'suppliers' },
+  { id: 'masters', label: 'Cycle Models & Variants (Masters)', countKey: 'masters' },
 ];
 
 function SecurityBackupContent() {
   const { language } = useLanguage();
+  const [searchParams] = useSearchParams();
   const s = REMAINING_STRINGS[language].security;
   const tr = (value, replacements) => remainingText(s, value, replacements);
-  const [activeTab, setActiveTab] = useState('backup');
+  const [activeTab, setActiveTab] = useState(() =>
+    searchParams.get('tab') === 'clean-data' ? 'clean-data' : 'backup'
+  );
   const [status, setStatus] = useState(null);
   const [autoStatus, setAutoStatus] = useState(null);
   const [gdrive, setGdrive] = useState({
@@ -45,6 +61,70 @@ function SecurityBackupContent() {
   const [auditLogs, setAuditLogs] = useState([]);
   const [feedback, setFeedback] = useState({ type: '', text: '' });
   const [runningBackup, setRunningBackup] = useState(false);
+
+  // Clean Trial / Test Data state (all unchecked by default)
+  const [cleanCounts, setCleanCounts] = useState(null);
+  const [cleanDeps, setCleanDeps] = useState(null);
+  const [selectedCleanCats, setSelectedCleanCats] = useState([]);
+  const [resetInvoiceSeq, setResetInvoiceSeq] = useState(false);
+  const [cleanModalOpen, setCleanModalOpen] = useState(false);
+  const [cleanPassword, setCleanPassword] = useState('');
+  const [cleanConfirmText, setCleanConfirmText] = useState('');
+  const [cleaningBusy, setCleaningBusy] = useState(false);
+
+  async function loadCleanCounts() {
+    try {
+      const { data } = await apiClient.get('/security/clean-data/counts');
+      setCleanCounts(data.counts || null);
+      setCleanDeps(data.dependencies || null);
+    } catch {
+      setCleanCounts(null);
+    }
+  }
+
+  useEffect(() => {
+    if (activeTab === 'clean-data') {
+      loadCleanCounts();
+    }
+  }, [activeTab]);
+
+  function toggleCleanCat(id) {
+    setSelectedCleanCats((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  }
+
+  async function handleConfirmCleanData(e) {
+    e.preventDefault();
+    setCleaningBusy(true);
+    try {
+      const { data } = await apiClient.post('/security/clean-data', {
+        categories: selectedCleanCats,
+        password: cleanPassword,
+        confirm_text: cleanConfirmText.trim(),
+        reset_invoice_seq: selectedCleanCats.includes('sales') && resetInvoiceSeq,
+      });
+      setCleanModalOpen(false);
+      setCleanPassword('');
+      setCleanConfirmText('');
+      setSelectedCleanCats([]);
+      setResetInvoiceSeq(false);
+      await loadCleanCounts();
+      emitDataUpdated('stock');
+      emitDataUpdated('sales');
+      setFeedback({
+        type: 'success',
+        text: `Pre-clean backup saved (${data.backup_file}). Cleaned selected categories successfully.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err.response?.data?.error || 'Failed to clean selected data',
+      });
+    } finally {
+      setCleaningBusy(false);
+    }
+  }
 
   // Google Drive connect & validation state
   const [linkModalOpen, setLinkModalOpen] = useState(false);
@@ -924,6 +1004,176 @@ function SecurityBackupContent() {
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {activeTab === 'clean-data' && (
+        <div className="bg-white rounded-xl border border-slate-200 p-6 space-y-5 shadow-sm">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <Trash2 className="w-4 h-4 text-rose-600" />
+                Clean Trial / Test Data (Owner-Only)
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Select only the test categories you want to remove. A mandatory encrypted backup is created automatically before deletion.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={loadCleanCounts}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" /> Refresh Counts
+            </button>
+          </div>
+
+          <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800">
+            <strong>Always Protected:</strong> Your Shop profile, Firms / GST settings, Owner &amp; Staff accounts, License, Financial Years, and Audit Logs are never deleted here.
+          </div>
+
+          <div className="space-y-2.5">
+            {CLEAN_CATEGORIES.map((cat) => {
+              const checked = selectedCleanCats.includes(cat.id);
+              const countVal = cleanCounts?.[cat.countKey] ?? 0;
+              const depHint =
+                cat.id === 'stock' && cleanDeps?.has_sales_linked_stock && !selectedCleanCats.includes('sales')
+                  ? 'Requires selecting Sales Invoices (units linked to bills)'
+                  : cat.id === 'customers' && cleanDeps?.has_sales && !selectedCleanCats.includes('sales')
+                  ? 'Requires selecting Sales Invoices'
+                  : cat.id === 'suppliers' && cleanDeps?.has_purchases && !selectedCleanCats.includes('purchases')
+                  ? 'Requires selecting Purchases'
+                  : cat.id === 'masters' &&
+                    ((cleanDeps?.has_sales && !selectedCleanCats.includes('sales')) ||
+                      (cleanDeps?.has_purchases && !selectedCleanCats.includes('purchases')) ||
+                      (cleanDeps?.has_stock && !selectedCleanCats.includes('stock')))
+                  ? 'Requires clearing Stock, Purchases & Sales Invoices first'
+                  : '';
+              return (
+                <label
+                  key={cat.id}
+                  className={`flex items-start justify-between gap-3 rounded-xl border p-3.5 cursor-pointer transition ${
+                    checked ? 'border-rose-400 bg-rose-50/50' : 'border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="flex items-start gap-3">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleCleanCat(cat.id)}
+                      className="mt-0.5"
+                    />
+                    <div>
+                      <p className="text-sm font-semibold text-slate-800">{cat.label}</p>
+                      {depHint && <p className="text-[11px] text-amber-700 mt-0.5">{depHint}</p>}
+                    </div>
+                  </div>
+                  <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-slate-700">
+                    {countVal} records
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+
+          {selectedCleanCats.includes('sales') && (
+            <label className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={resetInvoiceSeq}
+                onChange={(e) => setResetInvoiceSeq(e.target.checked)}
+              />
+              Reset invoice numbers to 0001 for the active Financial Year
+            </label>
+          )}
+
+          <div className="flex justify-end">
+            <button
+              type="button"
+              disabled={selectedCleanCats.length === 0}
+              onClick={() => setCleanModalOpen(true)}
+              className="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50 cursor-pointer"
+            >
+              <Trash2 className="w-4 h-4" />
+              Review &amp; Clean Selected ({selectedCleanCats.length})
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Double-Confirmation Modal for Clean Trial / Test Data */}
+      {cleanModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <form
+            onSubmit={handleConfirmCleanData}
+            className="bg-white rounded-xl max-w-md w-full p-6 space-y-4 shadow-xl"
+          >
+            <div className="flex items-start justify-between">
+              <h3 className="text-base font-bold text-rose-700 flex items-center gap-2">
+                <AlertTriangle className="w-5 h-5" />
+                Confirm Backup &amp; Clean Data
+              </h3>
+              <button
+                type="button"
+                onClick={() => setCleanModalOpen(false)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs space-y-1">
+              <p className="font-semibold text-slate-800">
+                Selected to delete: {selectedCleanCats.join(', ')}
+              </p>
+              <p className="text-emerald-700">
+                Kept safe: Shop, Firms, Users, License, Financial Years &amp; Audit Logs. An encrypted backup will be saved first.
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Owner Password *</label>
+              <input
+                type="password"
+                required
+                value={cleanPassword}
+                onChange={(e) => setCleanPassword(e.target.value)}
+                placeholder="Enter your Owner password"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Type <code>CLEAN</code> to confirm *
+              </label>
+              <input
+                type="text"
+                required
+                value={cleanConfirmText}
+                onChange={(e) => setCleanConfirmText(e.target.value.toUpperCase())}
+                placeholder="CLEAN"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono uppercase"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setCleanModalOpen(false)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={cleaningBusy || !cleanPassword || cleanConfirmText.trim() !== 'CLEAN'}
+                className="rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50 cursor-pointer"
+              >
+                {cleaningBusy ? 'Backing up & Cleaning...' : 'Backup & Clean Selected Data'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

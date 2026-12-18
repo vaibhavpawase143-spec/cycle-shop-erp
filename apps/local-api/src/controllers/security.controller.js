@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const bcrypt = require('bcryptjs');
 const { withShopRls } = require('../middleware/authRls');
 const { getBackupsDir } = require('../config/paths');
 
@@ -1449,6 +1450,267 @@ async function listAuditLogs(req, res) {
   }
 }
 
+const VALID_CLEAN_CATEGORIES = ['sales', 'purchases', 'stock', 'customers', 'suppliers', 'masters'];
+
+async function getCleanDataCounts(req, res) {
+  const { shop_id: shopId, role } = req.user;
+  if (role !== 'OWNER') {
+    return res.status(403).json({ error: 'Only the Shop Owner can access Clean Trial / Test Data' });
+  }
+  try {
+    const data = await withShopRls(shopId, async (client) => {
+      const [
+        salesRes,
+        purchasesRes,
+        framesRes,
+        bulkRes,
+        customersRes,
+        suppliersRes,
+        modelsRes,
+        variantsRes,
+        salesLinkedUnitsRes,
+      ] = await Promise.all([
+        client.query(`SELECT COUNT(*)::int AS cnt FROM sales_invoices WHERE shop_id = $1`, [shopId]),
+        client.query(`SELECT COUNT(*)::int AS cnt FROM purchases WHERE shop_id = $1`, [shopId]),
+        client.query(`SELECT COUNT(*)::int AS cnt FROM cycle_units WHERE shop_id = $1`, [shopId]),
+        client.query(`SELECT COALESCE(SUM(bulk_qty), 0)::int AS cnt FROM cycle_variants WHERE shop_id = $1`, [shopId]),
+        client.query(`SELECT COUNT(*)::int AS cnt FROM customers WHERE shop_id = $1`, [shopId]),
+        client.query(`SELECT COUNT(*)::int AS cnt FROM suppliers WHERE shop_id = $1`, [shopId]),
+        client.query(`SELECT COUNT(*)::int AS cnt FROM cycle_models WHERE shop_id = $1`, [shopId]),
+        client.query(`SELECT COUNT(*)::int AS cnt FROM cycle_variants WHERE shop_id = $1`, [shopId]),
+        client.query(
+          `SELECT COUNT(*)::int AS cnt FROM sales_items WHERE shop_id = $1 AND cycle_unit_id IS NOT NULL`,
+          [shopId]
+        ),
+      ]);
+
+      return {
+        counts: {
+          sales: salesRes.rows[0]?.cnt || 0,
+          purchases: purchasesRes.rows[0]?.cnt || 0,
+          stock: (framesRes.rows[0]?.cnt || 0) + (bulkRes.rows[0]?.cnt || 0),
+          stock_frames: framesRes.rows[0]?.cnt || 0,
+          stock_bulk: bulkRes.rows[0]?.cnt || 0,
+          customers: customersRes.rows[0]?.cnt || 0,
+          suppliers: suppliersRes.rows[0]?.cnt || 0,
+          masters: (modelsRes.rows[0]?.cnt || 0) + (variantsRes.rows[0]?.cnt || 0),
+          masters_models: modelsRes.rows[0]?.cnt || 0,
+          masters_variants: variantsRes.rows[0]?.cnt || 0,
+        },
+        dependencies: {
+          has_sales: (salesRes.rows[0]?.cnt || 0) > 0,
+          has_purchases: (purchasesRes.rows[0]?.cnt || 0) > 0,
+          has_stock: (framesRes.rows[0]?.cnt || 0) + (bulkRes.rows[0]?.cnt || 0) > 0,
+          has_sales_linked_stock: (salesLinkedUnitsRes.rows[0]?.cnt || 0) > 0,
+        },
+      };
+    });
+    return res.json(data);
+  } catch (err) {
+    console.error('getCleanDataCounts error:', err);
+    return res.status(500).json({ error: 'Failed to load data counts' });
+  }
+}
+
+async function cleanTrialData(req, res) {
+  const { shop_id: shopId, user_id: userId, firm_id: firmId, role } = req.user;
+  if (role !== 'OWNER') {
+    return res.status(403).json({ error: 'Forbidden: Only the Shop Owner can clean shop data' });
+  }
+
+  const rawCategories = Array.isArray(req.body?.categories) ? req.body.categories : [];
+  const categories = [...new Set(rawCategories.map((c) => String(c || '').trim().toLowerCase()))];
+  const password = String(req.body?.password || '');
+  const confirmText = String(req.body?.confirm_text || '').trim();
+  const resetInvoiceSeq = Boolean(req.body?.reset_invoice_seq);
+
+  if (categories.length === 0 || categories.some((c) => !VALID_CLEAN_CATEGORIES.includes(c))) {
+    return res.status(400).json({ error: 'Select at least one valid category to clean' });
+  }
+  if (!password) {
+    return res.status(400).json({ error: 'Owner password is required' });
+  }
+  if (confirmText !== 'CLEAN') {
+    return res.status(400).json({ error: 'Please type CLEAN to confirm selective data cleanup' });
+  }
+
+  const catSet = new Set(categories);
+
+  try {
+    const result = await withShopRls(shopId, async (client) => {
+      // 1. Verify Owner password against DB bcrypt hash
+      const userRes = await client.query(
+        `SELECT id, full_name, password_hash FROM users WHERE id = $1 AND shop_id = $2 LIMIT 1`,
+        [userId, shopId]
+      );
+      const userRow = userRes.rows[0];
+      const passOk = userRow?.password_hash ? await bcrypt.compare(password, userRow.password_hash) : false;
+      if (!passOk) {
+        const err = new Error('Incorrect Owner password');
+        err.statusCode = 401;
+        throw err;
+      }
+
+      // 2. Dependency checks before touching any row
+      const [salesCntRes, purCntRes, unitCntRes, bulkCntRes, linkedSiRes] = await Promise.all([
+        client.query(`SELECT COUNT(*)::int AS cnt FROM sales_invoices WHERE shop_id = $1`, [shopId]),
+        client.query(`SELECT COUNT(*)::int AS cnt FROM purchases WHERE shop_id = $1`, [shopId]),
+        client.query(`SELECT COUNT(*)::int AS cnt FROM cycle_units WHERE shop_id = $1`, [shopId]),
+        client.query(`SELECT COALESCE(SUM(bulk_qty), 0)::int AS cnt FROM cycle_variants WHERE shop_id = $1`, [shopId]),
+        client.query(`SELECT COUNT(*)::int AS cnt FROM sales_items WHERE shop_id = $1 AND cycle_unit_id IS NOT NULL`, [shopId]),
+      ]);
+      const hasSales = (salesCntRes.rows[0]?.cnt || 0) > 0;
+      const hasPurchases = (purCntRes.rows[0]?.cnt || 0) > 0;
+      const hasStock = (unitCntRes.rows[0]?.cnt || 0) + (bulkCntRes.rows[0]?.cnt || 0) > 0;
+      const hasLinkedStock = (linkedSiRes.rows[0]?.cnt || 0) > 0;
+
+      if (catSet.has('stock') && !catSet.has('sales') && hasLinkedStock) {
+        const err = new Error('Cannot clean Stock while Sales Invoices still reference cycle units. Also select Sales Invoices.');
+        err.statusCode = 400;
+        throw err;
+      }
+      if (catSet.has('customers') && !catSet.has('sales') && hasSales) {
+        const err = new Error('Cannot clean Customers while Sales Invoices exist. Also select Sales Invoices.');
+        err.statusCode = 400;
+        throw err;
+      }
+      if (catSet.has('suppliers') && !catSet.has('purchases') && hasPurchases) {
+        const err = new Error('Cannot clean Suppliers while Purchases exist. Also select Purchases.');
+        err.statusCode = 400;
+        throw err;
+      }
+      if (catSet.has('masters')) {
+        if ((hasSales && !catSet.has('sales')) || (hasPurchases && !catSet.has('purchases')) || (hasStock && !catSet.has('stock'))) {
+          const err = new Error(
+            'Cannot clean Masters (Models & Variants) while dependent Stock, Purchases, or Sales Invoices exist. Select those dependent categories too.'
+          );
+          err.statusCode = 400;
+          throw err;
+        }
+      }
+
+      // 3. Mandatory pre-clean encrypted backup
+      const backupLog = await performEncryptedBackupAndCloudUpload(client, {
+        shopId,
+        userId,
+        firmId,
+        backupType: 'AUTO_LOCAL',
+        triggerSource: 'MANUAL',
+        ipAddress: req.ip || '127.0.0.1',
+        filePrefix: 'pre_clean',
+      });
+
+      // 4. Atomic shop-scoped deletion in safe FK order
+      const safeExec = async (sql, params) => {
+        await client.query('SAVEPOINT sp_clean');
+        try {
+          const r = await client.query(sql, params);
+          await client.query('RELEASE SAVEPOINT sp_clean');
+          return r;
+        } catch {
+          await client.query('ROLLBACK TO SAVEPOINT sp_clean');
+          await client.query('RELEASE SAVEPOINT sp_clean');
+          return { rowCount: 0 };
+        }
+      };
+
+      const deletedCounts = {};
+
+      if (catSet.has('sales')) {
+        await safeExec(`DELETE FROM warranty_records WHERE shop_id = $1`, [shopId]);
+        await safeExec(`DELETE FROM warranties WHERE shop_id = $1`, [shopId]);
+        const cpDel = await safeExec(`DELETE FROM payments WHERE shop_id = $1 AND party_type = 'CUSTOMER'`, [shopId]);
+        const siDel = await client.query(`DELETE FROM sales_items WHERE shop_id = $1`, [shopId]);
+        const invDel = await client.query(`DELETE FROM sales_invoices WHERE shop_id = $1`, [shopId]);
+        await safeExec(
+          `DELETE FROM ledger_entries WHERE shop_id = $1 AND reference_type IN ('SALE', 'SALES_INVOICE', 'CUSTOMER_PAYMENT', 'CUSTOMER_ADVANCE')`,
+          [shopId]
+        );
+        if (resetInvoiceSeq) {
+          await safeExec(
+            `UPDATE financial_years SET retail_invoice_seq = 0, wholesale_invoice_seq = 0 WHERE shop_id = $1`,
+            [shopId]
+          );
+        }
+        deletedCounts.sales_invoices = invDel.rowCount || 0;
+        deletedCounts.sales_items = siDel.rowCount || 0;
+        deletedCounts.customer_payments = cpDel.rowCount || 0;
+      }
+
+      if (catSet.has('purchases')) {
+        const spDel = await safeExec(`DELETE FROM payments WHERE shop_id = $1 AND party_type = 'SUPPLIER'`, [shopId]);
+        await safeExec(`DELETE FROM transport_details WHERE shop_id = $1`, [shopId]);
+        const piDel = await client.query(`DELETE FROM purchase_items WHERE shop_id = $1`, [shopId]);
+        const pDel = await client.query(`DELETE FROM purchases WHERE shop_id = $1`, [shopId]);
+        deletedCounts.purchases = pDel.rowCount || 0;
+        deletedCounts.purchase_items = piDel.rowCount || 0;
+        deletedCounts.supplier_payments = spDel.rowCount || 0;
+      }
+
+      if (catSet.has('stock')) {
+        await safeExec(`DELETE FROM part_replacements WHERE shop_id = $1`, [shopId]);
+        const uDel = await client.query(`DELETE FROM cycle_units WHERE shop_id = $1`, [shopId]);
+        const bUpd = await client.query(
+          `UPDATE cycle_variants SET bulk_qty = 0, updated_at = NOW() WHERE shop_id = $1 AND COALESCE(bulk_qty, 0) > 0`,
+          [shopId]
+        );
+        deletedCounts.cycle_units = uDel.rowCount || 0;
+        deletedCounts.bulk_variants_reset = bUpd.rowCount || 0;
+      }
+
+      if (catSet.has('customers')) {
+        const cDel = await client.query(`DELETE FROM customers WHERE shop_id = $1`, [shopId]);
+        deletedCounts.customers = cDel.rowCount || 0;
+      }
+
+      if (catSet.has('suppliers')) {
+        await safeExec(`DELETE FROM supplier_brands WHERE shop_id = $1`, [shopId]);
+        const sDel = await client.query(`DELETE FROM suppliers WHERE shop_id = $1`, [shopId]);
+        deletedCounts.suppliers = sDel.rowCount || 0;
+      }
+
+      if (catSet.has('masters')) {
+        const vDel = await client.query(`DELETE FROM cycle_variants WHERE shop_id = $1`, [shopId]);
+        const mDel = await client.query(`DELETE FROM cycle_models WHERE shop_id = $1`, [shopId]);
+        deletedCounts.cycle_variants = vDel.rowCount || 0;
+        deletedCounts.cycle_models = mDel.rowCount || 0;
+      }
+
+      // 5. Append-only audit log (never disable triggers)
+      await recordAuditLog(client, {
+        shop_id: shopId,
+        user_id: userId,
+        user_name_snapshot: userRow?.full_name || 'Owner',
+        module_name: 'SECURITY',
+        action_type: 'TRIAL_DATA_CLEANED',
+        record_id: backupLog.id,
+        new_value_json: {
+          categories,
+          deleted_counts: deletedCounts,
+          backup_file: backupLog.file_name,
+          reset_invoice_seq: resetInvoiceSeq,
+        },
+        ip_address: req.ip || '127.0.0.1',
+      });
+
+      return {
+        success: true,
+        backup_file: backupLog.file_name,
+        backup_path: backupLog.file_path,
+        deleted_counts: deletedCounts,
+      };
+    });
+
+    return res.json(result);
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ error: err.message });
+    }
+    console.error('cleanTrialData error:', err);
+    return res.status(500).json({ error: 'Failed to clean selected data' });
+  }
+}
+
 module.exports = {
   recordAuditLog,
   performEncryptedBackupAndCloudUpload,
@@ -1460,6 +1722,8 @@ module.exports = {
   verifyBackupDr,
   restoreBackup,
   listAuditLogs,
+  getCleanDataCounts,
+  cleanTrialData,
   getGdriveStatus,
   getGdriveAuthUrl,
   handleGdriveCallback,

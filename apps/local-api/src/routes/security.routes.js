@@ -9,6 +9,8 @@ const {
   verifyBackupDr,
   restoreBackup,
   listAuditLogs,
+  getCleanDataCounts,
+  cleanTrialData,
   getGdriveStatus,
   getGdriveAuthUrl,
   handleGdriveCallback,
@@ -35,6 +37,8 @@ router.get('/backup/download/:id', downloadBackup);
 router.post('/backup/verify/:id', verifyBackupDr);
 router.post('/backup/restore', restoreBackup);
 router.get('/audit-logs', listAuditLogs);
+router.get('/clean-data/counts', getCleanDataCounts);
+router.post('/clean-data', cleanTrialData);
 
 router.get('/gdrive/status', getGdriveStatus);
 router.get('/gdrive/auth-url', getGdriveAuthUrl);
