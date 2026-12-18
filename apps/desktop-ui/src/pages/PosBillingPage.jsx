@@ -52,7 +52,7 @@ function createEmptyManualRow(billingMode = 'GST') {
   };
 }
 
-function PosBillingContent({ activeShop }) {
+function PosBillingContent({ activeShop, profile }) {
   const navigate = useNavigate();
   const { id: editInvoiceId } = useParams();
   const isEditMode = Boolean(editInvoiceId);
@@ -62,6 +62,7 @@ function PosBillingContent({ activeShop }) {
   const t = POS_STRINGS[language] || POS_STRINGS.en;
   const [searchParams, setSearchParams] = useSearchParams();
   const shopId = activeShop?.id || '';
+  const isOwner = Boolean(profile?.role === 'SHOP_OWNER' || profile?.is_owner);
   const formRef = useRef(null);
   const [loadingEditInvoice, setLoadingEditInvoice] = useState(false);
   const [editingInvoiceUnits, setEditingInvoiceUnits] = useState([]);
@@ -617,9 +618,10 @@ function PosBillingContent({ activeShop }) {
     setError('');
     const stockRow = {
       row_key: unit.id,
-      cycle_unit_id: unit.id,
+      cycle_unit_id: invoiceType === 'WHOLESALE' ? null : unit.id,
+      variant_id: unit.variant_id || null,
       is_manual: false,
-      frame_number: unit.frame_number,
+      frame_number: invoiceType === 'WHOLESALE' ? '' : unit.frame_number,
       purchase_price: unit.purchase_price,
       model_name: unit.model_name,
       brand_name: unit.brand_name,
@@ -1186,7 +1188,25 @@ function PosBillingContent({ activeShop }) {
               <button
                 key={itemType}
                 type="button"
-                onClick={() => setInvoiceType(itemType)}
+                onClick={() => {
+                  if (itemType === invoiceType) return;
+                  setInvoiceType(itemType);
+                  setSwapPopoverRow(null);
+                  if (itemType === 'RETAIL') {
+                    setAllowBackorder(false);
+                    setCart((prev) =>
+                      prev.map((r) => ({ ...r, qty: 1, selected_unit_ids: [] }))
+                    );
+                  } else {
+                    setCart((prev) =>
+                      prev.map((r) =>
+                        r.variant_id
+                          ? { ...r, cycle_unit_id: null, frame_number: '' }
+                          : r
+                      )
+                    );
+                  }
+                }}
                 className={`px-2.5 py-1 rounded-md cursor-pointer ${
                   invoiceType === itemType ? 'bg-[#0F3D91] text-white' : 'text-slate-600'
                 }`}
@@ -1665,7 +1685,7 @@ function PosBillingContent({ activeShop }) {
                   }`}
                 >
                   <PackageSearch className="w-3.5 h-3.5" />
-                  {t.selectStock} ({availableUnits.length})
+                  {t.selectStock} ({availableUnits.length + catalogVariants.reduce((sum, v) => sum + Math.max(0, Number(v.bulk_qty || 0)), 0)})
                 </button>
                 <button
                   type="button"
@@ -1737,7 +1757,7 @@ function PosBillingContent({ activeShop }) {
                     className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 py-1.5 text-xs focus:border-[#0F3D91] focus:outline-none"
                   />
                 </div>
-                {availableUnits.length === 0 ? (
+                {availableUnits.length === 0 && catalogVariants.every((v) => Number(v.bulk_qty || 0) <= 0) ? (
                   <p className="py-3 text-center text-slate-500">
                     No available units in stock yet — type Brand/Model directly in the table below.
                   </p>
@@ -1765,6 +1785,49 @@ function PosBillingContent({ activeShop }) {
                         </div>
                       </button>
                     ))}
+                    {catalogVariants
+                      .filter((v) => Number(v.bulk_qty || 0) > 0)
+                      .slice(0, 8)
+                      .map((v) => {
+                        const vId = v.variant_id || v.id;
+                        return (
+                          <button
+                            key={`bulk-${vId}`}
+                            type="button"
+                            onClick={() =>
+                              addUnitToCart({
+                                id: `bulk-${vId}-${Date.now()}`,
+                                variant_id: vId,
+                                frame_number: '',
+                                purchase_price: v.purchase_price || 0,
+                                model_name: v.model_name,
+                                brand_name: v.brand_name,
+                                sku: v.sku,
+                                size: v.size,
+                                color: v.color,
+                                is_electric: v.is_electric,
+                                hsn_code: v.hsn_code || '87120010',
+                                selling_price: v.default_selling_price || v.mrp || 0,
+                                gst_rate: v.default_gst_rate ?? 5,
+                              })
+                            }
+                            className="text-left rounded-lg border border-blue-200 bg-blue-50/30 p-2 hover:border-[#0F3D91] hover:bg-blue-50 transition cursor-pointer flex items-center justify-between"
+                          >
+                            <div>
+                              <p className="font-mono font-bold text-[#0F3D91] text-[11px]">
+                                BULK POOL &bull; {v.bulk_qty} PCS
+                              </p>
+                              <p className="font-semibold text-slate-900">
+                                {v.brand_name} {v.model_name}
+                              </p>
+                            </div>
+                            <div className="text-right">
+                              <p className="font-bold text-slate-900">{formatINR(v.default_selling_price || v.mrp)}</p>
+                              <span className="text-[10px] font-semibold text-[#0F3D91]">+ Add</span>
+                            </div>
+                          </button>
+                        );
+                      })}
                   </div>
                 )}
               </div>
@@ -2546,7 +2609,7 @@ function PosBillingContent({ activeShop }) {
               </div>
             </div>
 
-            {invoiceType === 'WHOLESALE' && (
+            {invoiceType === 'WHOLESALE' && isOwner && (
               <label className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-900 cursor-pointer">
                 <input
                   type="checkbox"
@@ -2743,7 +2806,7 @@ function extractUnitsList(payload) {
 export default function PosBillingPage() {
   return (
     <AppShell>
-      {({ activeShop }) => <PosBillingContent activeShop={activeShop} />}
+      {({ activeShop, profile }) => <PosBillingContent activeShop={activeShop} profile={profile} />}
     </AppShell>
   );
 }

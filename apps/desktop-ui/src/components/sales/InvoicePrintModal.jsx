@@ -28,6 +28,7 @@ export default function InvoicePrintModal({
   const [paperOverride, setPaperOverride] = useState(paperSizeOverride || '');
   const [zoom, setZoom] = useState(0.85);
   const [printLanguage, setPrintLanguage] = useState(getSavedPrintLanguage);
+  const [showWholesaleFrames, setShowWholesaleFrames] = useState(false);
 
   function changePrintLanguage(nextLanguage) {
     const safeLanguage = nextLanguage === 'mr' ? 'mr' : 'en';
@@ -222,6 +223,17 @@ export default function InvoicePrintModal({
               ))}
             </div>
 
+            {invoice?.invoice_type === 'WHOLESALE' && (
+              <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={showWholesaleFrames}
+                  onChange={(e) => setShowWholesaleFrames(e.target.checked)}
+                />
+                Show Frame Nos.
+              </label>
+            )}
+
             <Link
               to="/sales/templates"
               className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-100"
@@ -278,6 +290,7 @@ export default function InvoicePrintModal({
         <div className="print-modal-scroll flex-1 overflow-y-auto p-6 bg-slate-200/80 flex justify-center items-start">
           <DynamicInvoiceRenderer
             invoice={invoice}
+            showWholesaleFrames={showWholesaleFrames}
             templateConfig={activeTemplate}
             paperSizeOverride={paperOverride || null}
             printable

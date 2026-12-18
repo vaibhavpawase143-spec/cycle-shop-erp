@@ -97,7 +97,7 @@ async function generateNextSequenceNo(client, shopId, type, dateInput) {
       ? String(prefixes.wholesale || firmPrefixes.invoice_prefix_wholesale || 'WHL').trim()
       : String(prefixes.retail || firmPrefixes.invoice_prefix_retail || 'RET').trim();
   const cleanCode = (rawDocPrefix || (upperType === 'WHOLESALE' ? 'WHL' : 'RET')).replace(/[-/]+$/, '');
-  const useDash = cleanCode !== 'RET' && cleanCode !== 'WHL';
+  const useDash = !['RET', 'WHL', 'WHO'].includes(cleanCode.toUpperCase());
   const prefix = useDash ? `${cleanCode}-${fyCode}-` : `${cleanCode}/${fyCode}/`;
   const r = await client.query(
     `SELECT invoice_no FROM sales_invoices
@@ -772,6 +772,11 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
 
     // Concurrency Lock (FOR UPDATE) on stock units, unified wholesale pool, or manual entry atomically
     const lockedUnits = [];
+    if (payload.allow_backorder && !access.isOwner) {
+      const err = new Error('Forbidden: only Shop Owner can enable Allow Backorder');
+      err.statusCode = 403;
+      throw err;
+    }
     const allowBackorder = Boolean(payload.allow_backorder) && Boolean(access.isOwner);
     for (const item of rawItems) {
       const reqQty = Math.max(1, parseInt(item.qty ?? item.quantity ?? 1, 10) || 1);
@@ -920,9 +925,9 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
         const uIns = await client.query(
           `INSERT INTO cycle_units (
              id, shop_id, firm_id, variant_id, frame_number,
-             purchase_price, landing_cost, selling_price, mrp, status, sync_status
+             purchase_price, selling_price, mrp, status, sync_status
            )
-           VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $8, 'AVAILABLE', 'PENDING')
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'AVAILABLE', 'PENDING')
            RETURNING *`,
           [
             newUnitId,
@@ -1091,9 +1096,19 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
       const u = line.unit;
       totalLandingCost = toNumber(totalLandingCost + toNumber(u.landing_cost));
 
-      const serialsJson = u.is_electric || u.battery_no || u.charger_no || u.motor_no
-        ? { battery_no: u.battery_no || null, charger_no: u.charger_no || null, motor_no: u.motor_no || null }
-        : null;
+      const serialsBase =
+        u.is_electric || u.battery_no || u.charger_no || u.motor_no
+          ? { battery_no: u.battery_no || null, charger_no: u.charger_no || null, motor_no: u.motor_no || null }
+          : null;
+      const serialsJson = line.is_wholesale_pool
+        ? {
+            ...(serialsBase || {}),
+            wholesale_allocation: {
+              bulk_deducted: line.bulk_deducted || 0,
+              frame_ids: (line.picked_units || []).map((pf) => pf.id).filter(Boolean),
+            },
+          }
+        : serialsBase;
 
       const itemId = crypto.randomUUID();
       const siRes = await client.query(
@@ -1680,18 +1695,38 @@ async function cancelSalesInvoice({ shopId, userId, invoiceId, reason = '', ipAd
       throw err;
     }
 
-    // Restore sold units to AVAILABLE and deactivate sales_items
+    // Restore sold units (and any deducted bulk_qty) to AVAILABLE and deactivate sales_items
     const itemsRes = await client.query(
-      `SELECT id, cycle_unit_id FROM sales_items
+      `SELECT id, cycle_unit_id, variant_id, e_cycle_serials_json FROM sales_items
        WHERE shop_id = $1 AND COALESCE(invoice_id, sales_invoice_id) = $2 AND is_active = TRUE`,
       [shopId, invoiceId]
     );
     for (const it of itemsRes.rows) {
-      await client.query(
-        `UPDATE cycle_units SET status = 'AVAILABLE', sold_at = NULL, updated_at = NOW(), sync_status = 'PENDING'
-         WHERE id = $1 AND shop_id = $2`,
-        [it.cycle_unit_id, shopId]
-      );
+      const alloc = it.e_cycle_serials_json?.wholesale_allocation;
+      if (alloc) {
+        const frameIds = Array.isArray(alloc.frame_ids) ? alloc.frame_ids.filter(Boolean) : [];
+        for (const fid of frameIds) {
+          await client.query(
+            `UPDATE cycle_units SET status = 'AVAILABLE', sold_at = NULL, updated_at = NOW(), sync_status = 'PENDING'
+             WHERE id = $1 AND shop_id = $2`,
+            [fid, shopId]
+          );
+        }
+        const bulkRestored = Number(alloc.bulk_deducted || 0);
+        if (bulkRestored > 0 && it.variant_id) {
+          await client.query(
+            `UPDATE cycle_variants SET bulk_qty = COALESCE(bulk_qty, 0) + $1, updated_at = NOW()
+             WHERE id = $2 AND shop_id = $3`,
+            [bulkRestored, it.variant_id, shopId]
+          );
+        }
+      } else if (it.cycle_unit_id) {
+        await client.query(
+          `UPDATE cycle_units SET status = 'AVAILABLE', sold_at = NULL, updated_at = NOW(), sync_status = 'PENDING'
+           WHERE id = $1 AND shop_id = $2`,
+          [it.cycle_unit_id, shopId]
+        );
+      }
       await client.query(
         `UPDATE sales_items SET is_active = FALSE, updated_at = NOW(), sync_status = 'PENDING' WHERE id = $1`,
         [it.id]

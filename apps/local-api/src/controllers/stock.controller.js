@@ -1805,9 +1805,9 @@ async function convertBulkUnit(req, res) {
       const ins = await client.query(
         `INSERT INTO cycle_units (
            id, shop_id, firm_id, variant_id, frame_number,
-           purchase_price, landing_cost, selling_price, mrp, status, sync_status
+           purchase_price, selling_price, mrp, status, sync_status
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $8, 'AVAILABLE', 'PENDING')
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'AVAILABLE', 'PENDING')
          RETURNING *`,
         [
           unitId,

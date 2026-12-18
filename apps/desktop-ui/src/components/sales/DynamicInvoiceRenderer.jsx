@@ -147,6 +147,7 @@ export default function DynamicInvoiceRenderer({
   printable = true,
   previewZoom = 1,
   language = 'en',
+  showWholesaleFrames = false,
 }) {
   const [qrDataUrl, setQrDataUrl] = useState('');
   const labels = (language === 'mr' ? mr : en).invoice;
@@ -504,7 +505,9 @@ export default function DynamicInvoiceRenderer({
                 {columns.hsn_code?.visible && it.hsn_code && <span>{labels.hsn}:{it.hsn_code}</span>}
                 {columns.gst_split?.visible && Number(it.gst_rate) > 0 && <span>{labels.gst}:{it.gst_rate}%</span>}
               </div>
-              {columns.frame_number?.visible && it.frame_number_snapshot && (
+              {columns.frame_number?.visible &&
+                it.frame_number_snapshot &&
+                (invoice?.invoice_type !== 'WHOLESALE' || showWholesaleFrames) && (
                 <div style={{ fontSize: '0.84em', fontWeight: 600, color: accent }}>
                   {getColumnLabel('frame_number', columns.frame_number?.label)}: {it.frame_number_snapshot}
                 </div>
@@ -890,9 +893,13 @@ export default function DynamicInvoiceRenderer({
                     }
 
                     if (col.key === 'frame_number') {
+                      const displayFrame =
+                        invoice?.invoice_type === 'WHOLESALE' && !showWholesaleFrames
+                          ? '—'
+                          : it.frame_number_snapshot || '—';
                       return (
                         <td key={col.key} style={{ ...tdStyle, fontFamily: 'monospace', fontWeight: 700, color: accent, fontSize: '0.9em' }}>
-                          {it.frame_number_snapshot || '—'}
+                          {displayFrame}
                         </td>
                       );
                     }
