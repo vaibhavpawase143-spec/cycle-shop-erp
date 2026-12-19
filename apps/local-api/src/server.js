@@ -52,13 +52,26 @@ app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 app.use(cors());
 app.use(express.json({ limit: '15mb' }));
 
+const videoStaticOptions = {
+  acceptRanges: true,
+  setHeaders(res, filePath) {
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    const ext = path.extname(filePath).toLowerCase();
+    if (ext === '.mp4') res.setHeader('Content-Type', 'video/mp4');
+    else if (ext === '.webm') res.setHeader('Content-Type', 'video/webm');
+    else if (ext === '.ogg') res.setHeader('Content-Type', 'video/ogg');
+    else if (ext === '.mov') res.setHeader('Content-Type', 'video/quicktime');
+  },
+};
+
 fs.mkdirSync(getAvatarsDir(), { recursive: true });
 app.use('/uploads/avatars', express.static(getAvatarsDir()));
 fs.mkdirSync(getHelpVideosDir(), { recursive: true });
-app.use('/uploads/help-videos', express.static(getHelpVideosDir()));
+app.use('/uploads/help-videos', express.static(getHelpVideosDir(), videoStaticOptions));
 const bundledHelpVideosDir = resolveBundledHelpVideosDir();
 if (bundledHelpVideosDir && fs.existsSync(bundledHelpVideosDir)) {
-  app.use('/bundled-help-videos', express.static(bundledHelpVideosDir));
+  app.use('/bundled-help-videos', express.static(bundledHelpVideosDir, videoStaticOptions));
 }
 
 app.use('/api/auth', authRoutes);
