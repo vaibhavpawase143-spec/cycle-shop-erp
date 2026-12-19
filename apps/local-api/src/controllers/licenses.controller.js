@@ -42,8 +42,8 @@ async function getCurrentLicense(req, res) {
       );
       const shopRow = shopRes.rows[0] || {};
       const supportInfo = {
-        support_phone: process.env.SUPPORT_PHONE || '+91 90000 00000',
-        support_whatsapp: process.env.SUPPORT_WHATSAPP || '+91 90000 00000',
+        support_phone: process.env.SUPPORT_PHONE || '+91 96993 53648, +91 96042 31760, +91 76660 84107',
+        support_whatsapp: process.env.SUPPORT_WHATSAPP || '+91 96993 53648, +91 96042 31760, +91 76660 84107',
         support_email: process.env.SUPPORT_EMAIL || 'admin@cyclepro.in',
       };
 

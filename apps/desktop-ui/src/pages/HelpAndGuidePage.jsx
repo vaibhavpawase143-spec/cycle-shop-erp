@@ -358,11 +358,11 @@ export default function HelpAndGuidePage() {
             <div className="text-xs text-slate-600 space-y-1">
               <p className="flex items-center gap-1.5">
                 <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                <span>{resources?.support?.phone || '7666084107, 9604231760, 9699353648'}</span>
+                <span>{resources?.support?.phone || '+91 96993 53648, +91 96042 31760, +91 76660 84107'}</span>
               </p>
               <p className="flex items-center gap-1.5">
                 <MessageCircle className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                <span>WhatsApp: {resources?.support?.whatsapp || '7666084107, 9604231760, 9699353648'}</span>
+                <span>WhatsApp: {resources?.support?.whatsapp || '+91 96993 53648, +91 96042 31760, +91 76660 84107'}</span>
               </p>
               <p className="flex items-center gap-1.5">
                 <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />

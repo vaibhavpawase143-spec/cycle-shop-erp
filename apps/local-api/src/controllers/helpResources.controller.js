@@ -164,9 +164,9 @@ async function getHelpResources(req, res) {
       manual_endpoint: '/api/system/user-manual',
       videos,
       support: {
-        phone: process.env.SUPPORT_PHONE || '7666084107, 9604231760, 9699353648',
-        whatsapp: process.env.SUPPORT_WHATSAPP || '7666084107, 9604231760, 9699353648',
-        phones: ['7666084107', '9604231760', '9699353648'],
+        phone: process.env.SUPPORT_PHONE || '+91 96993 53648, +91 96042 31760, +91 76660 84107',
+        whatsapp: process.env.SUPPORT_WHATSAPP || '+91 96993 53648, +91 96042 31760, +91 76660 84107',
+        phones: ['+91 96993 53648', '+91 96042 31760', '+91 76660 84107'],
         email: process.env.SUPPORT_EMAIL || 'admin@cyclepro.in',
       },
     });

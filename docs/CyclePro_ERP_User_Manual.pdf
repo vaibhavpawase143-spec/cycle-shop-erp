@@ -251,7 +251,7 @@ endobj
 << /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 10 0 R >>
 endobj
 10 0 obj
-<< /Length 788 >>
+<< /Length 781 >>
 stream
 0.059 0.239 0.569 rg
 0 797.89 595.28 44 re f
@@ -262,9 +262,9 @@ BT /F2 13 Tf 48 813.89 Td (CyclePro ERP by Tech Vision - Complete User Manual) T
 BT /F2 10.5 Tf 48 769.89 Td (Tech Vision Support Contacts) Tj ET
 0 0 0 rg
 0.15 0.18 0.24 rg
-BT /F1 9.5 Tf 56 754.89 Td (* Support Phone: +91 90000 00000 \(Configure SUPPORT_PHONE in .env\)) Tj ET
+BT /F1 9.5 Tf 56 754.89 Td (* Support Phone: +91 96993 53648, +91 96042 31760, +91 76660 84107) Tj ET
 0.15 0.18 0.24 rg
-BT /F1 9.5 Tf 56 739.89 Td (* WhatsApp Support: +91 90000 00000 \(Configure SUPPORT_WHATSAPP in .env\)) Tj ET
+BT /F1 9.5 Tf 56 739.89 Td (* WhatsApp Support: +91 96993 53648, +91 96042 31760, +91 76660 84107) Tj ET
 0.15 0.18 0.24 rg
 BT /F1 9.5 Tf 56 724.89 Td (* Support Email: admin@cyclepro.in \(Configure SUPPORT_EMAIL in .env\)) Tj ET
 0.50 0.55 0.62 rg
@@ -288,5 +288,5 @@ xref
 trailer
 << /Size 11 /Root 1 0 R >>
 startxref
-12272
+12265
 %%EOF
