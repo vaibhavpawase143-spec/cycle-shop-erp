@@ -453,7 +453,7 @@ async function updateShopSection({ shopId, userId, section, payload, ipAddress, 
     }
 
     return withShopRls(shopId, async (client) => {
-      await requireSettingsPermission(client, userId);
+      const access = await requireSettingsPermission(client, userId);
       const currentRes = await client.query(
         `SELECT custom_bill_fields, ux_preferences FROM shops WHERE id = $1 LIMIT 1`,
         [shopId]
@@ -463,12 +463,18 @@ async function updateShopSection({ shopId, userId, section, payload, ipAddress, 
       let updatedValue;
 
       if (section === 'custom_bill_fields') {
+        if (!access.isOwner) {
+          throw createHttpError('Forbidden: Only Shop Owner can update custom bill field layout', 403);
+        }
+        const VALID_ZONES = new Set(['HEADER', 'INVOICE_META', 'CUSTOMER_BLOCK', 'BEFORE_TOTALS', 'FOOTER']);
+        const VALID_ALIGNS = new Set(['LEFT', 'CENTER', 'RIGHT']);
+        const VALID_WIDTHS = new Set(['HALF', 'FULL']);
         const fields = payload.custom_bill_fields;
         if (!Array.isArray(fields) || fields.length > 30) {
           throw createHttpError('custom_bill_fields must be an array of at most 30 fields', 400);
         }
         const ids = new Set();
-        updatedValue = fields.map((field) => {
+        updatedValue = fields.map((field, idx) => {
           if (!isPlainObject(field)) throw createHttpError('Each custom bill field must be an object', 400);
           const id = String(field.id || '').trim();
           const label = String(field.label || '').trim();
@@ -477,6 +483,32 @@ async function updateShopSection({ shopId, userId, section, payload, ipAddress, 
           if (!label || label.length > 100) throw createHttpError('Custom bill field labels are required (max 100 characters)', 400);
           if (!['text', 'number', 'select', 'date'].includes(fieldType)) {
             throw createHttpError(`Unsupported custom bill field type: ${fieldType}`, 400);
+          }
+          const zone = field.zone !== undefined && field.zone !== null && String(field.zone).trim() !== ''
+            ? String(field.zone).trim().toUpperCase()
+            : 'INVOICE_META';
+          if (!VALID_ZONES.has(zone)) {
+            throw createHttpError(`Invalid custom bill field zone: ${zone}`, 400);
+          }
+          const align = field.align !== undefined && field.align !== null && String(field.align).trim() !== ''
+            ? String(field.align).trim().toUpperCase()
+            : 'LEFT';
+          if (!VALID_ALIGNS.has(align)) {
+            throw createHttpError(`Invalid custom bill field align: ${align}`, 400);
+          }
+          const width = field.width !== undefined && field.width !== null && String(field.width).trim() !== ''
+            ? String(field.width).trim().toUpperCase()
+            : 'HALF';
+          if (!VALID_WIDTHS.has(width)) {
+            throw createHttpError(`Invalid custom bill field width: ${width}`, 400);
+          }
+          let sortOrder = idx;
+          if (field.sort_order !== undefined && field.sort_order !== null && field.sort_order !== '') {
+            const parsedOrder = Number(field.sort_order);
+            if (!Number.isInteger(parsedOrder) || parsedOrder < 0) {
+              throw createHttpError(`Invalid custom bill field sort_order: ${field.sort_order}`, 400);
+            }
+            sortOrder = parsedOrder;
           }
           ids.add(id);
           const options = Array.isArray(field.options)
@@ -493,6 +525,14 @@ async function updateShopSection({ shopId, userId, section, payload, ipAddress, 
             required: Boolean(field.required),
             show_on_print: Boolean(field.show_on_print),
             active: field.active !== false,
+            zone,
+            sort_order: sortOrder,
+            align,
+            width,
+            show_label: field.show_label !== false,
+            show_on_retail: field.show_on_retail !== false,
+            show_on_wholesale: field.show_on_wholesale !== false,
+            show_on_thermal: field.show_on_thermal !== false,
           };
         });
         await client.query(

@@ -109,33 +109,87 @@ function LogoBadge({ logoUrl, firmName, accentColor, compact = false }) {
   );
 }
 
-function CustomBillPrintFields({ invoice, thermal = false, accent }) {
+function CustomBillPrintFields({
+  invoice,
+  thermal = false,
+  accent,
+  zone = 'INVOICE_META',
+  highlightedFieldId = null,
+}) {
   const values = invoice?.custom_field_values || {};
-  const fields = (invoice?.custom_bill_fields || []).filter(
-    (field) => field.show_on_print && String(values[field.id] ?? '').trim()
-  );
+  const invoiceType = String(invoice?.invoice_type || 'RETAIL').toUpperCase();
+  const isWholesale = invoiceType === 'WHOLESALE';
+  const fields = (invoice?.custom_bill_fields || [])
+    .map((field, index) => ({ field, index }))
+    .filter(({ field }) => {
+      if (field?.active === false) return false;
+      if (!field?.show_on_print) return false;
+      const fieldZone = String(field.zone || 'INVOICE_META').toUpperCase();
+      if (fieldZone !== zone) return false;
+      if (isWholesale && field.show_on_wholesale === false) return false;
+      if (!isWholesale && field.show_on_retail === false) return false;
+      if (thermal && field.show_on_thermal === false) return false;
+      return String(values[field.id] ?? '').trim().length > 0;
+    })
+    .sort((a, b) => {
+      const orderA = Number.isFinite(Number(a.field.sort_order)) ? Number(a.field.sort_order) : a.index;
+      const orderB = Number.isFinite(Number(b.field.sort_order)) ? Number(b.field.sort_order) : b.index;
+      return orderA - orderB || a.index - b.index;
+    })
+    .map(({ field }) => field);
+
   if (fields.length === 0) return null;
+
+  const isInlineZone = zone === 'HEADER' || zone === 'CUSTOMER_BLOCK' || zone === 'FOOTER';
 
   return (
     <div
+      data-custom-bill-zone={zone}
       style={{
         display: thermal ? 'block' : 'grid',
         gridTemplateColumns: thermal ? undefined : 'repeat(2, minmax(0, 1fr))',
         gap: thermal ? undefined : '4px 12px',
-        border: thermal ? undefined : '1px solid #cbd5e1',
-        borderBottom: thermal ? '1px dashed #334155' : undefined,
-        backgroundColor: thermal ? undefined : '#f8fafc',
-        padding: thermal ? '0 0 5px' : '7px 9px',
-        marginBottom: '7px',
+        border: thermal || isInlineZone ? undefined : '1px solid #cbd5e1',
+        borderTop: isInlineZone ? '1px dashed #cbd5e1' : undefined,
+        borderBottom: thermal && !isInlineZone ? '1px dashed #334155' : undefined,
+        backgroundColor: thermal || isInlineZone ? undefined : '#f8fafc',
+        padding: thermal ? '3px 0 4px' : isInlineZone ? '5px 0 2px' : '7px 9px',
+        marginTop: isInlineZone ? '5px' : undefined,
+        marginBottom: isInlineZone ? '4px' : '7px',
         fontSize: '0.88em',
       }}
     >
-      {fields.map((field) => (
-        <div key={field.id} style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', marginBottom: thermal ? '2px' : undefined }}>
-          <span style={{ color: '#475569' }}>{field.label}:</span>
-          <strong style={{ color: accent || '#0f172a', textAlign: 'right' }}>{String(values[field.id])}</strong>
-        </div>
-      ))}
+      {fields.map((field) => {
+        const align = String(field.align || 'LEFT').toUpperCase();
+        const isFull = String(field.width || 'HALF').toUpperCase() === 'FULL';
+        const showLabel = field.show_label !== false;
+        const isHighlighted = Boolean(highlightedFieldId && field.id === highlightedFieldId);
+        const textAlign = align === 'CENTER' ? 'center' : align === 'RIGHT' ? 'right' : 'left';
+        const justifyContent = align === 'CENTER' ? 'center' : align === 'RIGHT' ? 'flex-end' : 'space-between';
+
+        return (
+          <div
+            key={field.id}
+            className={isHighlighted ? 'preview-active-field-highlight' : undefined}
+            style={{
+              gridColumn: !thermal && isFull ? '1 / -1' : undefined,
+              display: 'flex',
+              justifyContent: thermal && !showLabel ? textAlign : justifyContent,
+              alignItems: 'baseline',
+              gap: '8px',
+              marginBottom: thermal ? '2px' : undefined,
+              textAlign,
+              outline: isHighlighted ? '2px dashed #2563eb' : undefined,
+              backgroundColor: isHighlighted ? '#eff6ff' : undefined,
+              borderRadius: isHighlighted ? '3px' : undefined,
+              padding: isHighlighted ? '1px 4px' : undefined,
+            }}
+          >
+            {showLabel && <span style={{ color: '#475569' }}>{field.label}:</span>}
+            <strong style={{ color: accent || '#0f172a', textAlign }}>{String(values[field.id])}</strong>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -148,6 +202,7 @@ export default function DynamicInvoiceRenderer({
   previewZoom = 1,
   language = 'en',
   showWholesaleFrames = false,
+  highlightedFieldId = null,
 }) {
   const [qrDataUrl, setQrDataUrl] = useState('');
   const labels = (language === 'mr' ? mr : en).invoice;
@@ -423,7 +478,7 @@ export default function DynamicInvoiceRenderer({
           transformOrigin: 'top center',
         }}
       >
-        {printable && <style media="print">{pageCssRule}</style>}
+        {printable && <style media="print">{`${pageCssRule} .preview-active-field-highlight{outline:none!important;background:transparent!important;}`}</style>}
 
         {/* Thermal Header */}
         <div style={{ textAlign: 'center', borderBottom: '1px dashed #334155', paddingBottom: '6px', marginBottom: '6px' }}>
@@ -445,6 +500,7 @@ export default function DynamicInvoiceRenderer({
           )}
           {phoneLine && <div style={{ fontSize: '0.85em', color: '#334155' }}>{phoneLine}</div>}
           {taxIdLine && <div style={{ fontSize: '0.82em', fontWeight: 600, marginTop: '2px' }}>{taxIdLine}</div>}
+          <CustomBillPrintFields invoice={invoice} thermal accent={accent} zone="HEADER" highlightedFieldId={highlightedFieldId} />
         </div>
 
         {/* Thermal Invoice & Customer Meta */}
@@ -469,8 +525,9 @@ export default function DynamicInvoiceRenderer({
           {customer_fields.show_customer_gstin && invoice.customer_gstin && (
             <div style={{ fontSize: '0.86em' }}>{labels.customerGstin}: {invoice.customer_gstin}</div>
           )}
+          <CustomBillPrintFields invoice={invoice} thermal accent={accent} zone="CUSTOMER_BLOCK" highlightedFieldId={highlightedFieldId} />
         </div>
-        <CustomBillPrintFields invoice={invoice} thermal accent={accent} />
+        <CustomBillPrintFields invoice={invoice} thermal accent={accent} zone="INVOICE_META" highlightedFieldId={highlightedFieldId} />
 
         {/* Thermal Items */}
         <div style={{ borderBottom: '1px dashed #334155', paddingBottom: '5px', marginBottom: '6px' }}>
@@ -529,6 +586,8 @@ export default function DynamicInvoiceRenderer({
             </div>
           ))}
         </div>
+
+        <CustomBillPrintFields invoice={invoice} thermal accent={accent} zone="BEFORE_TOTALS" highlightedFieldId={highlightedFieldId} />
 
         {/* Thermal Totals */}
         <div style={{ fontSize: '0.92em', spaceY: '2px', borderBottom: '1px dashed #334155', paddingBottom: '5px', marginBottom: '6px' }}>
@@ -610,6 +669,7 @@ export default function DynamicInvoiceRenderer({
             {localizeTemplateText(footer.auth_sign_label)}
           </div>
         )}
+        <CustomBillPrintFields invoice={invoice} thermal accent={accent} zone="FOOTER" highlightedFieldId={highlightedFieldId} />
         {footer.footer_greeting && (
           <div style={{ textAlign: 'center', fontWeight: 700, fontSize: '0.86em', borderTop: '1px dashed #cbd5e1', paddingTop: '4px', marginTop: '4px' }}>
             {localizeTemplateText(footer.footer_greeting)}
@@ -648,7 +708,7 @@ export default function DynamicInvoiceRenderer({
         transformOrigin: 'top center',
       }}
     >
-      {printable && <style media="print">{pageCssRule}</style>}
+      {printable && <style media="print">{`${pageCssRule} .preview-active-field-highlight{outline:none!important;background:transparent!important;}`}</style>}
 
       <div>
         {/* TOP HEADER BANNER */}
@@ -741,6 +801,7 @@ export default function DynamicInvoiceRenderer({
               )}
             </div>
           )}
+          <CustomBillPrintFields invoice={invoice} accent={accent} zone="HEADER" highlightedFieldId={highlightedFieldId} />
         </div>
 
         {/* CUSTOMER & INVOICE METADATA GRID */}
@@ -780,6 +841,7 @@ export default function DynamicInvoiceRenderer({
                 {labels.deliveryNote}: {invoice.delivery_details_json.note}
               </div>
             )}
+            <CustomBillPrintFields invoice={invoice} accent={accent} zone="CUSTOMER_BLOCK" highlightedFieldId={highlightedFieldId} />
           </div>
 
           <div style={{ padding: isA5 ? '6px 8px' : '8px 10px', fontSize: '0.9em' }}>
@@ -815,7 +877,7 @@ export default function DynamicInvoiceRenderer({
           </div>
         </div>
 
-        <CustomBillPrintFields invoice={invoice} accent={accent} />
+        <CustomBillPrintFields invoice={invoice} accent={accent} zone="INVOICE_META" highlightedFieldId={highlightedFieldId} />
 
         {/* LINE ITEMS TABLE WITH FILLER ROWS */}
         <table
@@ -1005,6 +1067,8 @@ export default function DynamicInvoiceRenderer({
           </tbody>
         </table>
 
+        <CustomBillPrintFields invoice={invoice} accent={accent} zone="BEFORE_TOTALS" highlightedFieldId={highlightedFieldId} />
+
         {/* SUMMARY + WORDS + HSN TAX SUMMARY + PAYMENT RECONCILIATION */}
         <div
           style={{
@@ -1188,6 +1252,8 @@ export default function DynamicInvoiceRenderer({
             </div>
           )}
         </div>
+
+        <CustomBillPrintFields invoice={invoice} accent={accent} zone="FOOTER" highlightedFieldId={highlightedFieldId} />
 
         <div
           style={{
