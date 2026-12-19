@@ -138,6 +138,18 @@ const HEADER_ALIASES = {
   controller_no: 'controller_no',
   controller_serial: 'controller_no',
   controller_serial_no: 'controller_no',
+  gst_amount: 'gst_amount',
+  gst_amount_rs: 'gst_amount',
+  transport_cost: 'transport_cost',
+  transport: 'transport_cost',
+  fitting_cost: 'fitting_cost',
+  fitting: 'fitting_cost',
+  lock_bell_cost: 'lock_bell_cost',
+  lock_and_bell_cost: 'lock_bell_cost',
+  accessories_cost: 'lock_bell_cost',
+  auto_total_landing_cost: 'landing_cost',
+  total_landing_cost: 'landing_cost',
+  landing_cost: 'landing_cost',
   // Customers
   customer_name: 'customer_name',
   full_name: 'customer_name',
@@ -316,6 +328,12 @@ function getModuleColumns(moduleName, templateVariant = '') {
           { key: 'controller_no', header: 'Controller No.', required: false, width: 20 },
           { key: 'quantity', header: 'Qty', required: false, width: 10 },
           { key: 'purchase_rate', header: 'Purchase Rate *', required: true, width: 15 },
+          { key: 'hsn_code', header: 'HSN Code', required: false, width: 14 },
+          { key: 'gst_amount', header: 'GST Amount (₹)', required: false, width: 16 },
+          { key: 'transport_cost', header: 'Transport Cost (₹)', required: false, width: 18 },
+          { key: 'fitting_cost', header: 'Fitting Cost (₹)', required: false, width: 16 },
+          { key: 'lock_bell_cost', header: 'Lock/Bell Cost (₹)', required: false, width: 18 },
+          { key: 'landing_cost', header: 'Auto: Total Landing Cost', required: false, width: 24 },
           { key: 'selling_price', header: 'Selling Price', required: false, width: 14 },
           { key: 'mrp', header: 'MRP', required: false, width: 12 },
           { key: 'supplier_name', header: 'Supplier Name', required: false, width: 34 },
@@ -338,6 +356,12 @@ function getModuleColumns(moduleName, templateVariant = '') {
         { key: 'category', header: 'Auto: Category', required: false, width: 20 },
         { key: 'size', header: 'Auto: Size', required: false, width: 12 },
         { key: 'color', header: 'Auto: Color', required: false, width: 14 },
+        { key: 'hsn_code', header: 'HSN Code', required: false, width: 14 },
+        { key: 'gst_amount', header: 'GST Amount (₹)', required: false, width: 16 },
+        { key: 'transport_cost', header: 'Transport Cost (₹)', required: false, width: 18 },
+        { key: 'fitting_cost', header: 'Fitting Cost (₹)', required: false, width: 16 },
+        { key: 'lock_bell_cost', header: 'Lock/Bell Cost (₹)', required: false, width: 18 },
+        { key: 'landing_cost', header: 'Auto: Total Landing Cost', required: false, width: 24 },
         { key: 'battery_no', header: 'Battery Serial No.', required: false, width: 20 },
         { key: 'motor_no', header: 'Motor Serial No.', required: false, width: 20 },
         { key: 'charger_no', header: 'Charger Serial No.', required: false, width: 20 },
@@ -469,6 +493,12 @@ async function generateTemplateWorkbook(shopId, firmId, moduleName, { variant = 
       controller_no: variantUpper === 'ECYCLE' ? 'CTRL-2026-0001' : '',
       quantity: 1,
       purchase_rate: variantUpper === 'ECYCLE' ? 24500 : 7200,
+      hsn_code: variantUpper === 'ECYCLE' ? '87116010' : sampleVar?.hsn_code || '87120010',
+      gst_amount: 0,
+      transport_cost: 0,
+      fitting_cost: 0,
+      lock_bell_cost: 0,
+      landing_cost: variantUpper === 'ECYCLE' ? 24500 : 7200,
       selling_price: variantUpper === 'ECYCLE' ? 29500 : 9500,
       mrp: variantUpper === 'ECYCLE' ? 32000 : 10500,
     });
@@ -624,6 +654,23 @@ async function generateTemplateWorkbook(shopId, firmId, moduleName, { variant = 
         };
         cell.font = { italic: true, color: { argb: 'FF64748B' } };
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+      }
+    }
+    const landingColIdx = cols.findIndex((c) => c.key === 'landing_cost') + 1;
+    const purColLetter = variantUpper === 'ECYCLE' ? 'I' : 'E';
+    const gstColLetter = variantUpper === 'ECYCLE' ? 'K' : 'N';
+    const trnColLetter = variantUpper === 'ECYCLE' ? 'L' : 'O';
+    const fitColLetter = variantUpper === 'ECYCLE' ? 'M' : 'P';
+    const lbColLetter = variantUpper === 'ECYCLE' ? 'N' : 'Q';
+    if (landingColIdx > 0) {
+      for (let r = 3; r <= 200; r += 1) {
+        const lCell = wsData.getCell(r, landingColIdx);
+        lCell.value = {
+          formula: `IF(${purColLetter}${r}="","",N(${purColLetter}${r})+N(${gstColLetter}${r})+N(${trnColLetter}${r})+N(${fitColLetter}${r})+N(${lbColLetter}${r}))`,
+          result: '',
+        };
+        lCell.font = { italic: true, color: { argb: 'FF64748B' } };
+        lCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
       }
     }
   } else if (upper === 'CUSTOMERS') {
@@ -922,12 +969,32 @@ async function validateRowsForModule(client, shopId, snap, moduleName, mappedRow
       const purchaseRate = parseCleanNumber(row.purchase_rate);
       const sellingPrice = row.selling_price !== '' && row.selling_price !== undefined ? parseCleanNumber(row.selling_price) : 0;
       const mrp = row.mrp !== '' && row.mrp !== undefined ? parseCleanNumber(row.mrp) : 0;
+      const rawHsn = String(row.hsn_code ?? '').trim();
+      const gstAmount = row.gst_amount !== '' && row.gst_amount !== undefined ? parseCleanNumber(row.gst_amount) : 0;
+      const transportCost = row.transport_cost !== '' && row.transport_cost !== undefined ? parseCleanNumber(row.transport_cost) : 0;
+      const fittingCost = row.fitting_cost !== '' && row.fitting_cost !== undefined ? parseCleanNumber(row.fitting_cost) : 0;
+      const lockBellCost = row.lock_bell_cost !== '' && row.lock_bell_cost !== undefined ? parseCleanNumber(row.lock_bell_cost) : 0;
 
       if (!['FRAME', 'BULK'].includes(entryType)) {
         errors.push('Entry Type must be FRAME or BULK');
       }
       if (!Number.isFinite(purchaseRate) || purchaseRate <= 0) {
         errors.push('Purchase Rate is required and must be > 0');
+      }
+      if (rawHsn && !/^\d{4,8}$/.test(rawHsn)) {
+        errors.push('HSN Code must be 4 to 8 digits');
+      }
+      if (!Number.isFinite(gstAmount) || gstAmount < 0) {
+        errors.push('GST Amount (₹) must be >= 0');
+      }
+      if (!Number.isFinite(transportCost) || transportCost < 0) {
+        errors.push('Transport Cost (₹) must be >= 0');
+      }
+      if (!Number.isFinite(fittingCost) || fittingCost < 0) {
+        errors.push('Fitting Cost (₹) must be >= 0');
+      }
+      if (!Number.isFinite(lockBellCost) || lockBellCost < 0) {
+        errors.push('Lock/Bell Cost (₹) must be >= 0');
       }
 
       // Match Brand + Category + Model + Size against active firm's catalog
@@ -1036,6 +1103,17 @@ async function validateRowsForModule(client, shopId, snap, moduleName, mappedRow
         }
       }
 
+      const isElectricRow = Boolean(matchedVariant?.is_electric || batteryNo || motorNo || chargerNo || controllerNo);
+      const variantHsn = String(matchedVariant?.hsn_code || '').trim();
+      const resolvedHsn =
+        rawHsn ||
+        (isElectricRow && (!variantHsn || variantHsn === '87120010') ? '87116010' : variantHsn || '87120010');
+      const safePur = Number.isFinite(purchaseRate) ? purchaseRate : 0;
+      const safeGst = Number.isFinite(gstAmount) ? gstAmount : 0;
+      const safeTrans = Number.isFinite(transportCost) ? transportCost : 0;
+      const safeFit = Number.isFinite(fittingCost) ? fittingCost : 0;
+      const safeLock = Number.isFinite(lockBellCost) ? lockBellCost : 0;
+
       const norm = {
         variant_id: matchedVariant?.variant_id || null,
         brand: brandInput || matchedVariant?.brand_name || '',
@@ -1053,10 +1131,15 @@ async function validateRowsForModule(client, shopId, snap, moduleName, mappedRow
         controller_no: entryType === 'FRAME' ? controllerNo : '',
         quantity: qty,
         purchase_rate: purchaseRate,
+        gst_amount: safeGst,
+        transport_cost: safeTrans,
+        fitting_cost: safeFit,
+        lock_bell_cost: safeLock,
+        landing_cost: safePur + safeGst + safeTrans + safeFit + safeLock,
         selling_price: sellingPrice > 0 ? sellingPrice : Number(matchedVariant?.selling_price || 0),
         mrp: mrp > 0 ? mrp : Number(matchedVariant?.mrp || 0),
-        hsn_code: matchedVariant?.hsn_code || '87120010',
-        is_electric: Boolean(matchedVariant?.is_electric || batteryNo || motorNo || chargerNo || controllerNo),
+        hsn_code: resolvedHsn,
+        is_electric: isElectricRow,
       };
 
       const isDupDb = entryType === 'FRAME' && frameNo && dbFrameSet.has(frameNo) && errors.length === 1;
@@ -1375,11 +1458,12 @@ async function commitBulkImport(shopId, firmId, userId, moduleName, { rows = [],
           const unitId = crypto.randomUUID();
           await client.query(
             `INSERT INTO cycle_units (
-               id, shop_id, firm_id, supplier_id, variant_id, frame_number,
+               id, shop_id, firm_id, supplier_id, variant_id, frame_number, hsn_code,
                battery_no, battery_serial, motor_no, motor_serial, charger_no, charger_serial, controller_no,
-               purchase_price, selling_price, mrp, status, sync_status
+               purchase_price, gst_amount, transport_cost, fitting_cost, lock_bell_cost, accessories_cost,
+               selling_price, mrp, status, sync_status
              )
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8, $8, $9, $9, $10, $11, $12, $13, 'AVAILABLE', 'PENDING')`,
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $9, $10, $10, $11, $12, $13, $14, $15, $16, $16, $17, $18, 'AVAILABLE', 'PENDING')`,
             [
               unitId,
               shopId,
@@ -1387,11 +1471,16 @@ async function commitBulkImport(shopId, firmId, userId, moduleName, { rows = [],
               n.supplier_id,
               n.variant_id,
               n.frame_number,
+              n.hsn_code || '87120010',
               n.battery_no || null,
               n.motor_no || null,
               n.charger_no || null,
               n.controller_no || null,
               n.purchase_rate,
+              n.gst_amount || 0,
+              n.transport_cost || 0,
+              n.fitting_cost || 0,
+              n.lock_bell_cost || 0,
               n.selling_price || n.mrp || n.purchase_rate,
               n.mrp || n.selling_price || n.purchase_rate,
             ]

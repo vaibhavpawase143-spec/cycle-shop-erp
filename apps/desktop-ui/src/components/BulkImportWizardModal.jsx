@@ -662,6 +662,64 @@ export default function BulkImportWizardModal({ open, onClose, moduleName, title
                                     }`}
                                   />
                                 </div>
+                                <div className="grid grid-cols-3 gap-1 pt-1">
+                                  <input
+                                    value={n.hsn_code ?? ''}
+                                    onChange={(e) => handleInlineCellEdit(idx, 'hsn_code', e.target.value)}
+                                    placeholder="HSN"
+                                    title="HSN Code"
+                                    className="w-full rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] font-mono"
+                                  />
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    value={n.gst_amount ?? 0}
+                                    onChange={(e) => handleInlineCellEdit(idx, 'gst_amount', e.target.value)}
+                                    placeholder="GST ₹"
+                                    title="GST Amount (₹)"
+                                    className="w-full rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] font-mono"
+                                  />
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    value={n.transport_cost ?? 0}
+                                    onChange={(e) => handleInlineCellEdit(idx, 'transport_cost', e.target.value)}
+                                    placeholder="Trans ₹"
+                                    title="Transport Cost (₹)"
+                                    className="w-full rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] font-mono"
+                                  />
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    value={n.fitting_cost ?? 0}
+                                    onChange={(e) => handleInlineCellEdit(idx, 'fitting_cost', e.target.value)}
+                                    placeholder="Fit ₹"
+                                    title="Fitting Cost (₹)"
+                                    className="w-full rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] font-mono"
+                                  />
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    value={n.lock_bell_cost ?? 0}
+                                    onChange={(e) => handleInlineCellEdit(idx, 'lock_bell_cost', e.target.value)}
+                                    placeholder="Lock ₹"
+                                    title="Lock/Bell Cost (₹)"
+                                    className="w-full rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] font-mono"
+                                  />
+                                  <span
+                                    title="Auto: Total Landing Cost"
+                                    className="inline-flex items-center justify-center rounded bg-blue-50 border border-blue-200 px-1.5 py-0.5 text-[10px] font-bold text-[#0F3D91]"
+                                  >
+                                    Land ₹
+                                    {(
+                                      (Number(n.purchase_rate) || 0) +
+                                      (Number(n.gst_amount) || 0) +
+                                      (Number(n.transport_cost) || 0) +
+                                      (Number(n.fitting_cost) || 0) +
+                                      (Number(n.lock_bell_cost) || 0)
+                                    ).toLocaleString('en-IN')}
+                                  </span>
+                                </div>
                                 {n.entry_type !== 'BULK' &&
                                   (n.is_electric || n.battery_no || n.motor_no || n.charger_no || n.controller_no) && (
                                     <div className="grid grid-cols-2 gap-1 pt-1">

@@ -321,7 +321,7 @@ async function run() {
     // Error rows:
     v2Ws.addRow([archerKey, 'FRAME', 'KYS-ARC-26-0001', 1, 11000, 14500, 15000, '', seededBrand, seededCat, '29T', 'Black']); // dup in file
     v2Ws.addRow([archerKey, 'FRAME', 'KYS-ARC-26-0005', 1, 11000, 14500, 15000, '', seededBrand, seededCat, '24T', 'Black']); // size mismatch
-    v2Ws.addRow([archerKey, 'FRAME', 'KYS-ARC-26-0007', 1, 11000, 14500, 15000, '', 'Avon', 'Electric Cycles (E-Cycles)', '16T', 'Black']); // 3-way mismatch
+    v2Ws.addRow([archerKey, 'FRAME', 'KYS-ARC-26-0007', 1, 11000, 14500, 15000, '', 'Avon', 'Kids Cycles', '16T', 'Black']); // 3-way mismatch
     v2Ws.addRow([archerKey, 'FRAME', '2', 20, 11000, 14500, 15000, '', seededBrand, seededCat, '29T', 'Black']); // FRAME with Qty=20 -> MUST reject + suggest_switch_to_bulk
     v2Ws.addRow([archerKey, 'BULK', '', 0, 11000, 14500, 15000, '', seededBrand, seededCat, '29T', 'Black']); // invalid qty 0
     v2Ws.addRow([archerKey, 'BULK', '', -3, 11000, 14500, 15000, '', seededBrand, seededCat, '29T', 'Black']); // invalid qty -3

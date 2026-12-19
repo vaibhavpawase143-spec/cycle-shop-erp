@@ -186,6 +186,12 @@ async function run() {
       'Controller No.',
       'Qty',
       'Purchase Rate *',
+      'HSN Code',
+      'GST Amount (₹)',
+      'Transport Cost (₹)',
+      'Fitting Cost (₹)',
+      'Lock/Bell Cost (₹)',
+      'Auto: Total Landing Cost',
       'Selling Price',
       'MRP',
       'Supplier Name',
@@ -211,7 +217,7 @@ async function run() {
     });
     assert.strictEqual(crossFirm.status, 403);
 
-    // 4. Upload E-Cycle Stock rows + duplicate Battery/Motor check
+    // 4. Upload E-Cycle Stock rows + cost breakdown + negative cost rejection + duplicate Battery/Motor check
     ecWs.addRow([
       eModelKey,
       'FRAME',
@@ -221,12 +227,18 @@ async function run() {
       `CHG-${suf}-001`,
       `CTRL-${suf}-001`,
       1,
-      24000,
+      7500,
+      '87116010',
+      500,
+      200,
+      150,
+      100,
+      '',
       29500,
       32000,
       '',
     ]);
-    // Duplicate Battery & Motor serial inside same file
+    // Duplicate Battery & Motor serial inside same file + negative transport cost
     ecWs.addRow([
       eModelKey,
       'FRAME',
@@ -237,6 +249,12 @@ async function run() {
       `CTRL-${suf}-002`,
       1,
       24000,
+      '',
+      0,
+      -50,
+      0,
+      0,
+      '',
       29500,
       32000,
       '',
@@ -250,8 +268,10 @@ async function run() {
     assert.strictEqual(ecPreview.status, 200);
     assert.strictEqual(ecPreview.data.counts.valid, 1);
     assert.strictEqual(ecPreview.data.counts.error, 1);
+    assert.strictEqual(ecPreview.data.rows[0].normalized.landing_cost, 8450);
     assert.ok(ecPreview.data.rows[1].errors.some((e) => e.includes('Duplicate Battery Serial')));
     assert.ok(ecPreview.data.rows[1].errors.some((e) => e.includes('Duplicate Motor Serial')));
+    assert.ok(ecPreview.data.rows[1].errors.some((e) => e.includes('Transport Cost')));
 
     const ecCommit = await reqJson(baseUrl, 'POST', '/bulk-import/STOCK/commit', {
       token: tokenA,
@@ -261,21 +281,40 @@ async function run() {
     assert.ok(ecCommit.status === 200 || ecCommit.status === 201);
     assert.strictEqual(ecCommit.data.inserted_count, 1);
 
-    // Verify Tracker retrieval (controller_no + battery + motor + charger)
+    // Verify Tracker / Unit Detail Drawer API retrieval (HSN, landing cost breakdown, 4 serials)
     const tracker = await reqJson(baseUrl, 'GET', `/stock/units?search=CTRL-${suf}-001`, {
       token: tokenA,
       firmId: firmA,
     });
     assert.strictEqual(tracker.status, 200);
     assert.strictEqual(tracker.data.units.length, 1);
-    assert.strictEqual(tracker.data.units[0].controller_no, `CTRL-${suf}-001`);
-    assert.strictEqual(tracker.data.units[0].battery_serial, `BAT-${suf}-001`);
+    const u0 = tracker.data.units[0];
+    assert.strictEqual(u0.hsn_code, '87116010');
+    assert.strictEqual(Number(u0.purchase_price), 7500);
+    assert.strictEqual(Number(u0.gst_amount), 500);
+    assert.strictEqual(Number(u0.transport_cost), 200);
+    assert.strictEqual(Number(u0.fitting_cost), 150);
+    assert.strictEqual(Number(u0.lock_bell_cost), 100);
+    assert.strictEqual(Number(u0.landing_cost), 8450);
+    assert.strictEqual(u0.controller_no, `CTRL-${suf}-001`);
+    assert.strictEqual(u0.battery_serial, `BAT-${suf}-001`);
+    assert.strictEqual(u0.motor_serial, `MOT-${suf}-001`);
+    assert.strictEqual(u0.charger_serial, `CHG-${suf}-001`);
 
-    // 5. Normal STOCK template with blank E-Cycle columns still passes
+    // 5. Normal STOCK template contains extra fields & blank optional columns still pass (and blank HSN on E-Cycle defaults to 87116010)
     const stdTpl = await reqBin(baseUrl, 'GET', '/bulk-import/STOCK/template', { token: tokenA, firmId: firmA });
+    const stdZip = await JSZip.loadAsync(stdTpl.buffer);
+    const stdXml = await stdZip.file('xl/worksheets/sheet1.xml').async('string');
+    assert.ok(stdXml.includes('<dataValidations'));
+    assert.ok(!stdXml.includes('x14:dataValidations'));
     const stdWb = new ExcelJS.Workbook();
     await stdWb.xlsx.load(stdTpl.buffer);
     const stdWs = stdWb.getWorksheet('Import_Data');
+    const stdHeaders = [];
+    stdWs.getRow(1).eachCell((cell) => stdHeaders.push(String(cell.value || '').trim()));
+    assert.ok(stdHeaders.includes('HSN Code'));
+    assert.ok(stdHeaders.includes('GST Amount (₹)'));
+    assert.ok(stdHeaders.includes('Auto: Total Landing Cost'));
     stdWs.addRow([eModelKey, 'FRAME', `EC-${suf}-003`, 1, 24000, 29500, 32000, '']);
     const stdPrev = await uploadXlsx(baseUrl, '/bulk-import/STOCK/preview', {
       token: tokenA,
@@ -283,6 +322,7 @@ async function run() {
       buffer: Buffer.from(await stdWb.xlsx.writeBuffer()),
     });
     assert.strictEqual(stdPrev.status, 200);
+    assert.strictEqual(stdPrev.data.rows[0].normalized.hsn_code, '87116010');
     assert.strictEqual(stdPrev.data.counts.valid, 1);
 
     // 6. Manual Opening Stock with controller_no + POS sale carrying e_cycle_serials_json

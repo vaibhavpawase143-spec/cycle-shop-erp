@@ -1801,6 +1801,13 @@ async function convertBulkUnit(req, res) {
         throw err;
       }
       const v = vRes.rows[0];
+      const hsnRes = await client.query(
+        `SELECT COALESCE(NULLIF(m.hsn_code, ''), CASE WHEN COALESCE(m.is_electric, m.is_e_cycle, FALSE) THEN '87116010' ELSE '87120010' END) AS resolved_hsn
+         FROM cycle_variants cv JOIN cycle_models m ON m.id = cv.model_id
+         WHERE cv.id = $1 LIMIT 1`,
+        [variant_id]
+      );
+      const resolvedHsn = hsnRes.rows[0]?.resolved_hsn || '87120010';
       const dup = await client.query(
         `SELECT id FROM cycle_units WHERE shop_id = $1 AND UPPER(frame_number) = $2 LIMIT 1`,
         [shopId, cleanFrame]
@@ -1813,10 +1820,10 @@ async function convertBulkUnit(req, res) {
       const unitId = crypto.randomUUID();
       const ins = await client.query(
         `INSERT INTO cycle_units (
-           id, shop_id, firm_id, variant_id, frame_number,
+           id, shop_id, firm_id, variant_id, frame_number, hsn_code,
            purchase_price, selling_price, mrp, status, sync_status
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'AVAILABLE', 'PENDING')
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'AVAILABLE', 'PENDING')
          RETURNING *`,
         [
           unitId,
@@ -1824,6 +1831,7 @@ async function convertBulkUnit(req, res) {
           firmId,
           variant_id,
           cleanFrame,
+          resolvedHsn,
           0,
           Number(selling_price ?? v.default_selling_price ?? v.mrp ?? 0),
           Number(mrp ?? v.mrp ?? 0),
@@ -1856,7 +1864,8 @@ async function generateSerialsFromBulk(req, res) {
                 COALESCE(v.size, v.wheel_size) AS size, v.color,
                 v.default_selling_price, v.mrp,
                 COALESCE(v.bulk_qty, 0)::int AS bulk_qty,
-                m.name AS model_name, b.name AS brand_name
+                m.name AS model_name, b.name AS brand_name,
+                COALESCE(NULLIF(m.hsn_code, ''), CASE WHEN COALESCE(m.is_electric, m.is_e_cycle, FALSE) THEN '87116010' ELSE '87120010' END) AS resolved_hsn
          FROM cycle_variants v
          JOIN cycle_models m ON m.id = v.model_id
          LEFT JOIN brands b ON b.id = m.brand_id
@@ -1902,12 +1911,12 @@ async function generateSerialsFromBulk(req, res) {
         const unitId = crypto.randomUUID();
         const ins = await client.query(
           `INSERT INTO cycle_units (
-             id, shop_id, firm_id, variant_id, frame_number,
+             id, shop_id, firm_id, variant_id, frame_number, hsn_code,
              purchase_price, selling_price, mrp, status, sync_status
            )
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'AVAILABLE', 'PENDING')
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'AVAILABLE', 'PENDING')
            RETURNING *`,
-          [unitId, shopId, targetFirmId, variant_id, frameNo, 0, sellingPrice, mrp]
+          [unitId, shopId, targetFirmId, variant_id, frameNo, v.resolved_hsn || '87120010', 0, sellingPrice, mrp]
         );
         insertedUnits.push({
           ...ins.rows[0],

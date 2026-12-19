@@ -337,7 +337,10 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
               <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5">
                 <button
                   type="button"
-                  onClick={() => setIsECycleMode(false)}
+                  onClick={() => {
+                    setIsECycleMode(false);
+                    if (hsnCode === '87116010') setHsnCode('87120010');
+                  }}
                   className={`px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
                     !isECycleMode ? 'bg-slate-800 text-white' : 'text-slate-600 hover:bg-slate-100'
                   }`}
@@ -346,7 +349,10 @@ export default function BulkStockModal({ isOpen, onClose, activeShop, onSuccess 
                 </button>
                 <button
                   type="button"
-                  onClick={() => setIsECycleMode(true)}
+                  onClick={() => {
+                    setIsECycleMode(true);
+                    if (!hsnCode || hsnCode === '87120010') setHsnCode('87116010');
+                  }}
                   className={`px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
                     isECycleMode ? 'bg-amber-600 text-white' : 'text-slate-600 hover:bg-slate-100'
                   }`}
