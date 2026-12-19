@@ -68,12 +68,27 @@ export default function LoginPage() {
   async function handleSubmit(e) {
     e.preventDefault();
     setError('');
+    const cleanId = mobile.trim();
+    if (!cleanId) {
+      setError(tr('Email or mobile number is required.'));
+      return;
+    }
+    if (!password || !password.trim()) {
+      setError(tr('Password is required.'));
+      return;
+    }
     setLoading(true);
     try {
       const { data } = await apiClient.post('/auth/login', {
-        mobile: mobile.trim(),
+        mobile: cleanId,
         password,
       });
+      if (data.role === 'SUPER_ADMIN' || data.super_admin) {
+        localStorage.setItem('super_admin_token', data.token);
+        localStorage.setItem('super_admin_user', JSON.stringify(data.super_admin));
+        navigate('/super-admin', { replace: true });
+        return;
+      }
       setSessionToken(data.token, data);
       playLoginWelcome({
         preferences: getCachedAudioPreferences(),
@@ -179,15 +194,9 @@ export default function LoginPage() {
         </button>
       </form>
 
-      <div className="mt-6 pt-4 border-t border-slate-200 flex items-center justify-between text-xs">
+      <div className="mt-6 pt-4 border-t border-slate-200 flex items-center justify-center text-xs">
         <Link to="/register" className="text-slate-500 hover:text-[#0F3D91] hover:underline">
           {s.registerShop}
-        </Link>
-        <Link
-          to="/super-admin/login"
-          className="font-semibold text-slate-500 hover:text-indigo-700 transition-colors"
-        >
-          {s.superAdmin} &rarr;
         </Link>
       </div>
 

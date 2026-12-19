@@ -25,7 +25,6 @@ import LicensePage from './pages/LicensePage';
 import SettingsPage from './pages/SettingsPage';
 import ProfilePage from './pages/ProfilePage';
 import HelpAndGuidePage from './pages/HelpAndGuidePage';
-import SuperAdminLoginPage from './pages/SuperAdminLoginPage';
 import SuperAdminPage from './pages/SuperAdminPage';
 
 class WorkspaceErrorBoundary extends Component {
@@ -99,7 +98,7 @@ function ProtectedRoute({ children }) {
 function SuperAdminRoute({ children }) {
   const token = localStorage.getItem('super_admin_token');
   if (!token) {
-    return <Navigate to="/super-admin/login" replace />;
+    return <Navigate to="/login" replace />;
   }
   return children;
 }
@@ -123,7 +122,7 @@ export default function App() {
     <Routes>
       <Route path="/login" element={<LoginPage />} />
       <Route path="/register" element={<RegisterWizardPage />} />
-      <Route path="/super-admin/login" element={<SuperAdminLoginPage />} />
+      <Route path="/super-admin/login" element={<Navigate to="/login" replace />} />
       <Route
         path="/super-admin"
         element={
