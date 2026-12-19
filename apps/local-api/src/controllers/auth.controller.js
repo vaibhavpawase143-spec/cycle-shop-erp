@@ -424,15 +424,58 @@ async function register(req, res) {
 }
 
 async function login(req, res) {
+  const hasExplicitEmail = req.body?.email !== undefined;
+  const rawEmail = String(req.body?.email || '').trim().toLowerCase();
   const identifier = String(req.body?.mobile || req.body?.email || req.body?.identifier || '').trim();
   const password = String(req.body?.password || '');
 
-  if (!identifier || !password) {
-    return res.status(400).json({ error: 'Mobile number / email and password are required' });
+  if (!identifier || !password.trim()) {
+    return res.status(400).json({ error: 'Email / mobile and password are required' });
+  }
+  if (hasExplicitEmail && !EMAIL_REGEX.test(rawEmail)) {
+    return res.status(400).json({ error: 'Please enter a valid email address' });
   }
 
   const client = await pool.connect();
   try {
+    // 1. Check Super Admin first (by trimmed email) without revealing admin existence on failure
+    const saRes = await client.query(
+      `SELECT id, full_name, email, mobile, password_hash, is_active
+       FROM super_admins
+       WHERE LOWER(email) = LOWER($1)
+       LIMIT 1`,
+      [identifier]
+    );
+    const saRow = saRes.rows[0] || null;
+    if (saRow && saRow.is_active) {
+      const saMatch = await bcrypt.compare(password, saRow.password_hash);
+      if (saMatch) {
+        await client.query(`UPDATE super_admins SET last_login_at = NOW() WHERE id = $1`, [saRow.id]);
+        const saToken = jwt.sign(
+          {
+            super_admin_id: saRow.id,
+            full_name: saRow.full_name,
+            email: saRow.email,
+            role: 'SUPER_ADMIN',
+          },
+          JWT_SECRET,
+          { expiresIn: '8h' }
+        );
+        return res.json({
+          token: saToken,
+          role: 'SUPER_ADMIN',
+          redirect_to: '/super-admin',
+          super_admin: {
+            id: saRow.id,
+            full_name: saRow.full_name,
+            email: saRow.email,
+            mobile: saRow.mobile,
+          },
+        });
+      }
+    }
+
+    // 2. Check Shop Users (OWNER / STAFF) — also handles dual-role email with separate owner password
     const userQuery = await client.query(
       `SELECT u.id, u.shop_id, u.owner_id, u.role_id, u.full_name, u.username, u.phone, u.email,
               u.password_hash, u.failed_attempts, u.locked_until, u.is_active,
@@ -445,7 +488,7 @@ async function login(req, res) {
     );
 
     if (userQuery.rows.length === 0) {
-      return res.status(401).json({ error: 'Invalid mobile number or password' });
+      return res.status(401).json({ error: 'Invalid email or password' });
     }
 
     const userRow = userQuery.rows[0];
@@ -484,7 +527,7 @@ async function login(req, res) {
         });
       }
       return res.status(401).json({
-        error: `Invalid mobile number or password (${5 - nextAttempts} attempt(s) remaining)`,
+        error: 'Invalid email or password',
       });
     }
 

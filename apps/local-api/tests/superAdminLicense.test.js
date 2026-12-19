@@ -246,6 +246,82 @@ async function run() {
     });
     assert.strictEqual(catOk.status, 201);
 
+    // 14. Unified POST /api/auth/login (Super Admin + Owner + Staff + generic 401 + inactive admin + UI static check)
+    const uniSa = await request(baseUrl, 'POST', '/auth/login', {
+      body: { email: 'admin@cyclepro.in', password: 'Admin@123' },
+    });
+    assert.strictEqual(uniSa.status, 200);
+    assert.strictEqual(uniSa.data.role, 'SUPER_ADMIN');
+    assert.strictEqual(uniSa.data.redirect_to, '/super-admin');
+    const uniSaOv = await request(baseUrl, 'GET', '/super-admin/overview', { token: uniSa.data.token });
+    assert.strictEqual(uniSaOv.status, 200);
+
+    // Staff & Owner blocked from /super-admin/overview (403)
+    const staffOv = await request(baseUrl, 'GET', '/super-admin/overview', { token: staffLogin.data.token });
+    assert.strictEqual(staffOv.status, 403);
+    const ownerOv = await request(baseUrl, 'GET', '/super-admin/overview', { token: owner1Token });
+    assert.strictEqual(ownerOv.status, 403);
+
+    // Generic 401 identical for both admin and shop user
+    const badSa = await request(baseUrl, 'POST', '/auth/login', {
+      body: { email: 'admin@cyclepro.in', password: 'WrongPassword!' },
+    });
+    assert.strictEqual(badSa.status, 401);
+    assert.strictEqual(badSa.data.error, 'Invalid email or password');
+
+    const badStaff = await request(baseUrl, 'POST', '/auth/login', {
+      body: { mobile: staffPhone, password: 'WrongPassword!' },
+    });
+    assert.strictEqual(badStaff.status, 401);
+    assert.strictEqual(badStaff.data.error, 'Invalid email or password');
+
+    // Blank / invalid email -> 400
+    const uniBlank = await request(baseUrl, 'POST', '/auth/login', { body: { email: '', password: '' } });
+    assert.strictEqual(uniBlank.status, 400);
+    const uniBadEmail = await request(baseUrl, 'POST', '/auth/login', { body: { email: 'bad-email', password: '123' } });
+    assert.strictEqual(uniBadEmail.status, 400);
+
+    // Inactive Super Admin -> 401 generic
+    const inactEmail = `inactive-sa-${suffix}@example.com`;
+    const inactHash = await bcrypt.hash('Pass@123', 10);
+    const inactId = require('crypto').randomUUID();
+    await pool.query(
+      `INSERT INTO super_admins (id, full_name, email, mobile, password_hash, is_active)
+       VALUES ($1, 'Inactive SA', $2, $3, $4, FALSE)`,
+      [inactId, inactEmail, `77${suffix}11`, inactHash]
+    );
+    try {
+      const inactRes = await request(baseUrl, 'POST', '/auth/login', {
+        body: { email: inactEmail, password: 'Pass@123' },
+      });
+      assert.strictEqual(inactRes.status, 401);
+      assert.strictEqual(inactRes.data.error, 'Invalid email or password');
+    } finally {
+      await pool.query(`DELETE FROM super_admins WHERE id = $1`, [inactId]).catch(() => {});
+    }
+
+    // Static UI check: LoginPage & RegisterWizardPage have no /super-admin/login link; App.jsx redirects /super-admin/login to /login
+    const fs = require('fs');
+    const path = require('path');
+    const loginSrc = fs.readFileSync(path.resolve(__dirname, '../../desktop-ui/src/pages/LoginPage.jsx'), 'utf8');
+    const regSrc = fs.readFileSync(path.resolve(__dirname, '../../desktop-ui/src/pages/RegisterWizardPage.jsx'), 'utf8');
+    const appSrc = fs.readFileSync(path.resolve(__dirname, '../../desktop-ui/src/App.jsx'), 'utf8');
+    assert.ok(!loginSrc.includes('/super-admin/login'), 'LoginPage must not link to /super-admin/login');
+    assert.ok(!regSrc.includes('/super-admin/login'), 'RegisterWizardPage must not link to /super-admin/login');
+    assert.ok(appSrc.includes('path="/super-admin/login" element={<Navigate to="/login" replace />}'));
+
+    // Production dev_otp guard check
+    const prevEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      const { sendEmailOtp } = require('../src/services/emailOtp.service');
+      const prodOtp = await sendEmailOtp({ email: `prod-check-${suffix}@example.com`, purpose: 'SHOP_REGISTRATION' });
+      assert.strictEqual(prodOtp.dev_otp, undefined, 'NODE_ENV=production must never return dev_otp');
+    } finally {
+      process.env.NODE_ENV = prevEnv;
+      await pool.query(`DELETE FROM email_otp_verifications WHERE email = $1`, [`prod-check-${suffix}@example.com`]).catch(() => {});
+    }
+
     console.log('ALL SUPER ADMIN & LICENSE KEY E2E TESTS PASSED!');
   } finally {
     // Clean up temp test shops, keys, and owners

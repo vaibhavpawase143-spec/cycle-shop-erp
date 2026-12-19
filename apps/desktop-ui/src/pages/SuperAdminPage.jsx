@@ -95,7 +95,7 @@ export default function SuperAdminPage() {
   function handleLogout() {
     localStorage.removeItem('super_admin_token');
     localStorage.removeItem('super_admin_user');
-    navigate('/super-admin/login', { replace: true });
+    navigate('/login', { replace: true });
   }
 
   async function loadAll(searchVal = shopSearch, statusVal = shopStatusFilter) {
@@ -133,7 +133,7 @@ export default function SuperAdminPage() {
         handleLogout();
         return;
       }
-      notify('error', err.response?.data?.message || tr("Failed to load Super Admin data."));
+      notify('error', err.response?.data?.error || err.response?.data?.message || tr("Failed to load Super Admin data."));
     } finally {
       setLoading(false);
     }
@@ -150,7 +150,7 @@ export default function SuperAdminPage() {
       notify('success', tr('Shop status updated to {{status}}.', { status }));
       await loadAll();
     } catch (err) {
-      notify('error', err.response?.data?.message || tr("Failed to update shop status."));
+      notify('error', err.response?.data?.error || err.response?.data?.message || tr("Failed to update shop status."));
     } finally {
       setBusyId('');
     }
@@ -166,7 +166,7 @@ export default function SuperAdminPage() {
       );
       await loadAll();
     } catch (err) {
-      notify('error', err.response?.data?.message || tr("Failed to process approval."));
+      notify('error', err.response?.data?.error || err.response?.data?.message || tr("Failed to process approval."));
     } finally {
       setBusyId('');
     }
@@ -706,6 +706,13 @@ export default function SuperAdminPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
+                  {licenseKeys.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="px-4 py-8 text-center text-xs text-slate-400">
+                        {tr("No license keys generated yet.")}
+                      </td>
+                    </tr>
+                  )}
                   {licenseKeys.map((k) => {
                     const statusLabel = k.is_revoked
                       ? 'REVOKED'
