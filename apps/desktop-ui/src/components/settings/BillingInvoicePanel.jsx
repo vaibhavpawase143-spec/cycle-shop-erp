@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, LayoutTemplate, Plus, Printer, Receipt, RotateCcw, Save, ShieldAlert, Star, Trash2 } from 'lucide-react';
 import { formatINR } from '../../utils/formatters';
 import { useLanguage } from '../../i18n/LanguageContext';
@@ -81,6 +81,75 @@ export default function BillingInvoicePanel({
   const [previewPaperSize, setPreviewPaperSize] = useState('A4');
   const [previewInvoiceType, setPreviewInvoiceType] = useState('RETAIL');
   const [selectedTplId, setSelectedTplId] = useState('');
+  const previewContainerRef = useRef(null);
+
+  const handleTestPrint = () => {
+    const sheetEl = previewContainerRef.current?.querySelector('[data-invoice-sheet="true"]');
+    if (!sheetEl) {
+      window.print();
+      return;
+    }
+    const pageRule =
+      previewPaperSize === 'THERMAL_80MM'
+        ? '@page { size: 80mm auto; margin: 2.5mm; }'
+        : previewPaperSize === 'A5'
+        ? '@page { size: A5 portrait; margin: 5mm; }'
+        : '@page { size: A4 portrait; margin: 6mm; }';
+
+    const iframe = document.createElement('iframe');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    document.body.appendChild(iframe);
+
+    const doc = iframe.contentWindow?.document;
+    if (!doc) {
+      document.body.removeChild(iframe);
+      window.print();
+      return;
+    }
+    doc.open();
+    doc.write(`<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Test Print Preview</title>
+    <style>
+      ${pageRule}
+      * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      html, body { margin: 0; padding: 0; background: #ffffff; height: auto; }
+      [data-invoice-sheet="true"] {
+        width: 100% !important;
+        max-width: 100% !important;
+        min-height: 0 !important;
+        height: auto !important;
+        transform: none !important;
+        zoom: 1 !important;
+        box-shadow: none !important;
+      }
+      .preview-active-field-highlight {
+        outline: none !important;
+        background: transparent !important;
+      }
+    </style>
+  </head>
+  <body>${sheetEl.outerHTML}</body>
+</html>`);
+    doc.close();
+    setTimeout(() => {
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } finally {
+        setTimeout(() => {
+          if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+        }, 1000);
+      }
+    }, 150);
+  };
   const [tplForm, setTplForm] = useState({
     id: null,
     template_name: s.standardTemplate,
@@ -199,14 +268,16 @@ export default function BillingInvoicePanel({
           id: 'sample-1',
           model_name: 'Hero Sprint 26T',
           brand_name: 'Hero',
-          size_label: '26T',
-          color_name: 'Neon Red',
+          size: '26T',
+          color: 'Neon Red',
           hsn_code: '87120010',
           qty: previewInvoiceType === 'WHOLESALE' ? 2 : 1,
-          unit_price: 6000,
-          gst_percent: 5,
+          mrp: previewInvoiceType === 'WHOLESALE' ? 6500 : 12500,
+          selling_price: previewInvoiceType === 'WHOLESALE' ? 6000 : 12000,
+          gst_rate: 5,
+          gst_amount: 600,
           line_total: 12600,
-          frame_number: 'HS26T9001',
+          frame_number_snapshot: 'HS26T9001',
         },
       ],
       custom_bill_fields: customFields,
@@ -459,9 +530,9 @@ export default function BillingInvoicePanel({
           </div>
         </div>
 
-        <div className="grid gap-6 xl:grid-cols-[1.15fr_0.85fr]">
+        <div className="grid gap-6 grid-cols-1 2xl:grid-cols-[1.05fr_0.95fr] min-w-0">
           {/* Left: Field Editor & Position Controls */}
-          <div className="space-y-3">
+          <div className="space-y-3 min-w-0">
             {customFields.map((field, index) => {
               const currentZone = field.zone || 'INVOICE_META';
               const zoneSiblings = customFields
@@ -475,22 +546,23 @@ export default function BillingInvoicePanel({
                   key={field.id}
                   onClick={() => setHighlightedFieldId(field.id)}
                   onFocus={() => setHighlightedFieldId(field.id)}
-                  className={`space-y-2.5 rounded-lg border p-3 transition-colors ${
+                  className={`space-y-3 rounded-lg border p-3.5 transition-colors min-w-0 ${
                     isHighlighted ? 'border-blue-500 bg-blue-50/40' : 'border-slate-200 bg-slate-50'
                   }`}
                 >
-                  <div className="grid gap-3 lg:grid-cols-[1.4fr_0.9fr_1.3fr_auto]">
-                    <div>
+                  <div className="grid gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-[1.4fr_0.9fr_1.2fr_auto]">
+                    <div className="min-w-0">
                       <label className="mb-1 block text-[11px] font-semibold text-slate-600">Label</label>
                       <input
                         disabled={!canManage}
                         value={field.label || ''}
                         onChange={(event) => setCustomFields((fields) => fields.map((item, i) => i === index ? { ...item, label: event.target.value } : item))}
                         maxLength={100}
-                        className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                        placeholder="e.g. Delivery Boy"
+                        className="w-full min-w-[140px] rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                       />
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <label className="mb-1 block text-[11px] font-semibold text-slate-600">Type</label>
                       <select
                         disabled={!canManage}
@@ -502,19 +574,19 @@ export default function BillingInvoicePanel({
                       </select>
                     </div>
                     {field.field_type === 'select' ? (
-                      <div>
+                      <div className="min-w-0">
                         <label className="mb-1 block text-[11px] font-semibold text-slate-600">Options (comma separated)</label>
                         <input
                           disabled={!canManage}
                           value={(field.options || []).join(', ')}
                           onChange={(event) => setCustomFields((fields) => fields.map((item, i) => i === index ? { ...item, options: event.target.value.split(',').map((option) => option.trim()).filter(Boolean) } : item))}
                           placeholder="Yes, No"
-                          className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                          className="w-full min-w-[140px] rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                         />
                       </div>
                     ) : (
-                      <div className="flex flex-wrap items-end gap-3 pb-1 text-xs">
-                        <label className="inline-flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-3 pt-4 text-xs">
+                        <label className="inline-flex items-center gap-1.5 whitespace-nowrap">
                           <input
                             type="checkbox"
                             disabled={!canManage}
@@ -523,7 +595,7 @@ export default function BillingInvoicePanel({
                           />
                           Required
                         </label>
-                        <label className="inline-flex items-center gap-1.5">
+                        <label className="inline-flex items-center gap-1.5 whitespace-nowrap">
                           <input
                             type="checkbox"
                             disabled={!canManage}
@@ -534,20 +606,20 @@ export default function BillingInvoicePanel({
                         </label>
                       </div>
                     )}
-                    <div className="flex flex-wrap items-end gap-1.5 pb-0.5 text-xs">
+                    <div className="flex flex-wrap items-center gap-1.5 pt-4 text-xs">
                       {field.field_type === 'select' && (
                         <>
-                          <label className="inline-flex items-center gap-1">
+                          <label className="inline-flex items-center gap-1 whitespace-nowrap">
                             <input type="checkbox" disabled={!canManage} checked={Boolean(field.required)} onChange={(event) => setCustomFields((fields) => fields.map((item, i) => i === index ? { ...item, required: event.target.checked } : item))} />
                             Req
                           </label>
-                          <label className="inline-flex items-center gap-1">
+                          <label className="inline-flex items-center gap-1 whitespace-nowrap">
                             <input type="checkbox" disabled={!canManage} checked={Boolean(field.show_on_print)} onChange={(event) => setCustomFields((fields) => fields.map((item, i) => i === index ? { ...item, show_on_print: event.target.checked } : item))} />
                             Print
                           </label>
                         </>
                       )}
-                      <label className="inline-flex items-center gap-1">
+                      <label className="inline-flex items-center gap-1 whitespace-nowrap">
                         <input type="checkbox" disabled={!canManage} checked={field.active !== false} onChange={(event) => setCustomFields((fields) => fields.map((item, i) => i === index ? { ...item, active: event.target.checked } : item))} />
                         Active
                       </label>
@@ -558,57 +630,59 @@ export default function BillingInvoicePanel({
                   </div>
 
                   {/* Position & Visibility Row */}
-                  <div className="grid gap-2 border-t border-slate-200/80 pt-2 sm:grid-cols-3 lg:grid-cols-[1.3fr_0.8fr_0.8fr_1.4fr]">
-                    <div>
-                      <label className="mb-0.5 block text-[10px] font-semibold uppercase tracking-wide text-slate-500">Print Zone</label>
-                      <select
-                        disabled={!canManage}
-                        value={currentZone}
-                        onChange={(event) => setCustomFields((fields) => fields.map((item, i) => i === index ? { ...item, zone: event.target.value } : item))}
-                        className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
-                      >
-                        {CUSTOM_FIELD_ZONES.map((z) => <option key={z.value} value={z.value}>{z.label}</option>)}
-                      </select>
+                  <div className="space-y-2 border-t border-slate-200/80 pt-2.5">
+                    <div className="grid gap-2.5 grid-cols-1 sm:grid-cols-3">
+                      <div className="min-w-0">
+                        <label className="mb-0.5 block text-[10px] font-semibold uppercase tracking-wide text-slate-500">Print Zone</label>
+                        <select
+                          disabled={!canManage}
+                          value={currentZone}
+                          onChange={(event) => setCustomFields((fields) => fields.map((item, i) => i === index ? { ...item, zone: event.target.value } : item))}
+                          className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                        >
+                          {CUSTOM_FIELD_ZONES.map((z) => <option key={z.value} value={z.value}>{z.label}</option>)}
+                        </select>
+                      </div>
+                      <div className="min-w-0">
+                        <label className="mb-0.5 block text-[10px] font-semibold uppercase tracking-wide text-slate-500">Align</label>
+                        <select
+                          disabled={!canManage}
+                          value={field.align || 'LEFT'}
+                          onChange={(event) => setCustomFields((fields) => fields.map((item, i) => i === index ? { ...item, align: event.target.value } : item))}
+                          className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                        >
+                          <option value="LEFT">Left</option>
+                          <option value="CENTER">Center</option>
+                          <option value="RIGHT">Right</option>
+                        </select>
+                      </div>
+                      <div className="min-w-0">
+                        <label className="mb-0.5 block text-[10px] font-semibold uppercase tracking-wide text-slate-500">Width</label>
+                        <select
+                          disabled={!canManage}
+                          value={field.width || 'HALF'}
+                          onChange={(event) => setCustomFields((fields) => fields.map((item, i) => i === index ? { ...item, width: event.target.value } : item))}
+                          className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                        >
+                          <option value="HALF">Half (2-col)</option>
+                          <option value="FULL">Full Row</option>
+                        </select>
+                      </div>
                     </div>
-                    <div>
-                      <label className="mb-0.5 block text-[10px] font-semibold uppercase tracking-wide text-slate-500">Align</label>
-                      <select
-                        disabled={!canManage}
-                        value={field.align || 'LEFT'}
-                        onChange={(event) => setCustomFields((fields) => fields.map((item, i) => i === index ? { ...item, align: event.target.value } : item))}
-                        className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
-                      >
-                        <option value="LEFT">Left</option>
-                        <option value="CENTER">Center</option>
-                        <option value="RIGHT">Right</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="mb-0.5 block text-[10px] font-semibold uppercase tracking-wide text-slate-500">Width</label>
-                      <select
-                        disabled={!canManage}
-                        value={field.width || 'HALF'}
-                        onChange={(event) => setCustomFields((fields) => fields.map((item, i) => i === index ? { ...item, width: event.target.value } : item))}
-                        className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
-                      >
-                        <option value="HALF">Half (2-col)</option>
-                        <option value="FULL">Full Row</option>
-                      </select>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2.5 pt-3 text-[11px] text-slate-700">
-                      <label className="inline-flex items-center gap-1">
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-slate-700">
+                      <label className="inline-flex items-center gap-1.5 whitespace-nowrap">
                         <input type="checkbox" disabled={!canManage} checked={field.show_label !== false} onChange={(event) => setCustomFields((fields) => fields.map((item, i) => i === index ? { ...item, show_label: event.target.checked } : item))} />
                         Show Label
                       </label>
-                      <label className="inline-flex items-center gap-1">
+                      <label className="inline-flex items-center gap-1.5 whitespace-nowrap">
                         <input type="checkbox" disabled={!canManage} checked={field.show_on_retail !== false} onChange={(event) => setCustomFields((fields) => fields.map((item, i) => i === index ? { ...item, show_on_retail: event.target.checked } : item))} />
                         Retail
                       </label>
-                      <label className="inline-flex items-center gap-1">
+                      <label className="inline-flex items-center gap-1.5 whitespace-nowrap">
                         <input type="checkbox" disabled={!canManage} checked={field.show_on_wholesale !== false} onChange={(event) => setCustomFields((fields) => fields.map((item, i) => i === index ? { ...item, show_on_wholesale: event.target.checked } : item))} />
                         Wholesale
                       </label>
-                      <label className="inline-flex items-center gap-1">
+                      <label className="inline-flex items-center gap-1.5 whitespace-nowrap">
                         <input type="checkbox" disabled={!canManage} checked={field.show_on_thermal !== false} onChange={(event) => setCustomFields((fields) => fields.map((item, i) => i === index ? { ...item, show_on_thermal: event.target.checked } : item))} />
                         Thermal
                       </label>
@@ -652,23 +726,23 @@ export default function BillingInvoicePanel({
           </div>
 
           {/* Right: Live Real-Time Bill Preview */}
-          <div className="rounded-xl border border-slate-200 bg-slate-100 p-3 flex flex-col gap-3 xl:sticky xl:top-4 self-start">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
-              <div>
+          <div className="rounded-xl border border-slate-200 bg-slate-100 p-3 flex flex-col gap-3 min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2 min-w-0">
+              <div className="min-w-0">
                 <div className="text-xs font-bold text-slate-800">Live Real-Time Bill Preview</div>
-                <div className="text-[11px] text-slate-500">Click any field on the left to highlight it here.</div>
+                <div className="text-[11px] text-slate-500">Click any field above/left to highlight it here.</div>
               </div>
               <button
                 type="button"
-                onClick={() => window.print()}
-                className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                onClick={handleTestPrint}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 shrink-0 cursor-pointer"
               >
-                <Printer className="h-3 w-3" /> Test Print Preview
+                <Printer className="h-3.5 w-3.5" /> Test Print Preview
               </button>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5 text-[11px] font-semibold">
+            <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+              <div className="inline-flex flex-wrap rounded-lg border border-slate-300 bg-white p-0.5 text-[11px] font-semibold">
                 {[
                   { id: 'A4', label: 'A4' },
                   { id: 'A5', label: 'A5' },
@@ -678,7 +752,7 @@ export default function BillingInvoicePanel({
                     key={opt.id}
                     type="button"
                     onClick={() => setPreviewPaperSize(opt.id)}
-                    className={`rounded-md px-2.5 py-1 ${
+                    className={`rounded-md px-2.5 py-1 whitespace-nowrap ${
                       previewPaperSize === opt.id ? 'bg-[#0F3D91] text-white' : 'text-slate-600 hover:bg-slate-100'
                     }`}
                   >
@@ -687,7 +761,7 @@ export default function BillingInvoicePanel({
                 ))}
               </div>
 
-              <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5 text-[11px] font-semibold">
+              <div className="inline-flex flex-wrap rounded-lg border border-slate-300 bg-white p-0.5 text-[11px] font-semibold">
                 {[
                   { id: 'RETAIL', label: 'Retail (RET)' },
                   { id: 'WHOLESALE', label: 'Wholesale (WHO)' },
@@ -696,7 +770,7 @@ export default function BillingInvoicePanel({
                     key={opt.id}
                     type="button"
                     onClick={() => setPreviewInvoiceType(opt.id)}
-                    className={`rounded-md px-2.5 py-1 ${
+                    className={`rounded-md px-2.5 py-1 whitespace-nowrap ${
                       previewInvoiceType === opt.id ? 'bg-emerald-700 text-white' : 'text-slate-600 hover:bg-slate-100'
                     }`}
                   >
@@ -706,14 +780,22 @@ export default function BillingInvoicePanel({
               </div>
             </div>
 
-            <div className="max-h-[620px] overflow-auto rounded-lg border border-slate-300 bg-white p-2 flex justify-center">
-              <div style={{ width: previewPaperSize === 'THERMAL_80MM' ? '320px' : '100%' }}>
+            <div
+              ref={previewContainerRef}
+              className="max-h-[680px] overflow-auto rounded-lg border border-slate-300 bg-white p-3"
+            >
+              <div
+                style={{
+                  width: previewPaperSize === 'THERMAL_80MM' ? '320px' : 'fit-content',
+                  margin: '0 auto',
+                }}
+              >
                 <DynamicInvoiceRenderer
                   invoice={previewInvoice}
                   templateConfig={activePreviewTemplate}
                   paperSizeOverride={previewPaperSize}
                   printable={true}
-                  previewZoom={previewPaperSize === 'THERMAL_80MM' ? 1 : 0.68}
+                  previewZoom={1}
                   highlightedFieldId={highlightedFieldId}
                 />
               </div>

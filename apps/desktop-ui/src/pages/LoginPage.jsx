@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Lock, Phone, AlertCircle, ArrowRight, CheckCircle2, Sparkles, X } from 'lucide-react';
+import { Lock, Mail, AlertCircle, ArrowRight, CheckCircle2, Sparkles, X } from 'lucide-react';
 import AuthLayout from '../components/AuthLayout';
 import apiClient from '../api/client';
 import { useLanguage } from '../i18n/LanguageContext';
@@ -16,13 +16,29 @@ function getCachedAudioPreferences() {
   }
 }
 
+const REMEMBERED_EMAIL_KEY = 'cyclepro_remembered_email';
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 export default function LoginPage() {
   const { language } = useLanguage();
   const { setSessionToken } = useAuth();
   const s = REMAINING_STRINGS[language].login;
   const tr = (value, replacements) => remainingText(s, value, replacements);
   const navigate = useNavigate();
-  const [mobile, setMobile] = useState('');
+  const [email, setEmail] = useState(() => {
+    try {
+      return localStorage.getItem(REMEMBERED_EMAIL_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [rememberEmail, setRememberEmail] = useState(() => {
+    try {
+      return Boolean(localStorage.getItem(REMEMBERED_EMAIL_KEY));
+    } catch {
+      return false;
+    }
+  });
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [trialLoading, setTrialLoading] = useState(false);
@@ -68,19 +84,32 @@ export default function LoginPage() {
   async function handleSubmit(e) {
     e.preventDefault();
     setError('');
-    const cleanId = mobile.trim();
-    if (!cleanId) {
-      setError(tr('Email or mobile number is required.'));
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail) {
+      setError(language === 'mr' ? 'ईमेल पत्ता आवश्यक आहे.' : 'Email address is required.');
+      return;
+    }
+    if (!EMAIL_REGEX.test(cleanEmail)) {
+      setError(language === 'mr' ? 'कृपया वैध ईमेल पत्ता प्रविष्ट करा.' : 'Please enter a valid email address.');
       return;
     }
     if (!password || !password.trim()) {
       setError(tr('Password is required.'));
       return;
     }
+    try {
+      if (rememberEmail) {
+        localStorage.setItem(REMEMBERED_EMAIL_KEY, cleanEmail);
+      } else {
+        localStorage.removeItem(REMEMBERED_EMAIL_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
     setLoading(true);
     try {
       const { data } = await apiClient.post('/auth/login', {
-        mobile: cleanId,
+        email: cleanEmail,
         password,
       });
       if (data.role === 'SUPER_ADMIN' || data.super_admin) {
@@ -106,7 +135,7 @@ export default function LoginPage() {
   return (
     <AuthLayout
       title={s.welcome}
-      subtitle={s.subtitle}
+      subtitle={language === 'mr' ? 'तुमच्या नोंदणीकृत ईमेल आणि पासवर्डने साइन इन करा.' : 'Sign in with your registered email and password.'}
     >
       {error && (
         <div className="mb-5 flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
@@ -133,19 +162,22 @@ export default function LoginPage() {
         </p>
       </div>
 
-      <form onSubmit={handleSubmit} className="space-y-4">
+      <form onSubmit={handleSubmit} autoComplete="on" className="space-y-4">
         <div>
-          <label className="block text-sm font-medium text-slate-700 mb-1.5">
-            {s.mobileLabel}
+          <label htmlFor="login-email" className="block text-sm font-medium text-slate-700 mb-1.5">
+            {language === 'mr' ? 'ईमेल पत्ता' : 'Email Address'}
           </label>
           <div className="relative">
-            <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
-              type="text"
+              id="login-email"
+              name="email"
+              type="email"
+              autoComplete="username"
               required
-              value={mobile}
-              onChange={(e) => setMobile(e.target.value)}
-              placeholder={tr("7666084107 or vaibhavpawase143@gmail.com")}
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder={language === 'mr' ? 'तुमचा ईमेल पत्ता प्रविष्ट करा' : 'Enter your email address'}
               className="w-full rounded-lg border border-slate-300 pl-10 pr-3.5 py-2.5 text-sm focus:border-[#0F3D91] focus:outline-none focus:ring-2 focus:ring-[#0F3D91]/15"
             />
           </div>
@@ -153,7 +185,7 @@ export default function LoginPage() {
 
         <div>
           <div className="flex items-center justify-between mb-1.5">
-            <label className="block text-sm font-medium text-slate-700">
+            <label htmlFor="login-password" className="block text-sm font-medium text-slate-700">
               {s.password}
             </label>
             <button
@@ -161,7 +193,7 @@ export default function LoginPage() {
               onClick={() => {
                 setForgotOpen(true);
                 setForgotStep(1);
-                setForgotIdentifier(mobile.trim());
+                setForgotIdentifier(email.trim());
                 setForgotOtp('');
                 setForgotNewPassword('');
                 setForgotMsg({ type: '', text: '' });
@@ -174,7 +206,10 @@ export default function LoginPage() {
           <div className="relative">
             <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
+              id="login-password"
+              name="password"
               type="password"
+              autoComplete="current-password"
               required
               value={password}
               onChange={(e) => setPassword(e.target.value)}
@@ -182,6 +217,28 @@ export default function LoginPage() {
               className="w-full rounded-lg border border-slate-300 pl-10 pr-3.5 py-2.5 text-sm focus:border-[#0F3D91] focus:outline-none focus:ring-2 focus:ring-[#0F3D91]/15"
             />
           </div>
+        </div>
+
+        <div className="flex items-center justify-between">
+          <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={rememberEmail}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                setRememberEmail(checked);
+                if (!checked) {
+                  try {
+                    localStorage.removeItem(REMEMBERED_EMAIL_KEY);
+                  } catch {
+                    // ignore
+                  }
+                }
+              }}
+              className="rounded border-slate-300 text-[#0F3D91] focus:ring-[#0F3D91]"
+            />
+            <span>{language === 'mr' ? 'ईमेल लक्षात ठेवा' : 'Remember email'}</span>
+          </label>
         </div>
 
         <button
@@ -274,7 +331,7 @@ export default function LoginPage() {
                     required
                     value={forgotIdentifier}
                     onChange={(e) => setForgotIdentifier(e.target.value)}
-                    placeholder={tr("vaibhavpawase143@gmail.com or 7666084107")}
+                    placeholder={language === 'mr' ? 'मालक ईमेल किंवा मोबाईल प्रविष्ट करा' : 'Enter owner email or mobile number'}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                   />
                 </div>

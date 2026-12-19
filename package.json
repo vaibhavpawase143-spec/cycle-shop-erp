@@ -1,6 +1,6 @@
 {
   "name": "cyclepro-erp",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "CyclePro ERP by Tech Vision — Offline-First Cycle Shop ERP & Billing Desktop Application",
   "main": "electron/main.js",

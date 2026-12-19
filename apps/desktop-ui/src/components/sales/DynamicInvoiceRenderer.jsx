@@ -478,7 +478,7 @@ export default function DynamicInvoiceRenderer({
           transformOrigin: 'top center',
         }}
       >
-        {printable && <style media="print">{`${pageCssRule} .preview-active-field-highlight{outline:none!important;background:transparent!important;}`}</style>}
+        {printable && <style media="print">{`${pageCssRule} .preview-active-field-highlight{outline:none!important;background:transparent!important;} [data-invoice-sheet="true"]{width:100%!important;max-width:100%!important;min-height:0!important;height:auto!important;transform:none!important;zoom:1!important;box-shadow:none!important;}`}</style>}
 
         {/* Thermal Header */}
         <div style={{ textAlign: 'center', borderBottom: '1px dashed #334155', paddingBottom: '6px', marginBottom: '6px' }}>
@@ -708,7 +708,7 @@ export default function DynamicInvoiceRenderer({
         transformOrigin: 'top center',
       }}
     >
-      {printable && <style media="print">{`${pageCssRule} .preview-active-field-highlight{outline:none!important;background:transparent!important;}`}</style>}
+      {printable && <style media="print">{`${pageCssRule} .preview-active-field-highlight{outline:none!important;background:transparent!important;} [data-invoice-sheet="true"]{width:100%!important;max-width:100%!important;min-height:0!important;height:auto!important;transform:none!important;zoom:1!important;box-shadow:none!important;}`}</style>}
 
       <div>
         {/* TOP HEADER BANNER */}

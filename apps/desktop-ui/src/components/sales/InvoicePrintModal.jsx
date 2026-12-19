@@ -116,6 +116,18 @@ export default function InvoicePrintModal({
           #invoice-print-portal-root * {
             visibility: visible !important;
           }
+          #invoice-print-portal-root .print-modal-shell,
+          #invoice-print-portal-root .print-modal-scroll {
+            max-height: none !important;
+            height: auto !important;
+            overflow: visible !important;
+            border: none !important;
+            box-shadow: none !important;
+            padding: 0 !important;
+            margin: 0 !important;
+            background: transparent !important;
+            display: block !important;
+          }
           #invoice-print-portal-root .no-print,
           #invoice-print-portal-root .no-print * {
             display: none !important;
