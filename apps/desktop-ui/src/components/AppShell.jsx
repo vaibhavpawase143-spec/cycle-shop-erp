@@ -1042,9 +1042,23 @@ export default function AppShell({ children }) {
           )}
 
           {NAV_GROUPS.map((group, groupIdx) => {
-            const visibleItems = group.items.filter(
-              (item) => !item.ownerOnly || profile?.user?.role === 'OWNER'
+            const PROTECTED_SIDEBAR_ROUTES = new Set(['/dashboard', '/settings', '/staff']);
+            const hiddenSidebarSet = new Set(
+              Array.isArray(shopSettings?.ux_preferences?.hidden_sidebar_items)
+                ? shopSettings.ux_preferences.hidden_sidebar_items
+                : []
             );
+            const visibleItems = group.items.filter((item) => {
+              if (item.ownerOnly && profile?.user?.role !== 'OWNER') return false;
+              if (
+                profile?.user?.role === 'OWNER' &&
+                !PROTECTED_SIDEBAR_ROUTES.has(item.to) &&
+                hiddenSidebarSet.has(item.to)
+              ) {
+                return false;
+              }
+              return true;
+            });
             if (visibleItems.length === 0) return null;
             const groupLabel = locale.nav.groups[group.key];
             return (

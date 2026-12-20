@@ -561,6 +561,19 @@ async function updateShopSection({ shopId, userId, section, payload, ipAddress, 
             updatedValue.shortcuts[key] = value;
           }
         }
+        if (updatedValue.hidden_sidebar_items !== undefined) {
+          if (!Array.isArray(updatedValue.hidden_sidebar_items)) {
+            throw createHttpError('hidden_sidebar_items must be an array of route paths', 400);
+          }
+          const PROTECTED_SIDEBAR_ROUTES = new Set(['/dashboard', '/settings', '/staff']);
+          updatedValue.hidden_sidebar_items = [
+            ...new Set(
+              updatedValue.hidden_sidebar_items
+                .map((route) => String(route || '').trim())
+                .filter((route) => route.startsWith('/') && route.length <= 64 && !PROTECTED_SIDEBAR_ROUTES.has(route))
+            ),
+          ].slice(0, 30);
+        }
         await client.query(
           `UPDATE shops SET ux_preferences = $1::jsonb, updated_at = NOW() WHERE id = $2`,
           [JSON.stringify(updatedValue), shopId]
