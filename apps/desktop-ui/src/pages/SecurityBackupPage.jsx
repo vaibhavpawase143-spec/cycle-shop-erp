@@ -121,12 +121,13 @@ function SecurityBackupContent() {
       setCleanConfirmText('');
       setSelectedCleanCats([]);
       setResetInvoiceSeq(false);
-      await loadCleanCounts();
+      await Promise.all([loadCleanCounts(), loadAll()]);
       emitDataUpdated('stock');
       emitDataUpdated('sales');
+      const folderInfo = data.backup_relative_folder || data.backup_folder || 'pre_clean';
       setFeedback({
         type: 'success',
-        text: `Pre-clean backup saved (${data.backup_file}). Cleaned selected categories successfully.`,
+        text: `Pre-clean backup saved in ${folderInfo} (${data.backup_file}). Cleaned selected categories successfully.`,
       });
     } catch (err) {
       setFeedback({
@@ -1194,6 +1195,28 @@ function SecurityBackupContent() {
                   );
                 })}
               </select>
+              {restoreDateFilter && filteredRestoreBackups.length === 0 && (
+                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">
+                  <span>
+                    {backups.length > 0
+                      ? `No backups on ${new Date(`${restoreDateFilter}T00:00:00`).toLocaleDateString('en-IN')} — latest available: ${new Date(backups[0].sort_ts_ms || backups[0].created_at).toLocaleDateString('en-IN')}`
+                      : `No backups on ${new Date(`${restoreDateFilter}T00:00:00`).toLocaleDateString('en-IN')}`}
+                  </span>
+                  {backups.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRestoreDateFilter('');
+                        setRestoreForm((prev) => ({ ...prev, backup_id: backups[0].id, cloud_file_id: '', cloud_file_name: '' }));
+                        setRestorePreview(null);
+                      }}
+                      className="font-bold text-[#0F3D91] underline cursor-pointer"
+                    >
+                      {tr("Jump to latest")}
+                    </button>
+                  )}
+                </div>
+              )}
               {restoreForm.cloud_file_id && (
                 <p className="mt-1 text-[11px] font-semibold text-[#0F3D91]">
                   {tr('Restoring directly from Google Drive:')} <span className="font-mono">{restoreForm.cloud_file_name || restoreForm.cloud_file_id}</span>

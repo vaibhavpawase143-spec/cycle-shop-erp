@@ -206,7 +206,7 @@ async function uploadToGoogleDrive(config, shopCode, fileName, fileBuffer) {
 
 async function performEncryptedBackupAndCloudUpload(
   client,
-  { shopId, userId, firmId, backupType, triggerSource, ipAddress, filePrefix = 'cyclepro' }
+  { shopId, userId, firmId, backupType, triggerSource, ipAddress, filePrefix = 'cyclepro', subDir = '' }
 ) {
   const shopRes = await client.query(`SELECT code, name FROM shops WHERE id = $1 LIMIT 1`, [shopId]);
   const shopCode = shopRes.rows[0]?.code || shopId.slice(0, 8);
@@ -289,7 +289,10 @@ async function performEncryptedBackupAndCloudUpload(
   const checksumHash = crypto.createHash('sha256').update(plaintext, 'utf8').digest('hex');
   const encryptedBuf = encryptAes256Gcm(plaintext);
 
-  const shopBackupDir = path.join(BACKUPS_ROOT, shopCode);
+  const cleanSubDir = String(subDir || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  const shopBackupDir = cleanSubDir
+    ? path.join(BACKUPS_ROOT, cleanSubDir, shopCode)
+    : path.join(BACKUPS_ROOT, shopCode);
   fs.mkdirSync(shopBackupDir, { recursive: true });
 
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -1775,7 +1778,7 @@ async function cleanTrialData(req, res) {
         }
       }
 
-      // 3. Mandatory pre-clean encrypted backup
+      // 3. Mandatory pre-clean encrypted backup into dedicated pre_clean/<shop_code>/ folder
       const backupLog = await performEncryptedBackupAndCloudUpload(client, {
         shopId,
         userId,
@@ -1784,6 +1787,7 @@ async function cleanTrialData(req, res) {
         triggerSource: 'MANUAL',
         ipAddress: req.ip || '127.0.0.1',
         filePrefix: 'pre_clean',
+        subDir: 'pre_clean',
       });
 
       // 4. Atomic shop-scoped deletion in safe FK order
@@ -1888,6 +1892,8 @@ async function cleanTrialData(req, res) {
         success: true,
         backup_file: backupLog.file_name,
         backup_path: backupLog.file_path,
+        backup_folder: path.dirname(backupLog.file_path),
+        backup_relative_folder: path.relative(BACKUPS_ROOT, path.dirname(backupLog.file_path)).replace(/\\/g, '/'),
         deleted_counts: deletedCounts,
       };
     });
