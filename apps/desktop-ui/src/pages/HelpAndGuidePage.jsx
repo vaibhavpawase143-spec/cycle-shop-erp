@@ -364,10 +364,6 @@ export default function HelpAndGuidePage() {
                 <MessageCircle className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                 <span>WhatsApp: {resources?.support?.whatsapp || '+91 96993 53648, +91 96042 31760, +91 76660 84107'}</span>
               </p>
-              <p className="flex items-center gap-1.5">
-                <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                <span>{resources?.support?.email || 'admin@cyclepro.in'}</span>
-              </p>
             </div>
           </div>
         </div>

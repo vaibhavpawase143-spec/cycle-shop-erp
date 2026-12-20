@@ -28,7 +28,7 @@ const TABS = [
   { id: 'restore', label: 'Restore Wizard (Selective & PITR)' },
   { id: 'dr', label: 'Monthly DR Testing' },
   { id: 'audit', label: 'Tamper-Proof Audit Logs' },
-  { id: 'clean-data', label: 'Clean Trial / Test Data' },
+  { id: 'clean-data', label: 'Selective Clean DB / Reset' },
 ];
 
 const CLEAN_CATEGORIES = [
@@ -38,6 +38,7 @@ const CLEAN_CATEGORIES = [
   { id: 'customers', label: 'Customer Records', countKey: 'customers' },
   { id: 'suppliers', label: 'Supplier Records', countKey: 'suppliers' },
   { id: 'masters', label: 'Cycle Models & Variants (Masters)', countKey: 'masters' },
+  { id: 'expenses', label: 'Expenses & Cashbook Entries', countKey: 'expenses' },
 ];
 
 function SecurityBackupContent() {

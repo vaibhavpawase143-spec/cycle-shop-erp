@@ -44,7 +44,6 @@ async function getCurrentLicense(req, res) {
       const supportInfo = {
         support_phone: process.env.SUPPORT_PHONE || '+91 96993 53648, +91 96042 31760, +91 76660 84107',
         support_whatsapp: process.env.SUPPORT_WHATSAPP || '+91 96993 53648, +91 96042 31760, +91 76660 84107',
-        support_email: process.env.SUPPORT_EMAIL || 'admin@cyclepro.in',
       };
 
       const histRes = await client.query(

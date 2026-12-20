@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
   CheckCircle2,
@@ -36,9 +37,11 @@ const PLAN_CARDS = [
 
 function LicenseContent({ reloadProfile }) {
   const { language } = useLanguage();
+  const navigate = useNavigate();
   const s = REMAINING_STRINGS[language].license;
   const tr = (value, replacements) => remainingText(s, value, replacements);
   const [activeTab, setActiveTab] = useState('current');
+  const [postConvertChoiceOpen, setPostConvertChoiceOpen] = useState(false);
   const [data, setData] = useState(null);
   const [licenseKey, setLicenseKey] = useState('');
   const [loading, setLoading] = useState(true);
@@ -347,14 +350,10 @@ function LicenseContent({ reloadProfile }) {
                 <div className="flex flex-wrap gap-4 pt-1">
                   <span className="inline-flex items-center gap-1.5 font-medium">
                     <Phone className="w-3.5 h-3.5 text-[#0F3D91]" />
-                    {data?.support_phone || '+91 90000 00000'}
+                    {data?.support_phone || '+91 96993 53648, +91 96042 31760, +91 76660 84107'}
                   </span>
                   <span className="inline-flex items-center gap-1.5 font-medium">
-                    <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />{tr("WhatsApp:")}{data?.support_whatsapp || '+91 90000 00000'}
-                  </span>
-                  <span className="inline-flex items-center gap-1.5 font-medium">
-                    <Mail className="w-3.5 h-3.5 text-slate-500" />
-                    {data?.support_email || 'admin@cyclepro.in'}
+                    <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />{tr("WhatsApp:")}{data?.support_whatsapp || '+91 96993 53648, +91 96042 31760, +91 76660 84107'}
                   </span>
                 </div>
               </div>
@@ -509,6 +508,49 @@ function LicenseContent({ reloadProfile }) {
         </div>
       )}
 
+      {postConvertChoiceOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl space-y-4">
+            <div className="flex items-start justify-between">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  {tr("Shop Converted — Choose Data Option")}
+                </h3>
+                <p className="mt-1 text-xs text-slate-500">
+                  {tr("All your existing demo/trial data has been preserved. Would you like to keep it or selectively clean test records?")}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPostConvertChoiceOpen(false)}
+                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                onClick={() => setPostConvertChoiceOpen(false)}
+                className="w-full rounded-lg bg-[#0F3D91] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
+              >
+                {tr("Keep existing demo data (Recommended)")}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPostConvertChoiceOpen(false);
+                  navigate('/security?tab=clean-data');
+                }}
+                className="w-full rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer"
+              >
+                {tr("Start fresh (Select data to clean...)")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {convertModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
           <form
@@ -530,6 +572,7 @@ function LicenseContent({ reloadProfile }) {
                   setStoredToken(data.token);
                 }
                 setConvertModalOpen(false);
+                setPostConvertChoiceOpen(true);
                 await loadLicense();
                 if (typeof reloadProfile === 'function') await reloadProfile();
                 notify('success', tr("Your shop has been verified and converted to an Actual Registered Shop!"));

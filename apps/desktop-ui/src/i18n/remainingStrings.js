@@ -1436,7 +1436,7 @@ export const REMAINING_STRINGS = {
       back: 'दुकान मालक लॉगिनकडे परत',
       failed: 'सुपर एडमिन लॉगिन अयशस्वी.',
       copy: {
-        'admin@cyclepro.in or 9000000000': 'admin@cyclepro.in किंवा 9000000000',
+        'name@example.com': 'name@example.com',
         'Enter Super Admin password': 'सुपर एडमिन पासवर्ड प्रविष्ट करा',
       },
       messages: {

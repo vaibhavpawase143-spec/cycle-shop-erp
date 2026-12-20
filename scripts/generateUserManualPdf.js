@@ -120,7 +120,6 @@ const SECTIONS = [
       { type: 'h2', text: 'Tech Vision Support Contacts' },
       { type: 'b', text: 'Support Phone: +91 96993 53648, +91 96042 31760, +91 76660 84107' },
       { type: 'b', text: 'WhatsApp Support: +91 96993 53648, +91 96042 31760, +91 76660 84107' },
-      { type: 'b', text: 'Support Email: admin@cyclepro.in (Configure SUPPORT_EMAIL in .env)' },
     ],
   },
 ];

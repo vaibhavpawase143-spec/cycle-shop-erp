@@ -1450,7 +1450,7 @@ async function listAuditLogs(req, res) {
   }
 }
 
-const VALID_CLEAN_CATEGORIES = ['sales', 'purchases', 'stock', 'customers', 'suppliers', 'masters'];
+const VALID_CLEAN_CATEGORIES = ['sales', 'purchases', 'stock', 'customers', 'suppliers', 'masters', 'expenses'];
 
 async function getCleanDataCounts(req, res) {
   const { shop_id: shopId, role } = req.user;
@@ -1469,6 +1469,7 @@ async function getCleanDataCounts(req, res) {
         modelsRes,
         variantsRes,
         salesLinkedUnitsRes,
+        expensesRes,
       ] = await Promise.all([
         client.query(`SELECT COUNT(*)::int AS cnt FROM sales_invoices WHERE shop_id = $1`, [shopId]),
         client.query(`SELECT COUNT(*)::int AS cnt FROM purchases WHERE shop_id = $1`, [shopId]),
@@ -1482,6 +1483,7 @@ async function getCleanDataCounts(req, res) {
           `SELECT COUNT(*)::int AS cnt FROM sales_items WHERE shop_id = $1 AND cycle_unit_id IS NOT NULL`,
           [shopId]
         ),
+        client.query(`SELECT COUNT(*)::int AS cnt FROM expenses WHERE shop_id = $1`, [shopId]).catch(() => ({ rows: [{ cnt: 0 }] })),
       ]);
 
       return {
@@ -1496,6 +1498,7 @@ async function getCleanDataCounts(req, res) {
           masters: (modelsRes.rows[0]?.cnt || 0) + (variantsRes.rows[0]?.cnt || 0),
           masters_models: modelsRes.rows[0]?.cnt || 0,
           masters_variants: variantsRes.rows[0]?.cnt || 0,
+          expenses: expensesRes.rows[0]?.cnt || 0,
         },
         dependencies: {
           has_sales: (salesRes.rows[0]?.cnt || 0) > 0,
@@ -1674,6 +1677,11 @@ async function cleanTrialData(req, res) {
         const mDel = await client.query(`DELETE FROM cycle_models WHERE shop_id = $1`, [shopId]);
         deletedCounts.cycle_variants = vDel.rowCount || 0;
         deletedCounts.cycle_models = mDel.rowCount || 0;
+      }
+
+      if (catSet.has('expenses')) {
+        const expDel = await safeExec(`DELETE FROM expenses WHERE shop_id = $1`, [shopId]);
+        deletedCounts.expenses = expDel.rowCount || 0;
       }
 
       // 5. Append-only audit log (never disable triggers)

@@ -167,7 +167,6 @@ async function getHelpResources(req, res) {
         phone: process.env.SUPPORT_PHONE || '+91 96993 53648, +91 96042 31760, +91 76660 84107',
         whatsapp: process.env.SUPPORT_WHATSAPP || '+91 96993 53648, +91 96042 31760, +91 76660 84107',
         phones: ['+91 96993 53648', '+91 96042 31760', '+91 76660 84107'],
-        email: process.env.SUPPORT_EMAIL || 'admin@cyclepro.in',
       },
     });
   } catch (err) {
