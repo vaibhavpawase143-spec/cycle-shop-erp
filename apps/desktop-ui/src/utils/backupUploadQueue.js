@@ -172,3 +172,70 @@ export async function flushPendingBackups({ shopId, backupEmail, onStatusChange 
   }
   return { uploaded, failed, offline: false };
 }
+
+const SILENT_COOLDOWN_MS = 30 * 60 * 1000;
+
+export async function runSilentAutoBackup({ shopId, backupEmail, force = false } = {}) {
+  const sid = shopId || 'default';
+  const tsKey = `cyclepro_last_silent_backup_at_${sid}`;
+  if (!force) {
+    try {
+      const prev = Number(localStorage.getItem(tsKey) || 0);
+      if (prev && Date.now() - prev < SILENT_COOLDOWN_MS) {
+        return { skipped: true };
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  try {
+    const { data } = await apiClient.post('/security/backup/now', {
+      backup_type: 'AUTO_SILENT',
+    });
+    const backup = data?.backup;
+    if (!backup?.id) return { skipped: true };
+
+    const dlRes = await apiClient.get(`/security/backup/download/${backup.id}`, {
+      responseType: 'arraybuffer',
+    });
+    const bytes = new Uint8Array(dlRes.data);
+
+    try {
+      localStorage.setItem(tsKey, String(Date.now()));
+    } catch {
+      // ignore
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      await enqueuePendingBackup({
+        id: backup.id,
+        shopId: sid,
+        fileName: backup.file_name,
+        bytes,
+        backupEmail,
+      });
+      return { queued: true };
+    }
+
+    try {
+      await uploadBackupBytes({
+        bytes,
+        fileName: backup.file_name,
+        backupEmail,
+      });
+      return { uploaded: true };
+    } catch {
+      await enqueuePendingBackup({
+        id: backup.id,
+        shopId: sid,
+        fileName: backup.file_name,
+        bytes,
+        backupEmail,
+      });
+      return { queued: true };
+    }
+  } catch {
+    return { skipped: true };
+  }
+}

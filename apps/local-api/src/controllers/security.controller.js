@@ -438,6 +438,7 @@ async function getSecurityStatus(req, res) {
         auto_backup_on_close: cloudCfg?.auto_backup_on_close ?? true,
         cloud_config: cloudCfg,
         google_drive_configured: gdriveConfigured,
+        drive_webhook_configured: Boolean(String(process.env.BACKUP_DRIVE_WEBHOOK_URL || '').trim()),
         google_drive_connected: Boolean(cloudCfg?.is_connected),
         google_drive_email: cloudCfg?.linked_email || null,
         google_drive_folder_id: cloudCfg?.drive_folder_id || null,

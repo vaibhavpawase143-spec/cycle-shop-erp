@@ -749,6 +749,15 @@ function SecurityBackupContent() {
                         {tr('Not Linked')}
                       </span>
                     )}
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[11px] font-semibold border ${
+                        status?.drive_webhook_configured
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : 'bg-slate-50 text-slate-600 border-slate-200'
+                      }`}
+                    >
+                      {status?.drive_webhook_configured ? 'Drive Webhook: Active' : 'Drive Webhook: Local Vault Only'}
+                    </span>
                     {queueStatus !== 'idle' && (
                       <span
                         className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
@@ -838,15 +847,6 @@ function SecurityBackupContent() {
                     Use My Login Email ({loggedInEmail})
                   </button>
                 )}
-                <button
-                  type="button"
-                  disabled={driveConnecting || savingBackupEmail}
-                  onClick={handleChooseGoogleAccount}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-300 bg-blue-50 px-3 py-2 text-xs font-semibold text-[#0F3D91] hover:bg-blue-100 disabled:opacity-50 cursor-pointer"
-                >
-                  <Cloud className="w-3.5 h-3.5" />
-                  {driveConnecting ? 'Checking...' : 'Choose Google Account (OAuth)'}
-                </button>
                 <input
                   type="email"
                   value={backupEmailDraft}
@@ -886,66 +886,12 @@ function SecurityBackupContent() {
                 </button>
                 <button
                   type="button"
-                  disabled={driveConnecting || savingBackupEmail}
-                  onClick={handleChooseGoogleAccount}
-                  className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 font-semibold text-[#0F3D91] hover:bg-blue-100 cursor-pointer"
-                >
-                  <Cloud className="w-3.5 h-3.5" /> Switch Account
-                </button>
-                <button
-                  type="button"
                   disabled={savingBackupEmail}
                   onClick={() => handleSaveBackupEmail('')}
                   className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer"
                 >
                   Clear Link
                 </button>
-                {gdrive.is_connected && (
-                  <button
-                    type="button"
-                    onClick={handleDisconnectDrive}
-                    className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 font-semibold text-red-700 hover:bg-red-100 cursor-pointer"
-                  >
-                    <Unlink className="w-3.5 h-3.5" />
-                    {tr('Disconnect Drive')}
-                  </button>
-                )}
-              </div>
-            )}
-
-            {gdrive.is_connected && (
-              <div className="border-t border-slate-100 pt-3 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-xs font-bold text-slate-800">
-                    {tr('Google Drive Cloud Backups')} ({gdriveFiles.length})
-                  </p>
-                  <button
-                    type="button"
-                    onClick={loadGdriveFiles}
-                    disabled={gdriveFilesLoading}
-                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
-                  >
-                    {gdriveFilesLoading ? tr('Refreshing...') : tr('Refresh Drive List')}
-                  </button>
-                </div>
-                {gdriveFiles.length > 0 && (
-                  <div className="max-h-40 overflow-y-auto rounded-lg border border-slate-200 divide-y divide-slate-100">
-                    {gdriveFiles.map((f) => (
-                      <div key={f.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
-                        <div className="min-w-0">
-                          <p className="font-mono font-semibold text-slate-900 truncate">{f.name}</p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleRestoreFromDrive(f)}
-                          className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-[#0F3D91] hover:bg-blue-100 cursor-pointer"
-                        >
-                          {tr('Restore from Drive')}
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
               </div>
             )}
           </div>

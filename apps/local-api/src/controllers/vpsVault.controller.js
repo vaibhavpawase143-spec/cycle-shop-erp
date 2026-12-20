@@ -144,12 +144,55 @@ async function syncVaultBackup(req, res) {
     fs.writeFileSync(tmpInfoPath, JSON.stringify(shopInfo, null, 2));
     fs.renameSync(tmpInfoPath, infoPath);
 
+    // Optional server-side Google Apps Script Drive webhook push (non-blocking)
+    const webhookUrl = String(process.env.BACKUP_DRIVE_WEBHOOK_URL || '').trim();
+    let webhookPushed = false;
+    if (webhookUrl) {
+      try {
+        const gzipPayloadB64 = zlib.gzipSync(fileBuf).toString('base64');
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 8000);
+        try {
+          const whRes = await fetch(webhookUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              shop_code: shopMeta.shop_code,
+              shop_name: shopMeta.shop_name,
+              account_type: shopMeta.account_type,
+              backup_email: linkedBackupEmail,
+              folder_id: String(process.env.BACKUP_DRIVE_FOLDER_ID || '').trim() || null,
+              file_name: 'latest_backup.enc',
+              compressed: 'gzip',
+              checksum_hash: computedChecksum,
+              backup_size_bytes: fileBuf.length,
+              last_backup_at: lastBackupAt,
+              payload_gzip_base64: gzipPayloadB64,
+            }),
+            signal: controller.signal,
+          });
+          webhookPushed = whRes.ok;
+          if (!whRes.ok) {
+            console.warn(`[vpsVault] Drive webhook returned HTTP ${whRes.status} for ${shopMeta.shop_code}`);
+          }
+        } finally {
+          clearTimeout(timeoutId);
+        }
+      } catch (whErr) {
+        console.warn(`[vpsVault] Drive webhook push failed for ${shopMeta.shop_code}:`, whErr.message);
+      }
+    }
+
     return res.json({
       ok: true,
       folder_name: folderName,
       last_backup_at: lastBackupAt,
       backup_size_bytes: fileBuf.length,
       checksum_hash: computedChecksum,
+      drive_webhook: {
+        configured: Boolean(webhookUrl),
+        pushed: webhookPushed,
+      },
     });
   } catch (err) {
     console.error('syncVaultBackup error:', err);

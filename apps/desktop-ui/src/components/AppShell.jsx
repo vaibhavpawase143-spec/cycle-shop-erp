@@ -45,6 +45,7 @@ import { useNotifications } from '../context/NotificationContext';
 import { useAuth } from '../context/AuthContext';
 import { getStoredToken } from '../utils/authStorage';
 import { emitDataUpdated } from '../utils/dataSync';
+import { flushPendingBackups, runSilentAutoBackup } from '../utils/backupUploadQueue';
 import TechVisionBrand from './TechVisionBrand';
 import FyOnboardingModal from './FyOnboardingModal';
 import FyClosingModal from './FyClosingModal';
@@ -364,6 +365,12 @@ export default function AppShell({ children }) {
     if (e) e.stopPropagation();
     setSyncingNow(true);
     try {
+      if (profile?.user?.role === 'OWNER') {
+        await flushPendingBackups({
+          shopId: selectedShopId || profile?.active_shop?.id,
+          backupEmail: shopSettings?.ux_preferences?.backup_email,
+        }).catch(() => {});
+      }
       await apiClient.post('/sync/run', { trigger_type: 'MANUAL' });
       await refreshSyncStatus();
       window.dispatchEvent(new Event('cyclepro:synced'));
@@ -374,10 +381,16 @@ export default function AppShell({ children }) {
     }
   }
 
-  // Online/Offline + Auto-Sync every 60s when online & pending_count > 0
+  // Online/Offline + Priority Backup Flush on Reconnect + Auto-Sync every 60s
   useEffect(() => {
-    function handleOnline() {
+    async function handleOnline() {
       setIsOnline(true);
+      const currentShopId = selectedShopId || profile?.active_shop?.id;
+      const backupEmail = shopSettings?.ux_preferences?.backup_email;
+      if (profile?.user?.role === 'OWNER' && currentShopId) {
+        await flushPendingBackups({ shopId: currentShopId, backupEmail }).catch(() => {});
+        runSilentAutoBackup({ shopId: currentShopId, backupEmail }).catch(() => {});
+      }
       refreshSyncStatus().then((cnt) => {
         if (cnt > 0) {
           apiClient.post('/sync/run', { trigger_type: 'AUTO' }).then(refreshSyncStatus).catch(() => {});
