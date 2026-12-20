@@ -3,6 +3,7 @@ const { execFile } = require('child_process');
 const { withShopRls } = require('../middleware/authRls');
 const { recordAuditLog, enqueueSync } = require('../utils/auditLogger');
 const { getExistingTables, columnExists, getUserAccessContext } = require('../utils/schemaHelpers');
+const { sendBackupLinkedConfirmationEmail } = require('./emailOtp.service');
 const {
   DEFAULT_PRESET_TEMPLATES,
   normalizeTemplatePayload,
@@ -616,8 +617,22 @@ async function updateShopSection({ shopId, userId, section, payload, ipAddress, 
       });
 
       const settings = await ensureShopSettings(client, shopId);
+      let confirmationEmailResult = null;
+      const prevBackupEmail = String(current.ux_preferences?.backup_email || '').trim().toLowerCase();
+      const nextBackupEmail = section === 'ux_preferences' ? String(updatedValue?.backup_email || '').trim().toLowerCase() : '';
+      if (section === 'ux_preferences' && nextBackupEmail && nextBackupEmail !== prevBackupEmail) {
+        const shopMetaRes = await client.query(`SELECT name, code FROM shops WHERE id = $1 LIMIT 1`, [shopId]);
+        const shopRow = shopMetaRes.rows[0] || {};
+        confirmationEmailResult = await sendBackupLinkedConfirmationEmail({
+          toEmail: nextBackupEmail,
+          shopName: shopRow.name || 'CyclePro Shop',
+          shopCode: shopRow.code || 'SHOP',
+          linkedAt: updatedValue.backup_email_linked_at,
+        });
+      }
       return {
         section,
+        ...(confirmationEmailResult ? { confirmation_email: confirmationEmailResult } : {}),
         settings: {
           ...settings,
           custom_bill_fields: section === 'custom_bill_fields' ? updatedValue : current.custom_bill_fields || [],
