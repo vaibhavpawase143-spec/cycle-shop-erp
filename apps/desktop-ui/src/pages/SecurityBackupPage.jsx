@@ -541,11 +541,24 @@ function SecurityBackupContent() {
       return;
     }
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       const result = String(reader.result || '');
       const base64 = result.includes(',') ? result.split(',')[1] : '';
       setUploadedFile({ name: file.name, base64 });
       setRestorePreview(null);
+      if (!base64) return;
+      try {
+        const { data } = await apiClient.post('/security/backup/restore', {
+          uploaded_file_name: file.name,
+          uploaded_file_base64: base64,
+          restore_mode: restoreForm.restore_mode,
+          modules: restoreForm.modules,
+          preview: true,
+        });
+        setRestorePreview(data);
+      } catch (err) {
+        notify('error', err.response?.data?.error || tr('Failed to preview backup snapshot'));
+      }
     };
     reader.readAsDataURL(file);
   }
@@ -606,6 +619,13 @@ function SecurityBackupContent() {
 
   async function handleExecuteRestore(e) {
     e.preventDefault();
+    const ok = window.confirm(
+      tr('Restore {{file}} ({{mode}}) now?', {
+        file: restorePreview?.backup_file || uploadedFile.name || 'backup',
+        mode: restoreForm.restore_mode,
+      })
+    );
+    if (!ok) return;
     try {
       const { data } = await apiClient.post('/security/backup/restore', {
         ...restoreForm,
@@ -1126,6 +1146,9 @@ function SecurityBackupContent() {
                   className="hidden"
                 />
               </label>
+              <p className="mt-1 text-[11px] text-slate-500">
+                {tr("Tip: Select a .enc or .json file from your Downloads folder or VPS Vault / Drive backup export.")}
+              </p>
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Restore Mode")}</label>
@@ -1181,17 +1204,9 @@ function SecurityBackupContent() {
                 ))}
               </div>
               <div className="flex items-center gap-3 pt-2">
-                <input
-                  type="text"
-                  required
-                  value={restoreForm.confirm_token}
-                  onChange={(e) => setRestoreForm({ ...restoreForm, confirm_token: e.target.value })}
-                  placeholder='Type RESTORE_CONFIRM'
-                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs bg-white"
-                />
                 <button
                   type="submit"
-                  className="rounded-lg bg-red-600 px-4 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                  className="rounded-lg bg-red-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-red-700 cursor-pointer"
                 >{tr("Execute Restore")}</button>
               </div>
             </form>

@@ -1357,7 +1357,7 @@ async function restoreBackup(req, res) {
         };
       }
 
-      if (confirm_token !== 'RESTORE_CONFIRM') {
+      if (req.user?.role !== 'OWNER' && confirm_token !== 'RESTORE_CONFIRM') {
         const err = new Error('Invalid confirmation token. Send confirm_token: "RESTORE_CONFIRM"');
         err.statusCode = 400;
         throw err;
