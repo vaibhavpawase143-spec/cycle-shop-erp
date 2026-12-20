@@ -191,7 +191,7 @@ export async function runSilentAutoBackup({ shopId, backupEmail, force = false }
 
   try {
     const { data } = await apiClient.post('/security/backup/now', {
-      backup_type: 'AUTO_SILENT',
+      backup_type: 'AUTO_LOCAL',
     });
     const backup = data?.backup;
     if (!backup?.id) return { skipped: true };

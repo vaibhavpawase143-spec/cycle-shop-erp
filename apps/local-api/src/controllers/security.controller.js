@@ -460,7 +460,12 @@ async function getSecurityStatus(req, res) {
 
 async function createBackupNow(req, res) {
   const { shop_id: shopId, user_id: userId, firm_id: firmId } = req.user;
-  const backupType = req.body?.backup_type || 'MANUAL_LOCAL';
+  const rawType = String(req.body?.backup_type || 'MANUAL_LOCAL').trim().toUpperCase();
+  const backupType = ['AUTO_LOCAL', 'MANUAL_LOCAL', 'CLOUD_SNAPSHOT'].includes(rawType)
+    ? rawType
+    : rawType === 'AUTO_SILENT'
+      ? 'AUTO_LOCAL'
+      : 'MANUAL_LOCAL';
 
   try {
     const backupLog = await withShopRls(shopId, async (client) => {
