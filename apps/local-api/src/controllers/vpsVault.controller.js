@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const zlib = require('zlib');
 const { withShopRls } = require('../middleware/authRls');
 const { getVpsVaultDir } = require('../config/paths');
 
@@ -31,12 +32,16 @@ function cleanupOldVaultEncFiles(shopDir, retentionDays) {
 }
 
 async function syncVaultBackup(req, res) {
-  const { shop_id: shopId } = req.user;
+  const { shop_id: shopId, role } = req.user;
+  if (String(role || '').toUpperCase() !== 'OWNER') {
+    return res.status(403).json({ error: 'Only the Shop Owner can upload backups to the vault' });
+  }
   const isBinaryUpload = Buffer.isBuffer(req.body);
   const { encrypted_base64 } = isBinaryUpload ? {} : req.body || {};
   const checksum_hash = isBinaryUpload
     ? String(req.get('X-Backup-Checksum') || '')
     : String(req.body?.checksum_hash || '');
+  const isGzipCompressed = isBinaryUpload && String(req.get('X-Backup-Compressed') || '').toLowerCase() === 'gzip';
 
   if (!isBinaryUpload && (!encrypted_base64 || typeof encrypted_base64 !== 'string')) {
     return res.status(400).json({ error: 'encrypted_base64 backup payload is required' });
@@ -48,16 +53,27 @@ async function syncVaultBackup(req, res) {
       return res.status(400).json({ error: 'Invalid base64 backup payload' });
     }
     fileBuf = Buffer.from(encrypted_base64, 'base64');
+  } else if (isGzipCompressed) {
+    try {
+      fileBuf = zlib.gunzipSync(fileBuf);
+    } catch {
+      return res.status(400).json({ error: 'Invalid gzip-compressed backup payload' });
+    }
   }
   if (!fileBuf || fileBuf.length === 0) {
     return res.status(400).json({ error: 'Backup payload cannot be empty' });
+  }
+
+  const computedChecksum = crypto.createHash('sha256').update(fileBuf).digest('hex');
+  if (checksum_hash && checksum_hash.toLowerCase() !== computedChecksum.toLowerCase()) {
+    return res.status(400).json({ error: 'Backup checksum mismatch; please retry upload' });
   }
 
   try {
     const shopMeta = await withShopRls(shopId, async (client) => {
       const r = await client.query(
         `SELECT s.id, s.code AS shop_code, s.name AS shop_name, s.account_type, s.gstin,
-                s.phone AS shop_phone, s.owner_email,
+                s.phone AS shop_phone, s.owner_email, s.ux_preferences,
                 o.full_name AS owner_name, o.phone AS owner_mobile, o.email AS owner_record_email,
                 l.plan_name, l.plan_type, l.status AS license_status,
                 COALESCE(l.expiry_date, l.trial_ends_at) AS license_expires_at
@@ -81,15 +97,10 @@ async function syncVaultBackup(req, res) {
       return res.status(404).json({ error: 'Shop not found' });
     }
 
-    const isRegistered = shopMeta.account_type === 'REGISTERED';
-    const isActiveLicense = shopMeta.license_status === 'ACTIVE';
-    const isNotExpired =
-      !shopMeta.license_expires_at ||
-      new Date(shopMeta.license_expires_at).getTime() > Date.now();
-
-    if (!isRegistered || !isActiveLicense || !isNotExpired) {
+    const blockedStatuses = new Set(['REVOKED', 'SUSPENDED']);
+    if (blockedStatuses.has(String(shopMeta.license_status || '').toUpperCase())) {
       return res.status(403).json({
-        error: 'VPS Backup Vault is restricted strictly to Registered shops with an Active license.',
+        error: 'Backup upload is blocked while shop license is suspended or revoked.',
       });
     }
 
@@ -110,15 +121,16 @@ async function syncVaultBackup(req, res) {
     fs.renameSync(tmpEncPath, finalEncPath);
 
     const lastBackupAt = new Date().toISOString();
-    const computedChecksum =
-      checksum_hash || crypto.createHash('sha256').update(fileBuf).digest('hex');
+    const linkedBackupEmail = shopMeta.ux_preferences?.backup_email || null;
 
     const shopInfo = {
       shop_code: shopMeta.shop_code,
       shop_name: shopMeta.shop_name,
+      account_type: shopMeta.account_type,
       owner_name: shopMeta.owner_name || 'Owner',
       owner_mobile: shopMeta.owner_mobile || shopMeta.shop_phone || '',
       owner_email: shopMeta.owner_email || shopMeta.owner_record_email || '',
+      backup_email: linkedBackupEmail,
       gstin: shopMeta.gstin || null,
       license_plan: shopMeta.plan_type || shopMeta.plan_name || 'ACTIVE',
       license_expires_at: shopMeta.license_expires_at || null,
@@ -137,6 +149,7 @@ async function syncVaultBackup(req, res) {
       folder_name: folderName,
       last_backup_at: lastBackupAt,
       backup_size_bytes: fileBuf.length,
+      checksum_hash: computedChecksum,
     });
   } catch (err) {
     console.error('syncVaultBackup error:', err);

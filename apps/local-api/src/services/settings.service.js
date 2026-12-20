@@ -574,6 +574,22 @@ async function updateShopSection({ shopId, userId, section, payload, ipAddress, 
             ),
           ].slice(0, 30);
         }
+        if (incoming.backup_email !== undefined || incoming.backup_email_linked_at !== undefined) {
+          if (!access.isOwner) {
+            throw createHttpError('Forbidden: Only Shop Owner can link or clear backup email', 403);
+          }
+          const rawEmail = String(incoming.backup_email || '').trim().toLowerCase();
+          if (!rawEmail) {
+            updatedValue.backup_email = null;
+            updatedValue.backup_email_linked_at = null;
+          } else {
+            if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail) || rawEmail.length > 160) {
+              throw createHttpError('Please enter a valid backup email address', 400);
+            }
+            updatedValue.backup_email = rawEmail;
+            updatedValue.backup_email_linked_at = incoming.backup_email_linked_at || new Date().toISOString();
+          }
+        }
         await client.query(
           `UPDATE shops SET ux_preferences = $1::jsonb, updated_at = NOW() WHERE id = $2`,
           [JSON.stringify(updatedValue), shopId]

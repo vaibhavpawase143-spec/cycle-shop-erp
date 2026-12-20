@@ -10,6 +10,7 @@ import {
   Download,
   HardDrive,
   Lock,
+  Mail,
   RefreshCw,
   ShieldCheck,
   Trash2,
@@ -20,8 +21,16 @@ import {
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
 import { useLanguage } from '../i18n/LanguageContext';
+import { useSettings } from '../context/SettingsContext';
+import { useAuth } from '../context/AuthContext';
 import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
 import { emitDataUpdated } from '../utils/dataSync';
+import {
+  enqueuePendingBackup,
+  flushPendingBackups,
+  listPendingBackups,
+  uploadBackupBytes,
+} from '../utils/backupUploadQueue';
 
 const TABS = [
   { id: 'backup', label: 'Backup & Health' },
@@ -43,6 +52,8 @@ const CLEAN_CATEGORIES = [
 
 function SecurityBackupContent() {
   const { language } = useLanguage();
+  const { shopSettings, refreshSettings } = useSettings();
+  const { user } = useAuth();
   const [searchParams] = useSearchParams();
   const s = REMAINING_STRINGS[language].security;
   const tr = (value, replacements) => remainingText(s, value, replacements);
@@ -131,6 +142,12 @@ function SecurityBackupContent() {
   const [linkModalOpen, setLinkModalOpen] = useState(false);
   const [linkEmail, setLinkEmail] = useState('');
   const [backupEmail, setBackupEmail] = useState('');
+  const [backupEmailDraft, setBackupEmailDraft] = useState('');
+  const [editingBackupEmail, setEditingBackupEmail] = useState(false);
+  const [savingBackupEmail, setSavingBackupEmail] = useState(false);
+  const [pendingQueue, setPendingQueue] = useState([]);
+  const [queueStatus, setQueueStatus] = useState('idle');
+  const [uploadingQueue, setUploadingQueue] = useState(false);
   const [driveConnecting, setDriveConnecting] = useState(false);
   const [gdriveFiles, setGdriveFiles] = useState([]);
   const [gdriveFilesLoading, setGdriveFilesLoading] = useState(false);
@@ -187,6 +204,100 @@ function SecurityBackupContent() {
     }
   }
 
+  const linkedBackupEmail = shopSettings?.ux_preferences?.backup_email || '';
+  const linkedBackupAt = shopSettings?.ux_preferences?.backup_email_linked_at || null;
+  const loggedInEmail = user?.email || status?.shop?.owner_email || '';
+  const activeShopId = status?.shop?.id || user?.shop_id || 'default';
+
+  async function refreshPendingQueue() {
+    const items = await listPendingBackups(activeShopId);
+    setPendingQueue(items);
+    if (items.some((i) => i.status === 'uploading')) setQueueStatus('uploading');
+    else if (items.some((i) => i.status === 'failed')) setQueueStatus('failed');
+    else if (items.length > 0) setQueueStatus('queued');
+  }
+
+  async function handleSaveBackupEmail(nextEmail) {
+    const clean = String(nextEmail || '').trim().toLowerCase();
+    if (clean && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
+      notify('error', tr('Please enter a valid email address.'));
+      return;
+    }
+    setSavingBackupEmail(true);
+    try {
+      await apiClient.patch('/settings/shop/ux_preferences', {
+        ux_preferences: {
+          backup_email: clean || '',
+          backup_email_linked_at: clean ? new Date().toISOString() : null,
+        },
+      });
+      if (typeof refreshSettings === 'function') await refreshSettings();
+      setEditingBackupEmail(false);
+      setBackupEmailDraft(clean);
+      notify(
+        'success',
+        clean
+          ? tr('Backup email linked ({{email}}) — no OTP required.', { email: clean })
+          : tr('Backup email link cleared.')
+      );
+    } catch (err) {
+      notify('error', err.response?.data?.error || tr('Failed to update backup email link'));
+    } finally {
+      setSavingBackupEmail(false);
+    }
+  }
+
+  async function handleFlushQueue(silent = false) {
+    if (uploadingQueue) return;
+    setUploadingQueue(true);
+    setQueueStatus('uploading');
+    try {
+      const res = await flushPendingBackups({
+        shopId: activeShopId,
+        backupEmail: linkedBackupEmail,
+        onStatusChange: (ev) => setQueueStatus(ev.status),
+      });
+      await refreshPendingQueue();
+      if (res.uploaded > 0) {
+        setQueueStatus('synced');
+        await loadAll();
+        if (!silent) {
+          notify('success', tr('Uploaded {{count}} queued backup(s) to Vault.', { count: res.uploaded }));
+        }
+      } else if (res.failed > 0) {
+        setQueueStatus('failed');
+        if (!silent) notify('error', tr('Some queued backups failed to upload; will retry automatically.'));
+      } else if (!silent && res.offline) {
+        setQueueStatus('queued');
+        notify('error', tr('You are offline. Backups remain queued and will auto-upload on reconnect.'));
+      }
+    } finally {
+      setUploadingQueue(false);
+    }
+  }
+
+  useEffect(() => {
+    refreshPendingQueue();
+  }, [activeShopId]);
+
+  useEffect(() => {
+    const triggerAutoFlush = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      listPendingBackups(activeShopId).then((items) => {
+        if (items.length > 0) handleFlushQueue(true);
+      });
+    };
+    window.addEventListener('online', triggerAutoFlush);
+    window.addEventListener('focus', triggerAutoFlush);
+    document.addEventListener('visibilitychange', triggerAutoFlush);
+    return () => {
+      window.removeEventListener('online', triggerAutoFlush);
+      window.removeEventListener('focus', triggerAutoFlush);
+      document.removeEventListener('visibilitychange', triggerAutoFlush);
+    };
+  }, [activeShopId, linkedBackupEmail]);
+
   useEffect(() => {
     loadAll();
     const params = new URLSearchParams(window.location.search);
@@ -211,6 +322,46 @@ function SecurityBackupContent() {
       const { data } = await apiClient.post('/security/backup/now', {
         backup_type: 'MANUAL_LOCAL',
       });
+      // Stream gzip-compressed + SHA-256 to Vault or queue in IndexedDB if offline/transient failure
+      try {
+        const dlRes = await apiClient.get(`/security/backup/download/${data.backup.id}`, {
+          responseType: 'arraybuffer',
+        });
+        const bytes = new Uint8Array(dlRes.data);
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          await enqueuePendingBackup({
+            id: data.backup.id,
+            shopId: activeShopId,
+            fileName: data.backup.file_name,
+            bytes,
+            backupEmail: linkedBackupEmail,
+          });
+          setQueueStatus('queued');
+          await refreshPendingQueue();
+        } else {
+          try {
+            setQueueStatus('uploading');
+            await uploadBackupBytes({
+              bytes,
+              fileName: data.backup.file_name,
+              backupEmail: linkedBackupEmail,
+            });
+            setQueueStatus('synced');
+          } catch {
+            await enqueuePendingBackup({
+              id: data.backup.id,
+              shopId: activeShopId,
+              fileName: data.backup.file_name,
+              bytes,
+              backupEmail: linkedBackupEmail,
+            });
+            setQueueStatus('queued');
+            await refreshPendingQueue();
+          }
+        }
+      } catch {
+        // local backup still succeeded
+      }
       await loadAll();
       notify(
         'success',
@@ -535,6 +686,151 @@ function SecurityBackupContent() {
               <span className="text-[11px] text-slate-500">{tr("DB Migrations:")}{autoStatus.applied_migrations_count || 0}{tr("applied automatically")}</span>
             </div>
           )}
+
+          {/* One-Click Existing Login Email Link & Fast Auto-Upload Queue (No OTP / No OAuth) */}
+          <div className="bg-white rounded-xl border border-indigo-200 p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-lg flex items-center justify-center bg-indigo-50 text-[#0F3D91]">
+                  <Mail className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-bold text-slate-900">
+                      {tr('Backup Email Link & Fast Auto-Upload')}
+                    </h3>
+                    {linkedBackupEmail ? (
+                      <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                        {tr('Linked')}
+                      </span>
+                    ) : (
+                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
+                        {tr('Not Linked')}
+                      </span>
+                    )}
+                    {queueStatus !== 'idle' && (
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                          queueStatus === 'synced'
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            : queueStatus === 'uploading'
+                            ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                            : queueStatus === 'failed'
+                            ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                            : 'bg-amber-50 text-amber-800 border border-amber-200'
+                        }`}
+                      >
+                        {queueStatus === 'synced'
+                          ? 'Vault Synced'
+                          : queueStatus === 'uploading'
+                          ? 'Uploading (gzip + SHA-256)...'
+                          : queueStatus === 'failed'
+                          ? `Upload Failed (${pendingQueue.length} queued)`
+                          : `Queued Offline (${pendingQueue.length})`}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {linkedBackupEmail ? (
+                      <>
+                        Linked to <strong>{linkedBackupEmail}</strong>
+                        {linkedBackupAt ? ` • Linked ${new Date(linkedBackupAt).toLocaleString()}` : ''}
+                      </>
+                    ) : (
+                      tr('Link your existing login email in one click (no OTP or Google OAuth needed). Backups queue offline and auto-upload when internet reconnects.')
+                    )}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {pendingQueue.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={uploadingQueue}
+                    onClick={() => handleFlushQueue(false)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50 cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    {uploadingQueue ? 'Uploading...' : `Upload Now (${pendingQueue.length})`}
+                  </button>
+                )}
+                {linkedBackupEmail && (
+                  <a
+                    href={`mailto:${encodeURIComponent(linkedBackupEmail)}?subject=${encodeURIComponent(
+                      `CyclePro Backup Notice (${status?.shop?.shop_code || 'Shop'})`
+                    )}&body=${encodeURIComponent(
+                      `Backup ready for ${status?.shop?.name || 'CyclePro Shop'}. Latest file: ${backups[0]?.file_name || 'latest_backup.enc'}`
+                    )}`}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    <Mail className="w-3.5 h-3.5" /> Email Fallback (mailto)
+                  </a>
+                )}
+              </div>
+            </div>
+
+            {(!linkedBackupEmail || editingBackupEmail) ? (
+              <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
+                {loggedInEmail && (
+                  <button
+                    type="button"
+                    disabled={savingBackupEmail}
+                    onClick={() => handleSaveBackupEmail(loggedInEmail)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-3 py-2 text-xs font-semibold text-white hover:bg-[#0c3176] disabled:opacity-50 cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Use My Login Email ({loggedInEmail})
+                  </button>
+                )}
+                <input
+                  type="email"
+                  value={backupEmailDraft}
+                  onChange={(e) => setBackupEmailDraft(e.target.value)}
+                  placeholder="Enter backup email address"
+                  className="flex-1 min-w-[220px] rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                />
+                <button
+                  type="button"
+                  disabled={savingBackupEmail || !backupEmailDraft.trim()}
+                  onClick={() => handleSaveBackupEmail(backupEmailDraft)}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                >
+                  Save Email Link
+                </button>
+                {editingBackupEmail && (
+                  <button
+                    type="button"
+                    onClick={() => setEditingBackupEmail(false)}
+                    className="rounded-lg px-2.5 py-1.5 text-xs text-slate-500 hover:text-slate-800 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBackupEmailDraft(linkedBackupEmail);
+                    setEditingBackupEmail(true);
+                  }}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Edit Backup Email
+                </button>
+                <button
+                  type="button"
+                  disabled={savingBackupEmail}
+                  onClick={() => handleSaveBackupEmail('')}
+                  className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer"
+                >
+                  Clear Link
+                </button>
+              </div>
+            )}
+          </div>
 
           {/* Google Drive Cloud Backup Card */}
           <div className="bg-white rounded-xl border border-blue-200 p-5 space-y-4">
@@ -1032,6 +1328,22 @@ function SecurityBackupContent() {
           <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800">
             <strong>Always Protected:</strong> Your Shop profile, Firms / GST settings, Owner &amp; Staff accounts, License, Financial Years, and Audit Logs are never deleted here.
           </div>
+
+          {!linkedBackupEmail && loggedInEmail && (
+            <div className="rounded-lg border border-indigo-200 bg-indigo-50/70 p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-indigo-900">
+              <span>
+                <strong>Tip:</strong> Link your login email ({loggedInEmail}) so pre-clean backups auto-sync when online (no OTP needed).
+              </span>
+              <button
+                type="button"
+                disabled={savingBackupEmail}
+                onClick={() => handleSaveBackupEmail(loggedInEmail)}
+                className="rounded-lg bg-[#0F3D91] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
+              >
+                Use My Login Email
+              </button>
+            </div>
+          )}
 
           <div className="space-y-2.5">
             {CLEAN_CATEGORIES.map((cat) => {
