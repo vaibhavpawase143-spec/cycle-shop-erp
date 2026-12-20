@@ -530,6 +530,24 @@ async function autoCloseBackup(req, res) {
   }
 }
 
+function getBackupSortTimestampMs(row) {
+  if (row?.file_path) {
+    try {
+      const st = fs.statSync(row.file_path);
+      if (st && Number.isFinite(st.mtimeMs) && st.mtimeMs > 0) return st.mtimeMs;
+    } catch {
+      // fallback to filename/created_at
+    }
+  }
+  const m = String(row?.file_name || '').match(/(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z/);
+  if (m) {
+    const parsed = Date.parse(`${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5]}Z`);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  const createdMs = row?.created_at ? new Date(row.created_at).getTime() : 0;
+  return Number.isFinite(createdMs) ? createdMs : 0;
+}
+
 async function listBackupLogs(req, res) {
   const { shop_id: shopId } = req.user;
   try {
@@ -544,7 +562,12 @@ async function listBackupLogs(req, res) {
         `SELECT * FROM backup_logs WHERE shop_id = $1 ORDER BY created_at DESC LIMIT 50`,
         [shopId]
       );
-      return r.rows;
+      return r.rows
+        .map((row) => ({ ...row, sort_ts_ms: getBackupSortTimestampMs(row) }))
+        .sort((a, b) => {
+          if (b.sort_ts_ms !== a.sort_ts_ms) return b.sort_ts_ms - a.sort_ts_ms;
+          return String(b.file_name || '').localeCompare(String(a.file_name || ''));
+        });
     });
     return res.json({ backups: logs });
   } catch (err) {
@@ -1377,11 +1400,43 @@ async function restoreBackup(req, res) {
       }
       if (targetTables.includes('suppliers')) {
         for (const s of snapshot.tables.suppliers || []) {
+          const supName = String(s.supplier_name || s.name || 'Supplier').trim() || 'Supplier';
+          const nameVal = String(s.name || s.supplier_name || supName).trim() || supName;
           await client.query(
-            `INSERT INTO suppliers (id, shop_id, name, branch_name, state, current_balance, credit_days, is_active)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-             ON CONFLICT (id) DO UPDATE SET current_balance = EXCLUDED.current_balance, is_active = EXCLUDED.is_active`,
-            [s.id, shopId, s.name, s.branch_name, s.state, s.current_balance, s.credit_days, s.is_active]
+            `INSERT INTO suppliers (
+               id, shop_id, name, supplier_name, branch_name, gstin, state, state_code,
+               phone, mobile, email, address, city, supplier_type,
+               current_balance, credit_days, is_active
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+             ON CONFLICT (id) DO UPDATE SET
+               name = EXCLUDED.name,
+               supplier_name = EXCLUDED.supplier_name,
+               branch_name = EXCLUDED.branch_name,
+               gstin = COALESCE(EXCLUDED.gstin, suppliers.gstin),
+               state = COALESCE(EXCLUDED.state, suppliers.state),
+               current_balance = EXCLUDED.current_balance,
+               credit_days = EXCLUDED.credit_days,
+               is_active = EXCLUDED.is_active`,
+            [
+              s.id,
+              shopId,
+              nameVal,
+              supName,
+              s.branch_name || null,
+              s.gstin || null,
+              s.state || null,
+              s.state_code || null,
+              s.phone || null,
+              s.mobile || null,
+              s.email || null,
+              s.address || null,
+              s.city || null,
+              s.supplier_type || 'DISTRIBUTOR',
+              s.current_balance ?? 0,
+              s.credit_days ?? 45,
+              s.is_active !== false,
+            ]
           );
           restoredRecords += 1;
         }
@@ -1411,7 +1466,7 @@ async function restoreBackup(req, res) {
   } catch (err) {
     if (err.statusCode) return res.status(err.statusCode).json({ error: err.message });
     console.error('restoreBackup error:', err);
-    return res.status(500).json({ error: 'Restore failed' });
+    return res.status(500).json({ error: err?.message ? `Restore failed: ${err.message}` : 'Restore failed' });
   }
 }
 

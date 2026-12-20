@@ -195,7 +195,22 @@ function SecurityBackupContent() {
       } else {
         setGdriveFiles([]);
       }
-      const list = logsRes.data.backups || [];
+      const rawList = logsRes.data.backups || [];
+      const parseBackupTs = (b) => {
+        if (Number.isFinite(Number(b?.sort_ts_ms)) && Number(b.sort_ts_ms) > 0) return Number(b.sort_ts_ms);
+        const m = String(b?.file_name || '').match(/(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z/);
+        if (m) {
+          const parsed = Date.parse(`${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5]}Z`);
+          if (Number.isFinite(parsed) && parsed > 0) return parsed;
+        }
+        const t = b?.created_at ? new Date(b.created_at).getTime() : 0;
+        return Number.isFinite(t) ? t : 0;
+      };
+      const list = [...rawList].sort((a, b) => {
+        const diff = parseBackupTs(b) - parseBackupTs(a);
+        if (diff !== 0) return diff;
+        return String(b?.file_name || '').localeCompare(String(a?.file_name || ''));
+      });
       setBackups(list);
       setAuditLogs(auditRes.data.audit_logs || []);
       if (!restoreForm.backup_id && list.length > 0) {
