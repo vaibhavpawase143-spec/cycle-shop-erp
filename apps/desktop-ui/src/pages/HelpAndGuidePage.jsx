@@ -191,7 +191,7 @@ export default function HelpAndGuidePage() {
   const [videoLangByModule, setVideoLangByModule] = useState({});
 
   function getModuleVideoLang(modId) {
-    return videoLangByModule[modId] || (language === 'mr' ? 'mr' : 'en');
+    return videoLangByModule[modId] || 'mr';
   }
 
   function setModuleVideoLang(modId, nextLang) {
@@ -419,8 +419,8 @@ export default function HelpAndGuidePage() {
                         aria-label={mr ? 'व्हिडिओ आवाज भाषा' : 'Video Voice Language'}
                       >
                         {[
-                          { key: 'en', label: 'EN' },
                           { key: 'mr', label: 'मराठी' },
+                          { key: 'en', label: 'EN' },
                         ].map((opt) => {
                           const selected = cardVideoLang === opt.key;
                           return (
@@ -523,8 +523,8 @@ export default function HelpAndGuidePage() {
                 <div className="flex items-center gap-2 shrink-0">
                   <div className="inline-flex items-center rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 border border-slate-200 dark:border-slate-700">
                     {[
-                      { key: 'en', label: 'English' },
                       { key: 'mr', label: 'मराठी' },
+                      { key: 'en', label: 'English' },
                     ].map((opt) => (
                       <button
                         key={opt.key}
