@@ -1387,6 +1387,92 @@ async function restoreBackup(req, res) {
       }
 
       let restoredRecords = 0;
+      if (targetTables.includes('categories')) {
+        for (const cat of snapshot.tables.categories || []) {
+          await client.query(
+            `INSERT INTO categories (id, shop_id, name, description, is_e_cycle_category, is_active)
+             VALUES ($1, $2, $3, $4, $5, $6)
+             ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, is_e_cycle_category = EXCLUDED.is_e_cycle_category, is_active = EXCLUDED.is_active`,
+            [cat.id, shopId, cat.name, cat.description || null, Boolean(cat.is_e_cycle_category), cat.is_active !== false]
+          );
+          restoredRecords += 1;
+        }
+      }
+      if (targetTables.includes('companies')) {
+        for (const co of snapshot.tables.companies || []) {
+          await client.query(
+            `INSERT INTO companies (id, shop_id, name, description, is_active)
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, is_active = EXCLUDED.is_active`,
+            [co.id, shopId, co.name, co.description || null, co.is_active !== false]
+          );
+          restoredRecords += 1;
+        }
+      }
+      if (targetTables.includes('brands')) {
+        for (const br of snapshot.tables.brands || []) {
+          await client.query(
+            `INSERT INTO brands (id, shop_id, company_id, name, description, is_active)
+             VALUES ($1, $2, $3, $4, $5, $6)
+             ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, is_active = EXCLUDED.is_active`,
+            [br.id, shopId, br.company_id || null, br.name, br.description || null, br.is_active !== false]
+          );
+          restoredRecords += 1;
+        }
+      }
+      if (targetTables.includes('cycle_models')) {
+        for (const m of snapshot.tables.cycle_models || []) {
+          await client.query(
+            `INSERT INTO cycle_models (id, shop_id, category_id, brand_id, company_id, name, is_e_cycle, is_electric, hsn_code, unit_uqc, description, gst_rate, warranty_months, is_active)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+             ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, hsn_code = EXCLUDED.hsn_code, gst_rate = EXCLUDED.gst_rate, is_active = EXCLUDED.is_active`,
+            [
+              m.id,
+              shopId,
+              m.category_id || null,
+              m.brand_id || null,
+              m.company_id || null,
+              m.name,
+              Boolean(m.is_e_cycle),
+              Boolean(m.is_electric),
+              m.hsn_code || '87120010',
+              m.unit_uqc || 'NOS',
+              m.description || null,
+              m.gst_rate ?? 5,
+              m.warranty_months ?? null,
+              m.is_active !== false,
+            ]
+          );
+          restoredRecords += 1;
+        }
+      }
+      if (targetTables.includes('cycle_variants')) {
+        for (const v of snapshot.tables.cycle_variants || []) {
+          await client.query(
+            `INSERT INTO cycle_variants (id, shop_id, model_id, sku, sku_code, wheel_size, frame_size, size, color, mrp, default_selling_price, default_gst_rate, unit_uqc, bulk_qty, is_active)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+             ON CONFLICT (id) DO UPDATE SET mrp = EXCLUDED.mrp, default_selling_price = EXCLUDED.default_selling_price, bulk_qty = EXCLUDED.bulk_qty, is_active = EXCLUDED.is_active`,
+            [
+              v.id,
+              shopId,
+              v.model_id,
+              v.sku || v.sku_code || null,
+              v.sku_code || v.sku || null,
+              v.wheel_size || null,
+              v.frame_size || null,
+              v.size || null,
+              v.color || null,
+              v.mrp ?? 0,
+              v.default_selling_price ?? 0,
+              v.default_gst_rate ?? 5,
+              v.unit_uqc || 'NOS',
+              v.bulk_qty ?? 0,
+              v.is_active !== false,
+            ]
+          );
+          restoredRecords += 1;
+        }
+      }
       if (targetTables.includes('customers')) {
         for (const c of snapshot.tables.customers || []) {
           await client.query(
@@ -1436,6 +1522,42 @@ async function restoreBackup(req, res) {
               s.current_balance ?? 0,
               s.credit_days ?? 45,
               s.is_active !== false,
+            ]
+          );
+          restoredRecords += 1;
+        }
+      }
+      if (targetTables.includes('cycle_units')) {
+        for (const u of snapshot.tables.cycle_units || []) {
+          await client.query(
+            `INSERT INTO cycle_units (
+               id, shop_id, firm_id, variant_id, frame_number, battery_no, charger_no, motor_no, controller_no,
+               purchase_price, gst_amount, transport_cost, fitting_cost, lock_bell_cost,
+               mrp, selling_price, status, hsn_code, qr_payload, supplier_id
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+             ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status, selling_price = EXCLUDED.selling_price, mrp = EXCLUDED.mrp`,
+            [
+              u.id,
+              shopId,
+              u.firm_id || req.user.firm_id || null,
+              u.variant_id,
+              u.frame_number,
+              u.battery_no || null,
+              u.charger_no || null,
+              u.motor_no || null,
+              u.controller_no || null,
+              u.purchase_price ?? 0,
+              u.gst_amount ?? 0,
+              u.transport_cost ?? 0,
+              u.fitting_cost ?? 0,
+              u.lock_bell_cost ?? 0,
+              u.mrp ?? 0,
+              u.selling_price ?? 0,
+              u.status || 'AVAILABLE',
+              u.hsn_code || '87120010',
+              u.qr_payload || null,
+              u.supplier_id || null,
             ]
           );
           restoredRecords += 1;
