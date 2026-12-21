@@ -151,6 +151,7 @@ export default function AppShell({ children }) {
   } = useNotifications();
   const [bellOpen, setBellOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [collapsedGroups, setCollapsedGroups] = useState({});
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
     try {
       const saved = localStorage.getItem('cyclepro_sidebar_collapsed');
@@ -309,7 +310,7 @@ export default function AppShell({ children }) {
       const isTypingTarget =
         e.target &&
         (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName) || e.target.isContentEditable);
-      if (isTypingTarget && !isPos && [newBillKey, savePrintKey, estimateKey].includes(e.key)) {
+      if (isTypingTarget && !isPos && [savePrintKey, estimateKey].includes(e.key)) {
         return;
       }
       if (e.key === newBillKey) {
@@ -602,14 +603,19 @@ export default function AppShell({ children }) {
 
         <div className="flex flex-nowrap items-center justify-end gap-1.5 shrink-0">
 
-          {/* Live Sync Status Pill */}
+          {/* Live Sync + Exit Safety Pill */}
           <div
             title={
-              lastSyncedAt
+              (lastSyncedAt
                 ? `${locale.common.pending}: ${pendingSyncCount} • ${new Date(lastSyncedAt).toLocaleTimeString()}`
-                : `${locale.common.pending}: ${pendingSyncCount}`
+                : `${locale.common.pending}: ${pendingSyncCount}`) +
+              ` • ${pendingSyncCount > 0 ? locale.common.safetyLock : locale.common.safeToExit}`
             }
-            className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold whitespace-nowrap shrink-0"
+            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap shrink-0 ${
+              pendingSyncCount > 0
+                ? 'border-blue-200 bg-blue-50/70'
+                : 'border-slate-200 bg-slate-50'
+            }`}
           >
             <Link to="/sync" className="inline-flex items-center gap-1 text-slate-700 hover:text-[#0F3D91]">
               {isOnline ? (
@@ -633,23 +639,6 @@ export default function AppShell({ children }) {
               {syncingNow ? locale.common.syncing : locale.common.syncNow}
             </button>
           </div>
-
-          <span
-            title={pendingSyncCount > 0 ? `${locale.common.safetyLock} (${pendingSyncCount})` : locale.common.safeToExit}
-            className={`inline-flex items-center gap-1 rounded-full border px-2 py-1 text-[11px] font-semibold whitespace-nowrap shrink-0 ${
-              pendingSyncCount > 0
-                ? 'bg-blue-50 border-blue-200 text-[#0F3D91]'
-                : 'bg-emerald-50 border-emerald-200 text-emerald-700'
-            }`}
-          >
-            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-            <span className="2xl:hidden">
-              {pendingSyncCount > 0 ? `Lock (${pendingSyncCount})` : 'Safe'}
-            </span>
-            <span className="hidden 2xl:inline">
-              {pendingSyncCount > 0 ? `${locale.common.safetyLock} (${pendingSyncCount})` : locale.common.safeToExit}
-            </span>
-          </span>
 
           {fyList.length > 0 && (
             <div className="inline-flex items-center gap-1 rounded-full border border-slate-300 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-700 shrink-0">
@@ -743,12 +732,12 @@ export default function AppShell({ children }) {
             {mode === 'dark' ? (
               <>
                 <Sun className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                <span>{locale.settings.light}</span>
+                <span className="hidden xl:inline">{locale.settings.light}</span>
               </>
             ) : (
               <>
                 <Moon className="w-3.5 h-3.5 text-slate-600 shrink-0" />
-                <span>{locale.settings.dark}</span>
+                <span className="hidden xl:inline">{locale.settings.dark}</span>
               </>
             )}
           </button>
@@ -925,7 +914,7 @@ export default function AppShell({ children }) {
                 {(myUserProfile?.name || profile?.user?.full_name || 'U').slice(0, 2).toUpperCase()}
               </span>
             )}
-            <span className="font-semibold text-slate-800 max-w-[85px] truncate">
+            <span className="font-semibold text-slate-800 max-w-[85px] truncate hidden sm:inline">
               {profile?.user?.role === 'OWNER'
                 ? (activeShop?.owner_name || profile?.user?.full_name || myUserProfile?.name || 'Owner')
                 : (myUserProfile?.name || profile?.user?.full_name || 'User')}
@@ -933,11 +922,6 @@ export default function AppShell({ children }) {
             <span className="rounded-full bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-[#0F3D91]">
               {profile?.user?.role === 'OWNER' ? 'Owner' : 'Staff'}
             </span>
-            {activeShop?.code && (
-              <span className="hidden 2xl:inline font-mono text-[10px] text-slate-500">
-                {activeShop.code}
-              </span>
-            )}
           </Link>
 
           <button
@@ -947,14 +931,14 @@ export default function AppShell({ children }) {
             className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer whitespace-nowrap shrink-0"
           >
             <LogOut className="w-3.5 h-3.5 shrink-0" />
-            <span>{locale.common.logout}</span>
+            <span className="hidden xl:inline">{locale.common.logout}</span>
           </button>
         </div>
       </header>
 
       {/* Free Trial Demo Company Mode Banner */}
       {!licenseInfo?.is_read_only && licenseInfo?.account_type === 'TRIAL_DEMO' && (
-        <div className="shrink-0 bg-indigo-600 text-white px-6 py-2 text-xs font-semibold flex flex-wrap items-center justify-between gap-2">
+        <div className="shrink-0 bg-indigo-600 text-white px-4 py-1 text-xs font-semibold flex flex-wrap items-center justify-between gap-2">
           <span>
             {locale.common.trialDemo} ({licenseInfo?.days_remaining ?? trialDays} {locale.common.daysLeft}). {locale.common.trialExplore}
           </span>
@@ -1074,13 +1058,21 @@ export default function AppShell({ children }) {
             });
             if (visibleItems.length === 0) return null;
             const groupLabel = locale.nav.groups[group.key];
+            const isGroupCollapsed = Boolean(collapsedGroups[group.key]);
             return (
               <div key={group.key} className="space-y-1">
                 {!sidebarCollapsed && (
                   <div className="flex items-center justify-between px-3 pb-1">
-                    <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                      {groupLabel}
-                    </p>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCollapsedGroups((prev) => ({ ...prev, [group.key]: !prev[group.key] }))
+                      }
+                      className="text-[10px] font-bold uppercase tracking-wider text-slate-400 hover:text-slate-700 cursor-pointer flex items-center gap-1"
+                    >
+                      <span>{groupLabel}</span>
+                      <span className="text-[9px]">{isGroupCollapsed ? '+' : '−'}</span>
+                    </button>
                     {groupIdx === 0 && (
                       <button
                         type="button"
@@ -1094,7 +1086,7 @@ export default function AppShell({ children }) {
                     )}
                   </div>
                 )}
-                {visibleItems.map((item) => {
+                {(!isGroupCollapsed || sidebarCollapsed) && visibleItems.map((item) => {
                   const Icon = item.icon;
                   const active = item.matchPaths
                     ? item.matchPaths.includes(location.pathname)
