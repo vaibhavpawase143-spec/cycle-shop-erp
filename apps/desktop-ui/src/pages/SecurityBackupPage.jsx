@@ -170,6 +170,7 @@ function SecurityBackupContent() {
   const [uploadedFile, setUploadedFile] = useState({ name: '', base64: '' });
   const [restoreDateFilter, setRestoreDateFilter] = useState('');
   const [crossShopConfirmed, setCrossShopConfirmed] = useState(false);
+  const [supportBestEffort, setSupportBestEffort] = useState(true);
 
   // Audit Log filters
   const [auditFilter, setAuditFilter] = useState({ module_name: '', action_type: '' });
@@ -664,18 +665,27 @@ function SecurityBackupContent() {
         uploaded_file_name: uploadedFile.base64 ? uploadedFile.name : undefined,
         uploaded_file_base64: uploadedFile.base64 || undefined,
         allow_cross_shop: Boolean(restorePreview?.is_cross_shop && crossShopConfirmed),
+        support_best_effort: Boolean(supportBestEffort),
         preview: false,
       });
       setRestorePreview(null);
       setUploadedFile({ name: '', base64: '' });
       setRestoreForm((prev) => ({ ...prev, cloud_file_id: '', cloud_file_name: '', confirm_token: '' }));
       await loadAll();
+      const extraNotes = [];
+      if (data.pre_restore_backup_file) extraNotes.push(`Pre-restore safety snapshot: ${data.pre_restore_backup_file}`);
+      if (Array.isArray(data.skipped_empty_tables) && data.skipped_empty_tables.length > 0) {
+        extraNotes.push(`Skipped empty tables: ${data.skipped_empty_tables.join(', ')}`);
+      }
+      if (Array.isArray(data.skipped_rows) && data.skipped_rows.length > 0) {
+        extraNotes.push(`Skipped ${data.skipped_rows.length} conflicting row(s)`);
+      }
       notify(
         'success',
         tr('Restore executed ({{mode}}): {{count}} record(s) restored.', {
           mode: data.restore_mode,
           count: data.restored_records,
-        })
+        }) + (extraNotes.length ? ` (${extraNotes.join(' · ')})` : '')
       );
     } catch (err) {
       notify('error', err.response?.data?.error || tr("Restore failed"));
@@ -1339,16 +1349,58 @@ function SecurityBackupContent() {
 
           {restorePreview && (
             <form onSubmit={handleExecuteRestore} className="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-3 text-xs">
-              <p className="font-bold text-slate-900">{tr("Snapshot Preview:")}{restorePreview.backup_file} ({restorePreview.restore_mode})
+              <p className="font-bold text-slate-900">
+                {tr("Snapshot Preview:")} {restorePreview.backup_file} ({restorePreview.restore_mode})
               </p>
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-                {Object.entries(restorePreview.table_counts || {}).map(([tbl, cnt]) => (
-                  <div key={tbl} className="bg-white rounded border border-slate-200 p-2">
-                    <span className="text-slate-500 block">{tbl}</span>
-                    <span className="font-bold text-slate-900">{cnt}{' '}{tr("rows")}</span>
+              {restorePreview.diagnostic_only ? (
+                <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 space-y-1.5 text-blue-900">
+                  <p className="font-semibold">{tr('Support / Diagnostic Inspect (Non-Table Payload)')}</p>
+                  <p className="text-[11px] text-blue-800">
+                    {tr('This .enc file decrypted cleanly, but does not contain restorable snapshot.tables (for example, a test/vault ping payload).')}
+                  </p>
+                  {restorePreview.diagnostic_info?.sha256 && (
+                    <p className="font-mono text-[11px] break-all">SHA-256: {restorePreview.diagnostic_info.sha256}</p>
+                  )}
+                  {restorePreview.diagnostic_info?.top_level_keys?.length > 0 && (
+                    <p className="text-[11px]">Keys: {restorePreview.diagnostic_info.top_level_keys.join(', ')}</p>
+                  )}
+                  {restorePreview.diagnostic_info?.payload_preview && (
+                    <pre className="mt-1 max-h-28 overflow-auto rounded bg-white/80 p-2 font-mono text-[11px] text-slate-700 border border-blue-100">
+                      {restorePreview.diagnostic_info.payload_preview}
+                    </pre>
+                  )}
+                </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+                    {Object.entries(restorePreview.table_counts || {}).map(([tbl, cnt]) => (
+                      <div key={tbl} className="bg-white rounded border border-slate-200 p-2">
+                        <span className="text-slate-500 block">{tbl}</span>
+                        <span className="font-bold text-slate-900">{cnt}{' '}{tr("rows")}</span>
+                      </div>
+                    ))}
                   </div>
-                ))}
-              </div>
+                  {restorePreview.diagnostic_info && (
+                    <div className="rounded-lg border border-slate-200 bg-white p-2.5 text-[11px] text-slate-600 space-y-1">
+                      <p className="font-semibold text-slate-800">{tr('Support / Diagnostic Inspect')}</p>
+                      {restorePreview.diagnostic_info.sha256 && (
+                        <p className="font-mono break-all">SHA-256: {restorePreview.diagnostic_info.sha256}</p>
+                      )}
+                      {restorePreview.diagnostic_info.table_keys?.length > 0 && (
+                        <p>Tables: {restorePreview.diagnostic_info.table_keys.join(', ')}</p>
+                      )}
+                    </div>
+                  )}
+                  <label className="flex items-center gap-2 cursor-pointer font-medium text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={supportBestEffort}
+                      onChange={(e) => setSupportBestEffort(e.target.checked)}
+                    />
+                    {tr('Support Restore (Best-Effort / Empty-Table Guard)')}
+                  </label>
+                </>
+              )}
               {restorePreview.is_cross_shop && (
                 <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 space-y-2 text-amber-900">
                   <p className="font-semibold">
@@ -1367,7 +1419,7 @@ function SecurityBackupContent() {
               <div className="flex items-center gap-3 pt-2">
                 <button
                   type="submit"
-                  disabled={Boolean(restorePreview.is_cross_shop && !crossShopConfirmed)}
+                  disabled={Boolean(restorePreview.diagnostic_only || (restorePreview.is_cross_shop && !crossShopConfirmed))}
                   className="rounded-lg bg-red-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50 cursor-pointer"
                 >{tr("Execute Restore")}</button>
               </div>
