@@ -668,14 +668,34 @@ function SecurityBackupContent() {
     }
   }
 
+  const toIstYmd = (rawTs) => {
+    if (!rawTs) return '';
+    const d = new Date(rawTs);
+    if (Number.isNaN(d.getTime())) return '';
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(d);
+  };
+
+  const formatIstDate = (rawTs) => {
+    if (!rawTs) return '';
+    const d = new Date(rawTs);
+    if (Number.isNaN(d.getTime())) return '';
+    return new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+    }).format(d);
+  };
+
   const filteredRestoreBackups = backups.filter((b) => {
     if (!restoreDateFilter) return true;
-    const rawTs = b?.sort_ts_ms || b?.created_at;
-    if (!rawTs) return false;
-    const d = new Date(rawTs);
-    if (Number.isNaN(d.getTime())) return false;
-    const localYmd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    return localYmd === restoreDateFilter;
+    const istYmd = toIstYmd(b?.sort_ts_ms || b?.created_at);
+    return istYmd === restoreDateFilter;
   });
 
   return (
@@ -1195,26 +1215,27 @@ function SecurityBackupContent() {
                   );
                 })}
               </select>
-              {restoreDateFilter && filteredRestoreBackups.length === 0 && (
+              {backups.length === 0 && (
+                <p className="mt-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-600">
+                  {tr("No backups created for this shop yet — click Backup Now (AES-256) above to create your first snapshot.")}
+                </p>
+              )}
+              {backups.length > 0 && restoreDateFilter && filteredRestoreBackups.length === 0 && (
                 <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">
                   <span>
-                    {backups.length > 0
-                      ? `No backups on ${new Date(`${restoreDateFilter}T00:00:00`).toLocaleDateString('en-IN')} — latest available: ${new Date(backups[0].sort_ts_ms || backups[0].created_at).toLocaleDateString('en-IN')}`
-                      : `No backups on ${new Date(`${restoreDateFilter}T00:00:00`).toLocaleDateString('en-IN')}`}
+                    {`No backups on ${formatIstDate(`${restoreDateFilter}T00:00:00+05:30`)} — latest available: ${formatIstDate(backups[0].sort_ts_ms || backups[0].created_at)}`}
                   </span>
-                  {backups.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRestoreDateFilter('');
-                        setRestoreForm((prev) => ({ ...prev, backup_id: backups[0].id, cloud_file_id: '', cloud_file_name: '' }));
-                        setRestorePreview(null);
-                      }}
-                      className="font-bold text-[#0F3D91] underline cursor-pointer"
-                    >
-                      {tr("Jump to latest")}
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRestoreDateFilter('');
+                      setRestoreForm((prev) => ({ ...prev, backup_id: backups[0].id, cloud_file_id: '', cloud_file_name: '' }));
+                      setRestorePreview(null);
+                    }}
+                    className="font-bold text-[#0F3D91] underline cursor-pointer"
+                  >
+                    {tr("Jump to latest")}
+                  </button>
                 </div>
               )}
               {restoreForm.cloud_file_id && (
