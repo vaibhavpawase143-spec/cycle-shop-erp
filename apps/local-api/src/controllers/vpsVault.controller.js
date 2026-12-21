@@ -156,36 +156,54 @@ async function storeVaultAndPushDriveWebhook(shopMeta, fileBuf, computedChecksum
 
   // Optional server-side Google Apps Script Drive webhook push (non-blocking)
   const webhookUrl = String(process.env.BACKUP_DRIVE_WEBHOOK_URL || '').trim();
+  const driveFolderId = String(process.env.BACKUP_DRIVE_FOLDER_ID || '').trim() || null;
   let webhookPushed = false;
   let webhookError = null;
+  let driveFileId = null;
   if (webhookUrl) {
     try {
-      const gzipPayloadB64 = zlib.gzipSync(fileBuf).toString('base64');
+      const contentBase64 = fileBuf.toString('base64');
+      const driveFileName = `${sanitizeFolderSegment(shopMeta.shop_code)}_${sanitizeFolderSegment(shopMeta.shop_name)}_latest_backup.enc`;
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 8000);
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
       try {
         const whRes = await fetch(webhookUrl, {
           method: 'POST',
+          redirect: 'follow',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            shop_code: shopMeta.shop_code,
-            shop_name: shopMeta.shop_name,
-            account_type: shopMeta.account_type,
-            backup_email: linkedBackupEmail,
-            folder_id: String(process.env.BACKUP_DRIVE_FOLDER_ID || '').trim() || null,
-            file_name: 'latest_backup.enc',
-            compressed: 'gzip',
-            checksum_hash: checksum,
-            backup_size_bytes: fileBuf.length,
-            last_backup_at: lastBackupAt,
-            payload_gzip_base64: gzipPayloadB64,
+            fileName: driveFileName,
+            mimeType: 'application/octet-stream',
+            contentBase64,
+            folderId: driveFolderId,
+            shopCode: shopMeta.shop_code,
+            shopName: shopMeta.shop_name,
+            accountType: shopMeta.account_type,
+            backupEmail: linkedBackupEmail,
+            checksumHash: checksum,
+            backupSizeBytes: fileBuf.length,
+            lastBackupAt,
           }),
           signal: controller.signal,
         });
-        webhookPushed = whRes.ok;
-        if (!whRes.ok) {
-          webhookError = `HTTP ${whRes.status}`;
-          console.error(`[vpsVault] Drive webhook returned HTTP ${whRes.status} for ${shopMeta.shop_code}`);
+        const rawText = await whRes.text().catch(() => '');
+        let parsedJson = null;
+        try {
+          parsedJson = rawText ? JSON.parse(rawText) : null;
+        } catch {
+          parsedJson = null;
+        }
+        console.log(
+          `[vpsVault] Drive webhook HTTP ${whRes.status} (redirected=${Boolean(whRes.redirected)}) for ${shopMeta.shop_code}: ${rawText.slice(0, 300)}`
+        );
+        const scriptOk = parsedJson ? parsedJson.ok !== false : whRes.ok;
+        webhookPushed = Boolean(whRes.ok && scriptOk);
+        driveFileId = parsedJson?.fileId || parsedJson?.id || null;
+        if (!webhookPushed) {
+          webhookError = !whRes.ok
+            ? `HTTP ${whRes.status}`
+            : parsedJson?.error || 'Drive webhook returned ok:false';
+          console.error(`[vpsVault] Drive webhook failed for ${shopMeta.shop_code}: ${webhookError}`);
         }
       } finally {
         clearTimeout(timeoutId);
@@ -205,6 +223,7 @@ async function storeVaultAndPushDriveWebhook(shopMeta, fileBuf, computedChecksum
     drive_webhook: {
       configured: Boolean(webhookUrl),
       pushed: webhookPushed,
+      ...(driveFileId ? { fileId: driveFileId } : {}),
       ...(webhookError ? { error: webhookError } : {}),
     },
   };
