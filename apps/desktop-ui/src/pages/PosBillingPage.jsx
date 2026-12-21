@@ -874,18 +874,11 @@ function PosBillingContent({ activeShop, profile }) {
     const activeMobileDigits = String(
       selectedCustomer ? selectedCustomer.mobile : newCustomer.mobile || ''
     ).replace(/\D/g, '');
-    const hasCustomerIdentity = Boolean(
-      selectedCustomer || newCustomer.full_name?.trim() || newCustomer.mobile?.trim()
-    );
-    if (!isEditMode && (creditUdhar > 0 || hasCustomerIdentity) && activeMobileDigits.length < 10) {
+    if (!isEditMode && activeMobileDigits.length < 10) {
       setError(
-        creditUdhar > 0
-          ? (language === 'mr'
-              ? 'उधार (Credit) बिलासाठी ग्राहकाचा १०-अंकी मोबाईल क्रमांक अनिवार्य आहे.'
-              : 'Customer Mobile No. (10 digits) is required when Credit / Udhar > ₹0.')
-          : (language === 'mr'
-              ? 'कृपया ग्राहकाचा १०-अंकी मोबाईल क्रमांक टाका (किंवा वॉक-इन कॅशसाठी रिकामा ठेवा).'
-              : 'Enter a 10-digit mobile number (or leave customer blank for Walk-in Cash).')
+        language === 'mr'
+          ? 'कृपया ग्राहकाचा १०-अंकी मोबाईल क्रमांक टाका (अनिवार्य).'
+          : 'Customer Mobile No. (10 digits) is required.'
       );
       return;
     }
@@ -1488,18 +1481,11 @@ function PosBillingContent({ activeShop, profile }) {
                 </div>
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    {language === 'mr' ? 'मोबाईल क्र.' : 'Mobile No.'}{' '}
-                    {creditUdhar > 0 ? (
-                      <span className="text-red-600">*</span>
-                    ) : (
-                      <span className="text-[10px] font-normal text-slate-400">
-                        ({language === 'mr' ? 'वॉक-इन कॅशसाठी ऐच्छिक' : 'Optional for Walk-in Cash'})
-                      </span>
-                    )}
+                    {language === 'mr' ? 'मोबाईल क्र.' : 'Mobile No.'} <span className="text-red-600">*</span>
                   </label>
                   <input
                     data-pos-nav="true"
-                    required={!isEditMode && creditUdhar > 0}
+                    required={!isEditMode}
                     value={selectedCustomer ? selectedCustomer.mobile : newCustomer.mobile}
                     onFocus={() => {
                       setCustomerDropdownOpen(true);
