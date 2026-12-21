@@ -629,6 +629,16 @@ async function updateShopSection({ shopId, userId, section, payload, ipAddress, 
           shopCode: shopRow.code || 'SHOP',
           linkedAt: updatedValue.backup_email_linked_at,
         });
+        setImmediate(() => {
+          try {
+            const { runBackupAndDriveSyncForShop } = require('./vpsBackupSync.service');
+            runBackupAndDriveSyncForShop(shopId, 'EMAIL_LINKED', { force: true }).catch((err) => {
+              console.error('[settings] Immediate auto-backup on email link failed:', err.message);
+            });
+          } catch (err) {
+            console.error('[settings] Could not trigger auto-backup on email link:', err.message);
+          }
+        });
       }
       return {
         section,

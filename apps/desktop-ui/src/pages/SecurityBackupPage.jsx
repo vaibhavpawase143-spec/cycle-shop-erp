@@ -30,6 +30,7 @@ import {
   enqueuePendingBackup,
   flushPendingBackups,
   listPendingBackups,
+  runSilentAutoBackup,
   uploadBackupBytes,
 } from '../utils/backupUploadQueue';
 
@@ -266,6 +267,14 @@ function SecurityBackupContent() {
       setAccountPickerOpen(false);
       setBackupEmailDraft(clean);
       const sentNote = data?.confirmation_email?.sent ? ' Confirmation email sent.' : '';
+      if (clean) {
+        runSilentAutoBackup({ shopId: activeShopId, backupEmail: clean, force: true })
+          .then(async () => {
+            await refreshPendingQueue();
+            await loadAll();
+          })
+          .catch(() => {});
+      }
       notify(
         'success',
         clean

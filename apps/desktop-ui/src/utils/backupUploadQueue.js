@@ -25,13 +25,23 @@ function openQueueDb() {
 export async function listPendingBackups(shopId) {
   try {
     const db = await openQueueDb();
-    return await new Promise((resolve, reject) => {
+    const rawItems = await new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readonly');
       const store = tx.objectStore(STORE_NAME);
       const req = shopId ? store.index('shopId').getAll(shopId) : store.getAll();
       req.onsuccess = () => resolve((req.result || []).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')));
       req.onerror = () => reject(req.error);
     });
+    const valid = [];
+    for (const item of rawItems) {
+      const len = item?.bytes?.byteLength ?? item?.bytes?.length ?? 0;
+      if (!item?.bytes || len === 0) {
+        await removePendingBackup(item.id).catch(() => {});
+      } else {
+        valid.push(item);
+      }
+    }
+    return valid;
   } catch {
     return [];
   }
@@ -183,7 +193,7 @@ export async function flushPendingBackups({ shopId, backupEmail, onStatusChange 
       }
     }
     if (!success) {
-      if (lastStatus === 400) {
+      if (lastStatus === 400 || lastStatus === 404 || lastErr === 'Backup payload is empty') {
         await removePendingBackup(item.id);
         continue;
       }
