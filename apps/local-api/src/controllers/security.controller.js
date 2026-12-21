@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
 const bcrypt = require('bcryptjs');
 const { withShopRls } = require('../middleware/authRls');
 const { getBackupsDir } = require('../config/paths');
@@ -1244,19 +1245,62 @@ async function restoreBackup(req, res) {
       let snapshot;
 
       if (uploaded_file_base64) {
+        let rawBuf;
         try {
-          const rawBuf = Buffer.from(String(uploaded_file_base64), 'base64');
-          const textProbe = rawBuf.toString('utf8').trim();
-          if (textProbe.startsWith('{')) {
+          const cleanB64 = String(uploaded_file_base64).replace(/\s+/g, '');
+          if (!cleanB64) throw new Error('Empty base64 payload');
+          rawBuf = Buffer.from(cleanB64, 'base64');
+        } catch (b64Err) {
+          const err = new Error(`Invalid backup file encoding (base64 decode failed: ${b64Err.message}).`);
+          err.statusCode = 400;
+          throw err;
+        }
+
+        // Unwrap gzip if the downloaded/uploaded .enc file was gzipped
+        if (rawBuf.length >= 2 && rawBuf[0] === 0x1f && rawBuf[1] === 0x8b) {
+          try {
+            rawBuf = zlib.gunzipSync(rawBuf);
+          } catch (gzErr) {
+            const err = new Error(`Backup gzip decompression failed (${gzErr.message}). File may be truncated.`);
+            err.statusCode = 400;
+            throw err;
+          }
+        }
+
+        const textProbe = rawBuf.toString('utf8').trim();
+        if (textProbe.startsWith('{')) {
+          try {
             snapshot = JSON.parse(textProbe);
-          } else {
-            snapshot = JSON.parse(decryptAes256Gcm(rawBuf));
+          } catch (jsonErr) {
+            const err = new Error(`Invalid JSON backup format (${jsonErr.message}).`);
+            err.statusCode = 400;
+            throw err;
           }
-          if (!snapshot || typeof snapshot !== 'object' || !snapshot.tables) {
-            throw new Error('Missing snapshot.tables');
+        } else {
+          if (rawBuf.length < 29) {
+            const err = new Error(`Backup file is truncated (${rawBuf.length} bytes; minimum AES-256-GCM header is 29 bytes).`);
+            err.statusCode = 400;
+            throw err;
           }
-        } catch (_parseErr) {
-          const err = new Error('Invalid or corrupted backup file. Please upload a valid CyclePro .enc or .json backup.');
+          let decryptedText;
+          try {
+            decryptedText = decryptAes256Gcm(rawBuf);
+          } catch (decErr) {
+            const err = new Error(`AES-256-GCM decryption failed (${decErr.message}). Ensure this is a valid CyclePro .enc backup.`);
+            err.statusCode = 400;
+            throw err;
+          }
+          try {
+            snapshot = JSON.parse(decryptedText);
+          } catch (jsonErr) {
+            const err = new Error(`Decrypted backup payload is not valid JSON (${jsonErr.message}).`);
+            err.statusCode = 400;
+            throw err;
+          }
+        }
+
+        if (!snapshot || typeof snapshot !== 'object' || !snapshot.tables) {
+          const err = new Error('Invalid backup structure: missing snapshot.tables.');
           err.statusCode = 400;
           throw err;
         }
@@ -1373,6 +1417,11 @@ async function restoreBackup(req, res) {
         summary[tbl] = Array.isArray(snapshot.tables?.[tbl]) ? snapshot.tables[tbl].length : 0;
       }
 
+      const sourceShopId = snapshot.meta?.shop_id || null;
+      const sourceShopCode = snapshot.meta?.shop_code || null;
+      const sourceShopName = snapshot.meta?.shop_name || null;
+      const isCrossShop = Boolean(sourceShopId && sourceShopId !== shopId);
+
       if (preview) {
         return {
           preview: true,
@@ -1380,13 +1429,39 @@ async function restoreBackup(req, res) {
           backup_file: backupName,
           snapshot_created_at: snapshot.meta?.created_at,
           table_counts: summary,
+          source_shop_id: sourceShopId,
+          source_shop_code: sourceShopCode,
+          source_shop_name: sourceShopName,
+          is_cross_shop: isCrossShop,
         };
+      }
+
+      if (isCrossShop && req.body?.allow_cross_shop !== true) {
+        const err = new Error(
+          `Cross-shop backup detected (from ${sourceShopName || 'another shop'} / ${sourceShopCode || sourceShopId}). Confirm Cross-Shop / Support Restore to import into this shop.`
+        );
+        err.statusCode = 409;
+        throw err;
       }
 
       if (req.user?.role !== 'OWNER' && confirm_token !== 'RESTORE_CONFIRM') {
         const err = new Error('Invalid confirmation token. Send confirm_token: "RESTORE_CONFIRM"');
         err.statusCode = 400;
         throw err;
+      }
+
+      // Resolve target shop's default firm_id so cross-shop restores never violate firms FK
+      let targetFirmId = req.user.firm_id || null;
+      if (!targetFirmId || isCrossShop) {
+        const fRes = await client.query(
+          `SELECT f.id FROM firms f
+           JOIN shops s ON s.owner_id = f.owner_id
+           WHERE s.id = $1
+           ORDER BY f.is_default DESC, f.created_at ASC
+           LIMIT 1`,
+          [shopId]
+        );
+        if (fRes.rows[0]?.id) targetFirmId = fRes.rows[0].id;
       }
 
       let restoredRecords = 0;
@@ -1482,7 +1557,7 @@ async function restoreBackup(req, res) {
             `INSERT INTO customers (id, shop_id, firm_id, customer_code, name, full_name, phone, mobile, state, current_balance, advance_balance, is_active)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
              ON CONFLICT (id) DO UPDATE SET full_name = EXCLUDED.full_name, current_balance = EXCLUDED.current_balance, advance_balance = EXCLUDED.advance_balance`,
-            [c.id, shopId, c.firm_id, c.customer_code, c.name, c.full_name, c.phone, c.mobile, c.state, c.current_balance, c.advance_balance, c.is_active]
+            [c.id, shopId, isCrossShop ? targetFirmId : (c.firm_id || targetFirmId), c.customer_code, c.name, c.full_name, c.phone, c.mobile, c.state, c.current_balance, c.advance_balance, c.is_active]
           );
           restoredRecords += 1;
         }
@@ -1543,7 +1618,7 @@ async function restoreBackup(req, res) {
             [
               u.id,
               shopId,
-              u.firm_id || req.user.firm_id || null,
+              isCrossShop ? targetFirmId : (u.firm_id || targetFirmId),
               u.variant_id,
               u.frame_number,
               u.battery_no || null,

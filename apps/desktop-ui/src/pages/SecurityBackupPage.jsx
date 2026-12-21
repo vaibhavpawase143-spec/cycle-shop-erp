@@ -169,6 +169,7 @@ function SecurityBackupContent() {
   const [restorePreview, setRestorePreview] = useState(null);
   const [uploadedFile, setUploadedFile] = useState({ name: '', base64: '' });
   const [restoreDateFilter, setRestoreDateFilter] = useState('');
+  const [crossShopConfirmed, setCrossShopConfirmed] = useState(false);
 
   // Audit Log filters
   const [auditFilter, setAuditFilter] = useState({ module_name: '', action_type: '' });
@@ -574,6 +575,7 @@ function SecurityBackupContent() {
       const base64 = result.includes(',') ? result.split(',')[1] : '';
       setUploadedFile({ name: file.name, base64 });
       setRestorePreview(null);
+      setCrossShopConfirmed(false);
       if (!base64) return;
       try {
         const { data } = await apiClient.post('/security/backup/restore', {
@@ -661,6 +663,7 @@ function SecurityBackupContent() {
         cloud_file_id: uploadedFile.base64 ? undefined : (restoreForm.cloud_file_id || undefined),
         uploaded_file_name: uploadedFile.base64 ? uploadedFile.name : undefined,
         uploaded_file_base64: uploadedFile.base64 || undefined,
+        allow_cross_shop: Boolean(restorePreview?.is_cross_shop && crossShopConfirmed),
         preview: false,
       });
       setRestorePreview(null);
@@ -1346,10 +1349,26 @@ function SecurityBackupContent() {
                   </div>
                 ))}
               </div>
+              {restorePreview.is_cross_shop && (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 space-y-2 text-amber-900">
+                  <p className="font-semibold">
+                    {tr('Cross-Shop / Support Restore')}: {restorePreview.source_shop_name || 'Another Shop'} ({restorePreview.source_shop_code || restorePreview.source_shop_id})
+                  </p>
+                  <label className="flex items-center gap-2 cursor-pointer font-medium">
+                    <input
+                      type="checkbox"
+                      checked={crossShopConfirmed}
+                      onChange={(e) => setCrossShopConfirmed(e.target.checked)}
+                    />
+                    {tr('Confirm Cross-Shop / Support Restore into current shop')}
+                  </label>
+                </div>
+              )}
               <div className="flex items-center gap-3 pt-2">
                 <button
                   type="submit"
-                  className="rounded-lg bg-red-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-red-700 cursor-pointer"
+                  disabled={Boolean(restorePreview.is_cross_shop && !crossShopConfirmed)}
+                  className="rounded-lg bg-red-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50 cursor-pointer"
                 >{tr("Execute Restore")}</button>
               </div>
             </form>
