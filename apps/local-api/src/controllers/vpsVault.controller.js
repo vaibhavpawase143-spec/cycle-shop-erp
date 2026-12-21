@@ -147,6 +147,7 @@ async function syncVaultBackup(req, res) {
     // Optional server-side Google Apps Script Drive webhook push (non-blocking)
     const webhookUrl = String(process.env.BACKUP_DRIVE_WEBHOOK_URL || '').trim();
     let webhookPushed = false;
+    let webhookError = null;
     if (webhookUrl) {
       try {
         const gzipPayloadB64 = zlib.gzipSync(fileBuf).toString('base64');
@@ -173,13 +174,15 @@ async function syncVaultBackup(req, res) {
           });
           webhookPushed = whRes.ok;
           if (!whRes.ok) {
-            console.warn(`[vpsVault] Drive webhook returned HTTP ${whRes.status} for ${shopMeta.shop_code}`);
+            webhookError = `HTTP ${whRes.status}`;
+            console.error(`[vpsVault] Drive webhook returned HTTP ${whRes.status} for ${shopMeta.shop_code}`);
           }
         } finally {
           clearTimeout(timeoutId);
         }
       } catch (whErr) {
-        console.warn(`[vpsVault] Drive webhook push failed for ${shopMeta.shop_code}:`, whErr.message);
+        webhookError = whErr.message || 'Drive webhook request failed';
+        console.error(`[vpsVault] Drive webhook push failed for ${shopMeta.shop_code}:`, whErr.message);
       }
     }
 
@@ -192,6 +195,7 @@ async function syncVaultBackup(req, res) {
       drive_webhook: {
         configured: Boolean(webhookUrl),
         pushed: webhookPushed,
+        ...(webhookError ? { error: webhookError } : {}),
       },
     });
   } catch (err) {
