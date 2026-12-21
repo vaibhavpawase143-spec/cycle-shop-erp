@@ -251,6 +251,16 @@ async function runBackupAndDriveSyncForShop(shopId, triggerReason = 'AUTO_LINKED
     const fileBuf = fs.readFileSync(backupLog.file_path);
     const { storeVaultAndPushDriveWebhook } = require('../controllers/vpsVault.controller');
     const vaultRes = await storeVaultAndPushDriveWebhook(shopMeta, fileBuf);
+    if (vaultRes.drive_webhook?.pushed && backupLog?.id) {
+      await withShopRls(shopId, (client) =>
+        client.query(
+          `UPDATE backup_logs
+           SET cloud_provider = 'GOOGLE_DRIVE', cloud_upload_status = 'UPLOADED', cloud_error = NULL
+           WHERE id = $1`,
+          [backupLog.id]
+        )
+      ).catch(() => {});
+    }
     lastShopDriveRunAt.set(shopId, Date.now());
     vpsSyncState.last_auto_backup_at = vaultRes.last_backup_at;
     vpsSyncState.last_auto_backup_status = vaultRes.drive_webhook?.pushed ? 'DRIVE_SYNCED' : 'VAULT_SYNCED';

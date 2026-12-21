@@ -1140,6 +1140,8 @@ function SecurityBackupContent() {
                           <span className="rounded-full bg-blue-50 border border-blue-200 px-2.5 py-0.5 font-semibold text-[#0F3D91]">{tr("GOOGLE DRIVE UPLOADED")}</span>
                         ) : b.cloud_upload_status === 'PENDING_UPLOAD' ? (
                           <span className="rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 font-semibold text-amber-800">{tr("PENDING UPLOAD")}</span>
+                        ) : status?.drive_webhook_configured || linkedBackupEmail ? (
+                          <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 font-semibold text-emerald-700">{tr("AUTO DRIVE READY")}</span>
                         ) : (
                           <span className="rounded-full bg-slate-100 px-2.5 py-0.5 font-semibold text-slate-600">{tr("NOT LINKED")}</span>
                         )}
