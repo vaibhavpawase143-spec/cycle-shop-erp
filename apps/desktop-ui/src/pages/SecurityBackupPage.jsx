@@ -26,6 +26,7 @@ import { useAuth } from '../context/AuthContext';
 import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
 import { emitDataUpdated } from '../utils/dataSync';
 import {
+  clearFailedBackups,
   enqueuePendingBackup,
   flushPendingBackups,
   listPendingBackups,
@@ -234,6 +235,7 @@ function SecurityBackupContent() {
     if (items.some((i) => i.status === 'uploading')) setQueueStatus('uploading');
     else if (items.some((i) => i.status === 'failed')) setQueueStatus('failed');
     else if (items.length > 0) setQueueStatus('queued');
+    else setQueueStatus('');
   }
 
   async function handleSaveBackupEmail(nextEmail) {
@@ -876,15 +878,31 @@ function SecurityBackupContent() {
                   {tr('Auto-Backup on Software Close')}
                 </label>
                 {pendingQueue.length > 0 && (
-                  <button
-                    type="button"
-                    disabled={uploadingQueue}
-                    onClick={() => handleFlushQueue(false)}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50 cursor-pointer"
-                  >
-                    <Upload className="w-3.5 h-3.5" />
-                    {uploadingQueue ? 'Uploading...' : `Upload Now (${pendingQueue.length})`}
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      disabled={uploadingQueue}
+                      onClick={() => handleFlushQueue(false)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      {uploadingQueue ? 'Uploading...' : `Upload Now (${pendingQueue.length})`}
+                    </button>
+                    {queueStatus === 'failed' && (
+                      <button
+                        type="button"
+                        disabled={uploadingQueue}
+                        onClick={async () => {
+                          await clearFailedBackups(activeShopId);
+                          await refreshPendingQueue();
+                          notify('success', tr('Cleared failed backup queue items.'));
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
+                      >
+                        {tr('Clear Failed')}
+                      </button>
+                    )}
+                  </>
                 )}
                 {(linkedBackupEmail || gdrive.linked_email) && (
                   <a

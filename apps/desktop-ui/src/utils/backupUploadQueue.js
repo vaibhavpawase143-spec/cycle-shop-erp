@@ -101,12 +101,32 @@ async function gzipBytesIfSupported(uint8Bytes) {
   return { payload: new Uint8Array(compressedBuf), isGzipped: true };
 }
 
+export async function clearFailedBackups(shopId) {
+  const items = await listPendingBackups(shopId);
+  for (const item of items) {
+    if (item.status === 'failed' || !item.bytes || (item.bytes.byteLength ?? item.bytes.length ?? 0) === 0) {
+      await removePendingBackup(item.id);
+    }
+  }
+}
+
 export async function uploadBackupBytes({ bytes, fileName, backupEmail }) {
-  const rawBytes = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  let rawBytes;
+  if (bytes instanceof Uint8Array) rawBytes = bytes;
+  else if (bytes instanceof ArrayBuffer) rawBytes = new Uint8Array(bytes);
+  else if (ArrayBuffer.isView(bytes)) rawBytes = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  else if (Array.isArray(bytes)) rawBytes = new Uint8Array(bytes);
+  else rawBytes = new Uint8Array(0);
+
+  if (rawBytes.byteLength === 0) {
+    throw new Error('Backup payload is empty');
+  }
+
   const checksumHex = await computeSha256Hex(rawBytes);
   const { payload, isGzipped } = await gzipBytesIfSupported(rawBytes);
+  const arrayBufferBody = payload.buffer.slice(payload.byteOffset, payload.byteOffset + payload.byteLength);
 
-  const { data } = await apiClient.post('/vps-vault/sync', payload, {
+  const { data } = await apiClient.post('/vps-vault/sync', arrayBufferBody, {
     headers: {
       'Content-Type': 'application/octet-stream',
       'X-Backup-Checksum': checksumHex,
@@ -139,6 +159,7 @@ export async function flushPendingBackups({ shopId, backupEmail, onStatusChange 
 
     let success = false;
     let lastErr = null;
+    let lastStatus = null;
     for (let attempt = 0; attempt <= backoffs.length; attempt += 1) {
       try {
         await uploadBackupBytes({
@@ -152,6 +173,7 @@ export async function flushPendingBackups({ shopId, backupEmail, onStatusChange 
         if (onStatusChange) onStatusChange({ id: item.id, status: 'synced' });
         break;
       } catch (err) {
+        lastStatus = err?.response?.status || null;
         lastErr = err?.response?.data?.error || err?.message || 'Upload failed';
         if (attempt < backoffs.length && (!err?.response || err.response.status >= 500)) {
           await sleep(backoffs[attempt]);
@@ -161,6 +183,10 @@ export async function flushPendingBackups({ shopId, backupEmail, onStatusChange 
       }
     }
     if (!success) {
+      if (lastStatus === 400) {
+        await removePendingBackup(item.id);
+        continue;
+      }
       failed += 1;
       await updatePendingBackup(item.id, {
         status: 'failed',
