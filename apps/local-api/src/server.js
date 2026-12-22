@@ -43,6 +43,7 @@ const profileRoutes = require('./routes/profile.routes');
 const systemRoutes = require('./routes/system.routes');
 const financialYearsRoutes = require('./routes/financialYears.routes');
 const bulkImportRoutes = require('./routes/bulkImport.routes');
+const mobileRoutes = require('./routes/mobile.routes');
 const { resolveBundledHelpVideosDir } = require('./controllers/helpResources.controller');
 
 const app = express();
@@ -85,6 +86,7 @@ app.use('/api/vps-vault', express.raw({ type: 'application/octet-stream', limit:
 app.use('/api/vps-vault', vpsVaultRoutes);
 app.use('/api/profile', profileRoutes);
 app.use('/api/system', systemRoutes);
+app.use('/api/mobile', mobileRoutes);
 
 app.get('/api/system/auto-status', authenticateJwt, async (req, res) => {
   try {
@@ -146,7 +148,7 @@ async function startServer() {
     process.exit(1);
   }
 
-  const HOST = process.env.API_HOST || '127.0.0.1';
+  const HOST = process.env.API_HOST || '0.0.0.0';
   return new Promise((resolve) => {
     const server = app.listen(PORT, HOST, () => {
       console.log(`CyclePro local-api listening on http://${HOST}:${PORT}`);

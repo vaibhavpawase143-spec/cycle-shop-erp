@@ -1,0 +1,67 @@
+import axios from 'axios';
+import { getAuthSession, getOrCreateDeviceId, getPairingConfig } from '../storage/secure';
+
+let currentBaseUrl = '';
+
+export const apiClient = axios.create({
+  timeout: 12000,
+  headers: {
+    'Content-Type': 'application/json',
+  },
+});
+
+export function setApiBaseUrl(url) {
+  currentBaseUrl = String(url || '').trim().replace(/\/+$/, '');
+  apiClient.defaults.baseURL = currentBaseUrl;
+}
+
+export function getApiBaseUrl() {
+  return currentBaseUrl;
+}
+
+apiClient.interceptors.request.use(async (config) => {
+  if (!config.baseURL) {
+    if (!currentBaseUrl) {
+      const pairing = await getPairingConfig();
+      if (pairing?.activeUrl) {
+        setApiBaseUrl(pairing.activeUrl);
+      }
+    }
+    config.baseURL = currentBaseUrl;
+  }
+
+  const [session, deviceId] = await Promise.all([getAuthSession(), getOrCreateDeviceId()]);
+  if (session?.token) {
+    config.headers.Authorization = `Bearer ${session.token}`;
+  }
+  if (deviceId) {
+    config.headers['x-device-id'] = deviceId;
+  }
+  return config;
+});
+
+apiClient.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    if (!error.response) {
+      error.isOffline = true;
+      error.friendlyMessage = 'Server unreachable (Offline mode active)';
+    } else if (error.response.status === 403) {
+      error.isForbidden = true;
+      error.friendlyMessage = error.response.data?.error || '403 Forbidden: Owner access required';
+    } else if (error.response.status === 401) {
+      error.isUnauthorized = true;
+      error.friendlyMessage = error.response.data?.error || 'Session expired. Please log in again.';
+    } else {
+      error.friendlyMessage = error.response.data?.error || error.message || 'Request failed';
+    }
+    return Promise.reject(error);
+  }
+);
+
+export async function pingServer(baseUrl) {
+  const cleanUrl = String(baseUrl || '').trim().replace(/\/+$/, '');
+  if (!cleanUrl) throw new Error('Server URL is required');
+  const res = await axios.get(`${cleanUrl}/api/mobile/ping`, { timeout: 6000 });
+  return res.data;
+}

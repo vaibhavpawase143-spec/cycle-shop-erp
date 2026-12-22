@@ -165,6 +165,9 @@ function extractFrameFromQrOrRaw(raw) {
       return parts.slice(2).join('|').trim();
     }
   }
+  if (/^CYC:/i.test(trimmed)) {
+    return trimmed.slice(4).trim();
+  }
   return trimmed;
 }
 
@@ -1942,10 +1945,95 @@ async function generateSerialsFromBulk(req, res) {
   }
 }
 
+async function getUnitByFrame(req, res) {
+  const { shop_id: shopId } = req.user;
+  const rawParam = decodeURIComponent(String(req.params.frameNo || ''));
+  const frameNo = extractFrameFromQrOrRaw(rawParam);
+  if (!frameNo) {
+    return res.status(400).json({ error: 'frameNo parameter is required' });
+  }
+
+  try {
+    const data = await withShopRls(shopId, async (client) => {
+      const showCost = await canViewCost(client, req.user);
+      const r = await client.query(
+        `SELECT cu.*,
+                COALESCE(cu.hsn_code, m.hsn_code, '87120010') AS hsn_code,
+                COALESCE(cu.battery_no, cu.battery_serial) AS battery_no,
+                COALESCE(cu.charger_no, cu.charger_serial) AS charger_no,
+                COALESCE(cu.motor_no, cu.motor_serial) AS motor_no,
+                COALESCE(v.size, v.wheel_size, m.variant_size) AS size,
+                COALESCE(v.color, m.variant_color) AS color,
+                COALESCE(v.sku_code, v.sku) AS sku_code,
+                v.default_gst_rate AS gst_rate,
+                v.bulk_qty,
+                m.id AS model_id,
+                m.name AS model_name,
+                COALESCE(m.is_e_cycle, m.is_electric, FALSE) AS is_e_cycle,
+                b.name AS brand_name,
+                c.name AS category_name,
+                p.supplier_id,
+                sup.name AS supplier_name,
+                si.invoice_id AS sold_invoice_id,
+                inv.invoice_no AS sold_invoice_no
+         FROM cycle_units cu
+         JOIN cycle_variants v ON v.id = cu.variant_id
+         JOIN cycle_models m ON m.id = v.model_id
+         JOIN brands b ON b.id = m.brand_id
+         LEFT JOIN categories c ON c.id = m.category_id
+         LEFT JOIN purchases p ON p.id = cu.purchase_id
+         LEFT JOIN suppliers sup ON sup.id = p.supplier_id
+         LEFT JOIN LATERAL (
+           SELECT s_item.invoice_id
+           FROM sales_items s_item
+           WHERE s_item.cycle_unit_id = cu.id AND s_item.is_active = TRUE
+           ORDER BY s_item.created_at DESC
+           LIMIT 1
+         ) si ON TRUE
+         LEFT JOIN sales_invoices inv ON inv.id = si.invoice_id
+         WHERE cu.shop_id = $1
+           AND (
+             LOWER(cu.frame_number) = LOWER($2)
+             OR LOWER(COALESCE(cu.qr_payload, '')) = LOWER($3)
+           )
+         LIMIT 1`,
+        [shopId, frameNo, rawParam.trim()]
+      );
+
+      if (r.rows.length === 0) {
+        return null;
+      }
+
+      const row = r.rows[0];
+      if (!showCost) {
+        const masked = maskUnitCosts(row);
+        delete masked.supplier_id;
+        delete masked.supplier_name;
+        return { can_view_cost: false, unit: masked };
+      }
+
+      const landing = Number(row.landing_cost || row.purchase_price || 0);
+      const selling = Number(row.selling_price || row.mrp || 0);
+      row.profit = Number((selling - landing).toFixed(2));
+      row.profit_margin = selling > 0 ? Number((((selling - landing) / selling) * 100).toFixed(2)) : 0;
+      return { can_view_cost: true, unit: row };
+    });
+
+    if (!data) {
+      return res.status(404).json({ error: `Cycle frame '${frameNo}' not found` });
+    }
+    return res.json(data);
+  } catch (err) {
+    console.error('getUnitByFrame error:', err);
+    return res.status(500).json({ error: 'Failed to look up cycle unit by frame number' });
+  }
+}
+
 module.exports = {
   generateSequentialFrames,
   getAvailableStock,
   listUnits,
+  getUnitByFrame,
   updateUnit,
   addOpeningStock,
   bulkAddStock,

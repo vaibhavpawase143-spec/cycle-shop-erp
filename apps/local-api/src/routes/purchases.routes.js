@@ -1,5 +1,6 @@
 const express = require('express');
 const { authenticateJwt } = require('../middleware/authRls');
+const { requireOwner } = require('../middleware/roleGuard');
 const {
   getPurchaseMeta,
   createSupplier,
@@ -18,15 +19,15 @@ const router = express.Router();
 router.use(authenticateJwt);
 
 router.get('/meta', getPurchaseMeta);
-router.post('/suppliers', createSupplier);
+router.post('/suppliers', requireOwner, createSupplier);
 router.get('/short-received', listShortReceived);
 router.get('/transport', listTransport);
-router.patch('/transport/:id/pod', markPodReceived);
+router.patch('/transport/:id/pod', requireOwner, markPodReceived);
 router.get('/returns', listPurchaseReturns);
-router.post('/returns', createPurchaseReturn);
+router.post('/returns', requireOwner, createPurchaseReturn);
 
-router.get('/', listPurchases);
-router.post('/', createPurchase);
-router.get('/:id', getPurchaseById);
+router.get('/', requireOwner, listPurchases);
+router.post('/', requireOwner, createPurchase);
+router.get('/:id', requireOwner, getPurchaseById);
 
 module.exports = router;

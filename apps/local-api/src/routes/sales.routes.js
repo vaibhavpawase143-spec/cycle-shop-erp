@@ -1,5 +1,6 @@
 const express = require('express');
 const { authenticateJwt } = require('../middleware/authRls');
+const { requireOwner } = require('../middleware/roleGuard');
 const controller = require('../controllers/sales.controller');
 
 const router = express.Router();
@@ -15,9 +16,9 @@ router.get('/customers-quick', controller.searchCustomersQuick);
 router.get('/invoices', controller.listInvoices);
 router.post('/invoices', controller.createInvoice);
 router.get('/invoices/:id', controller.getInvoiceById);
-router.put('/invoices/:id', controller.updateInvoice);
-router.delete('/invoices/:id', controller.deleteInvoice);
-router.post('/invoices/:id/cancel', controller.cancelInvoice);
+router.put('/invoices/:id', requireOwner, controller.updateInvoice);
+router.delete('/invoices/:id', requireOwner, controller.deleteInvoice);
+router.post('/invoices/:id/cancel', requireOwner, controller.cancelInvoice);
 
 // Estimations / Quotations (no stock deduction or ledger posting)
 router.get('/estimations', controller.listEstimations);

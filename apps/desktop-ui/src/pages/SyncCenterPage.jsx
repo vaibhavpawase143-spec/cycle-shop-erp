@@ -17,6 +17,7 @@ import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
 const TABS = [
   { id: 'queue', label: 'Sync Overview & Queue' },
   { id: 'history', label: 'Sync History (sync_runs)' },
+  { id: 'mobile_conflicts', label: 'Mobile Conflicts' },
   { id: 'rules', label: 'Conflict & Offline Rules' },
 ];
 
@@ -34,6 +35,8 @@ function SyncCenterContent({ refreshSyncStatus }) {
     recent_runs: [],
   });
   const [queueItems, setQueueItems] = useState([]);
+  const [mobileConflicts, setMobileConflicts] = useState([]);
+  const [resolvingConflictId, setResolvingConflictId] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [running, setRunning] = useState(false);
   const [feedback, setFeedback] = useState({ type: '', text: '' });
@@ -44,12 +47,14 @@ function SyncCenterContent({ refreshSyncStatus }) {
 
   async function loadAll(filterVal = statusFilter) {
     try {
-      const [stRes, qRes] = await Promise.all([
+      const [stRes, qRes, mcRes] = await Promise.all([
         apiClient.get('/sync/status'),
         apiClient.get('/sync/queue', { params: { status: filterVal || undefined } }),
+        apiClient.get('/mobile/conflicts').catch(() => ({ data: { conflicts: [] } })),
       ]);
       setStatusData(stRes.data);
       setQueueItems(qRes.data.items || []);
+      setMobileConflicts(mcRes?.data?.conflicts || []);
       if (refreshSyncStatus) await refreshSyncStatus();
     } catch (err) {
       notify('error', err.response?.data?.error || tr("Failed to load sync data"));
@@ -112,6 +117,24 @@ function SyncCenterContent({ refreshSyncStatus }) {
       notify('error', tr("Failed to simulate offline event"));
     }
   }
+
+  async function handleResolveMobileConflict(conflictId, nextStatus = 'RESOLVED') {
+    setResolvingConflictId(conflictId);
+    try {
+      await apiClient.post(`/mobile/conflicts/${conflictId}/resolve`, {
+        status: nextStatus,
+        resolution_note: `Marked ${nextStatus} from Desktop Sync Center`,
+      });
+      await loadAll();
+      notify('success', `Mobile conflict marked ${nextStatus}.`);
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Failed to resolve mobile conflict');
+    } finally {
+      setResolvingConflictId('');
+    }
+  }
+
+  const openMobileConflictCount = mobileConflicts.filter((c) => c.status === 'OPEN').length;
 
   return (
     <div className="space-y-6">
@@ -178,6 +201,11 @@ function SyncCenterContent({ refreshSyncStatus }) {
             }`}
           >
             {tr(tab.label)}
+            {tab.id === 'mobile_conflicts' && openMobileConflictCount > 0 && (
+              <span className="ml-1.5 rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-700">
+                {openMobileConflictCount}
+              </span>
+            )}
           </button>
         ))}
       </div>
@@ -316,7 +344,89 @@ function SyncCenterContent({ refreshSyncStatus }) {
         </div>
       )}
 
-      {/* TAB 3: Conflict & Offline Rules */}
+      {/* TAB 3: Mobile Sync Conflicts */}
+      {activeTab === 'mobile_conflicts' && (
+        <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+          <table className="w-full text-xs text-left">
+            <thead className="bg-slate-50 border-b border-slate-200 uppercase text-slate-500">
+              <tr>
+                <th className="px-4 py-3">Frame / Ref</th>
+                <th className="px-4 py-3">Type</th>
+                <th className="px-4 py-3">Reason</th>
+                <th className="px-4 py-3">Staff</th>
+                <th className="px-4 py-3">Status</th>
+                <th className="px-4 py-3">Created At</th>
+                <th className="px-4 py-3 text-right">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {mobileConflicts.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
+                    No mobile sync conflicts recorded.
+                  </td>
+                </tr>
+              ) : (
+                mobileConflicts.map((c) => (
+                  <tr key={c.id}>
+                    <td className="px-4 py-3">
+                      <div className="font-mono font-bold text-slate-900">{c.frame_number || '—'}</div>
+                      {c.local_ref_no && (
+                        <div className="text-[10px] text-slate-500">Ref: {c.local_ref_no}</div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 font-semibold text-slate-700">{c.tx_type}</td>
+                    <td className="px-4 py-3 text-slate-700 max-w-xs">{c.reason}</td>
+                    <td className="px-4 py-3 text-slate-600">{c.created_by_name || 'Staff'}</td>
+                    <td className="px-4 py-3">
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 font-semibold ${
+                          c.status === 'OPEN'
+                            ? 'bg-rose-50 text-rose-700'
+                            : 'bg-emerald-50 text-emerald-700'
+                        }`}
+                      >
+                        {c.status}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-slate-500">
+                      {c.created_at ? new Date(c.created_at).toLocaleString() : '—'}
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      {c.status === 'OPEN' ? (
+                        <div className="inline-flex gap-1.5">
+                          <button
+                            type="button"
+                            disabled={resolvingConflictId === c.id}
+                            onClick={() => handleResolveMobileConflict(c.id, 'RESOLVED')}
+                            className="rounded-lg bg-[#0F3D91] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#0c3176] disabled:opacity-50 cursor-pointer"
+                          >
+                            Resolve
+                          </button>
+                          <button
+                            type="button"
+                            disabled={resolvingConflictId === c.id}
+                            onClick={() => handleResolveMobileConflict(c.id, 'DISMISSED')}
+                            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                          >
+                            Dismiss
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="text-[11px] text-slate-400">
+                          {c.resolution_note || 'Done'}
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* TAB 4: Conflict & Offline Rules */}
       {activeTab === 'rules' && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-2">
