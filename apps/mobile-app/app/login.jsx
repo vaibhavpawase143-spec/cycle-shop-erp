@@ -80,9 +80,19 @@ export default function LoginScreen() {
     }
     setLoading(true);
     try {
+      const pairing = await getPairingConfig();
+      if (!pairing?.activeUrl) {
+        Alert.alert('Server Not Paired', 'Please connect to Desktop LAN or Cloud VPS first.', [
+          { text: 'Go to Pairing', onPress: () => router.replace('/pairing') },
+        ]);
+        return;
+      }
       const deviceId = await getOrCreateDeviceId();
+      const trimmedId = identifier.trim();
       const res = await apiClient.post('/api/auth/login', {
-        mobile: identifier.trim(),
+        identifier: trimmedId,
+        mobile: trimmedId,
+        email: trimmedId.includes('@') ? trimmedId.toLowerCase() : undefined,
         password,
         deviceName: `CyclePro Mobile (${Platform.OS}) - ${deviceId.slice(-6)}`,
       });

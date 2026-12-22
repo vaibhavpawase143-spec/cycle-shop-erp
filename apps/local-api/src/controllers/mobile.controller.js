@@ -1,5 +1,7 @@
 const crypto = require('crypto');
 const os = require('os');
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
 const pool = require('../db/pool');
 const { withShopRls } = require('../middleware/authRls');
 const { JWT_SECRET } = require('../utils/jwtConfig');
@@ -96,6 +98,235 @@ async function getPairingInfo(req, res) {
   } catch (err) {
     console.error('getPairingInfo error:', err);
     return res.status(500).json({ error: 'Failed to load mobile pairing info' });
+  }
+}
+
+async function generateRolePairingQr(req, res) {
+  const { shop_id: shopId, user_id: userId } = req.user;
+  const ownerPassword = String(req.body?.owner_password || '');
+  const roleScope = String(req.body?.role_scope || 'OWNER').trim().toUpperCase();
+  const requestedLanUrl = String(req.body?.lan_url || '').trim().replace(/\/+$/, '');
+  const port = Number(process.env.PORT) || 5000;
+
+  if (!ownerPassword.trim()) {
+    return res.status(400).json({ error: 'Owner password is required to generate a pairing QR code' });
+  }
+  if (!['OWNER', 'EMPLOYEE'].includes(roleScope)) {
+    return res.status(400).json({ error: 'role_scope must be OWNER or EMPLOYEE' });
+  }
+
+  try {
+    const meta = await withShopRls(shopId, async (client) => {
+      const [uRes, sRes, ssRes] = await Promise.all([
+        client.query(`SELECT id, password_hash FROM users WHERE shop_id = $1 AND id = $2 LIMIT 1`, [shopId, userId]),
+        client.query(`SELECT id, code AS shop_code, name AS shop_name FROM shops WHERE id = $1 LIMIT 1`, [shopId]),
+        client.query(`SELECT offline_sync_config_json FROM shop_settings WHERE shop_id = $1 LIMIT 1`, [shopId]),
+      ]);
+      const userRow = uRes.rows[0];
+      if (!userRow || !userRow.password_hash) {
+        const err = new Error('Owner user account not found');
+        err.statusCode = 404;
+        throw err;
+      }
+      const ok = await bcrypt.compare(ownerPassword, userRow.password_hash);
+      if (!ok) {
+        const err = new Error('Invalid Owner password');
+        err.statusCode = 401;
+        throw err;
+      }
+      return {
+        shop: sRes.rows[0] || { id: shopId, shop_code: '', shop_name: 'CyclePro Shop' },
+        mobile_vps_url: String(ssRes.rows[0]?.offline_sync_config_json?.mobile_vps_url || '').trim(),
+      };
+    });
+
+    const interfaces = getLanIpv4Addresses();
+    const lanUrls = interfaces.map((i) => `http://${i.ip}:${port}`);
+    const primaryLanUrl = requestedLanUrl || lanUrls[0] || `http://127.0.0.1:${port}`;
+    const pairingToken = jwt.sign(
+      {
+        purpose: 'MOBILE_PAIRING',
+        shop_id: shopId,
+        role_scope: roleScope,
+        issued_by: userId,
+      },
+      JWT_SECRET,
+      { expiresIn: '24h' }
+    );
+
+    return res.json({
+      ok: true,
+      role_scope: roleScope,
+      shop_id: shopId,
+      shop_code: meta.shop.shop_code || '',
+      shop_name: meta.shop.shop_name || 'CyclePro Shop',
+      primary_lan_url: primaryLanUrl,
+      mobile_vps_url: meta.mobile_vps_url,
+      pairing_token: pairingToken,
+      qr_payload: {
+        mode: 'LAN',
+        url: primaryLanUrl,
+        vpsUrl: meta.mobile_vps_url || '',
+        token: pairingToken,
+        shopId,
+        shopName: meta.shop.shop_name || 'CyclePro Shop',
+        roleScope,
+      },
+    });
+  } catch (err) {
+    if (err.statusCode) return res.status(err.statusCode).json({ error: err.message });
+    console.error('generateRolePairingQr error:', err);
+    return res.status(500).json({ error: 'Failed to generate pairing QR' });
+  }
+}
+
+async function pairingLogin(req, res) {
+  const pairingToken = String(req.body?.pairing_token || req.body?.token || '').trim();
+  const deviceName = String(req.body?.deviceName || 'CyclePro Mobile').slice(0, 150);
+  if (!pairingToken) {
+    return res.status(400).json({ error: 'pairing_token is required' });
+  }
+
+  let decoded;
+  try {
+    decoded = jwt.verify(pairingToken, JWT_SECRET);
+  } catch {
+    return res.status(401).json({ error: 'Pairing QR has expired or is invalid. Generate a new QR from Desktop Settings.' });
+  }
+
+  if (decoded?.purpose !== 'MOBILE_PAIRING' || !decoded?.shop_id || !['OWNER', 'EMPLOYEE'].includes(decoded?.role_scope)) {
+    return res.status(401).json({ error: 'Invalid pairing QR scope' });
+  }
+
+  const shopId = decoded.shop_id;
+  const roleScope = decoded.role_scope;
+  const ipAddress = req.ip || req.socket?.remoteAddress || '127.0.0.1';
+  const userAgent = req.headers['user-agent'] || 'CyclePro Mobile';
+
+  try {
+    const out = await withShopRls(shopId, async (client) => {
+      const sRes = await client.query(
+        `SELECT s.id, s.code, s.name, s.status, s.owner_id, l.status AS license_status, COALESCE(l.max_devices, 5) AS max_devices
+         FROM shops s
+         LEFT JOIN LATERAL (
+           SELECT status, max_devices FROM licenses WHERE shop_id = s.id ORDER BY created_at DESC LIMIT 1
+         ) l ON TRUE
+         WHERE s.id = $1
+         LIMIT 1`,
+        [shopId]
+      );
+      const shopRow = sRes.rows[0];
+      if (!shopRow || shopRow.status === 'SUSPENDED') {
+        const err = new Error('Shop is inactive or suspended');
+        err.statusCode = 403;
+        throw err;
+      }
+      if (['EXPIRED', 'REVOKED', 'SUSPENDED'].includes(String(shopRow.license_status || '').toUpperCase())) {
+        const err = new Error('Shop license is expired or suspended');
+        err.statusCode = 402;
+        throw err;
+      }
+
+      const uRes = await client.query(
+        roleScope === 'OWNER'
+          ? `SELECT u.id, u.full_name, u.username, u.email, u.phone, r.name AS role_name
+             FROM users u
+             JOIN roles r ON r.id = u.role_id
+             WHERE u.shop_id = $1 AND u.is_active = TRUE AND UPPER(r.name) = 'OWNER'
+             ORDER BY u.created_at ASC
+             LIMIT 1`
+          : `SELECT u.id, u.full_name, u.username, u.email, u.phone, r.name AS role_name
+             FROM users u
+             JOIN roles r ON r.id = u.role_id
+             WHERE u.shop_id = $1 AND u.is_active = TRUE AND UPPER(r.name) <> 'OWNER'
+             ORDER BY u.created_at ASC
+             LIMIT 1`,
+        [shopId]
+      );
+      const userRow = uRes.rows[0];
+      if (!userRow) {
+        const err = new Error(
+          roleScope === 'EMPLOYEE'
+            ? 'No active Staff / Employee account exists for this shop. Create a Staff user first in Desktop → Staff & Roles.'
+            : 'No active Owner account found for this shop.'
+        );
+        err.statusCode = 400;
+        throw err;
+      }
+
+      const fRes = await client.query(
+        `SELECT id, legal_name, gst_registration_type, gstin, state, state_code
+         FROM firms
+         WHERE owner_id = $1 AND is_active = TRUE
+         ORDER BY is_default DESC, created_at ASC
+         LIMIT 1`,
+        [shopRow.owner_id]
+      );
+      const firmRow = fRes.rows[0] || null;
+
+      const existingDevRes = await client.query(
+        `SELECT id FROM user_devices WHERE shop_id = $1 AND user_id = $2 AND device_name = $3 AND is_active = TRUE LIMIT 1`,
+        [shopId, userRow.id, deviceName]
+      );
+      if (existingDevRes.rows.length > 0) {
+        await client.query(`UPDATE user_devices SET last_login_at = NOW(), ip_address = $1 WHERE id = $2`, [
+          ipAddress,
+          existingDevRes.rows[0].id,
+        ]);
+      } else {
+        const activeDevRes = await client.query(
+          `SELECT COUNT(*)::int AS cnt FROM user_devices WHERE shop_id = $1 AND is_active = TRUE`,
+          [shopId]
+        );
+        if ((activeDevRes.rows[0]?.cnt || 0) >= shopRow.max_devices) {
+          const err = new Error(`Device limit reached (${shopRow.max_devices} active devices max).`);
+          err.statusCode = 403;
+          throw err;
+        }
+        await client.query(
+          `INSERT INTO user_devices (id, user_id, shop_id, device_name, user_agent, ip_address, last_login_at)
+           VALUES ($1, $2, $3, $4, $5, $6, NOW())`,
+          [crypto.randomUUID(), userRow.id, shopId, deviceName, userAgent, ipAddress]
+        );
+      }
+
+      const sessionRole = roleScope === 'OWNER' ? 'OWNER' : 'EMPLOYEE';
+      const token = jwt.sign(
+        {
+          user_id: userRow.id,
+          shop_id: shopId,
+          firm_id: firmRow?.id || null,
+          role: sessionRole,
+        },
+        JWT_SECRET,
+        { expiresIn: '30d' }
+      );
+
+      return {
+        token,
+        role: sessionRole,
+        user: {
+          id: userRow.id,
+          full_name: userRow.full_name,
+          username: userRow.username,
+          email: userRow.email,
+          phone: userRow.phone,
+          role: sessionRole,
+        },
+        shop: {
+          id: shopRow.id,
+          code: shopRow.code,
+          name: shopRow.name,
+        },
+        firm: firmRow,
+      };
+    });
+
+    return res.json(out);
+  } catch (err) {
+    if (err.statusCode) return res.status(err.statusCode).json({ error: err.message });
+    console.error('pairingLogin error:', err);
+    return res.status(500).json({ error: 'Failed to authenticate pairing QR' });
   }
 }
 
@@ -748,6 +979,8 @@ async function resolveConflict(req, res) {
 module.exports = {
   ping,
   getPairingInfo,
+  generateRolePairingQr,
+  pairingLogin,
   listDevices,
   revokeDevice,
   syncPush,

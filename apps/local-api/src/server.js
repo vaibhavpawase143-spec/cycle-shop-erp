@@ -49,8 +49,34 @@ const { resolveBundledHelpVideosDir } = require('./controllers/helpResources.con
 const app = express();
 const PORT = Number(process.env.PORT) || 5000;
 
+const configuredOrigins = new Set(
+  String(process.env.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((o) => o.trim().replace(/\/+$/, ''))
+    .filter(Boolean)
+);
+
+const LOCAL_OR_LAN_ORIGIN_RE =
+  /^(https?:\/\/(localhost|127\.0\.0\.1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})(:\d+)?|file:\/\/|capacitor:\/\/localhost|exp:\/\/.*)$/i;
+
+function isOriginAllowed(origin) {
+  if (!origin) return true;
+  const normalized = String(origin).trim().replace(/\/+$/, '');
+  if (configuredOrigins.has(normalized)) return true;
+  if (LOCAL_OR_LAN_ORIGIN_RE.test(normalized)) return true;
+  return false;
+}
+
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
-app.use(cors());
+app.use(
+  cors({
+    origin(origin, callback) {
+      if (isOriginAllowed(origin)) return callback(null, true);
+      return callback(new Error('Origin not allowed by CORS'));
+    },
+    credentials: true,
+  })
+);
 app.use(express.json({ limit: '15mb' }));
 
 const videoStaticOptions = {

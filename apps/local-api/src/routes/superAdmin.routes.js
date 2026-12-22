@@ -1,4 +1,5 @@
 const express = require('express');
+const { superAdminLoginLimiter } = require('../middleware/rateLimiters');
 const {
   authenticateSuperAdmin,
   loginSuperAdmin,
@@ -22,7 +23,7 @@ const { avatarUploadMiddleware } = require('../utils/avatarUpload');
 
 const router = express.Router();
 
-router.post('/login', loginSuperAdmin);
+router.post('/login', superAdminLoginLimiter, loginSuperAdmin);
 
 router.use(authenticateSuperAdmin);
 

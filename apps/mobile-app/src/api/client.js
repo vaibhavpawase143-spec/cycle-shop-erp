@@ -42,10 +42,25 @@ apiClient.interceptors.request.use(async (config) => {
 
 apiClient.interceptors.response.use(
   (response) => response,
-  (error) => {
+  async (error) => {
+    const cfg = error.config;
+    if (!error.response && cfg && !cfg._retriedFallback) {
+      const pairing = await getPairingConfig();
+      const cur = String(cfg.baseURL || currentBaseUrl || '').replace(/\/+$/, '');
+      const candidates = [pairing?.lanUrl, pairing?.vpsUrl]
+        .map((u) => String(u || '').trim().replace(/\/+$/, ''))
+        .filter((u) => u && u !== cur && (u.startsWith('http://') || u.startsWith('https://')) && u !== 'https://' && u !== 'http://');
+      if (candidates.length > 0) {
+        cfg._retriedFallback = true;
+        cfg.baseURL = candidates[0];
+        setApiBaseUrl(candidates[0]);
+        return apiClient.request(cfg);
+      }
+    }
     if (!error.response) {
       error.isOffline = true;
-      error.friendlyMessage = 'Server unreachable (Offline mode active)';
+      error.friendlyMessage =
+        'Could not reach Desktop LAN or Cloud VPS server. Check Wi-Fi/hotspot & port 5000, or use 4-digit Offline PIN.';
     } else if (error.response.status === 403) {
       error.isForbidden = true;
       error.friendlyMessage = error.response.data?.error || '403 Forbidden: Owner access required';
@@ -64,4 +79,19 @@ export async function pingServer(baseUrl) {
   if (!cleanUrl) throw new Error('Server URL is required');
   const res = await axios.get(`${cleanUrl}/api/mobile/ping`, { timeout: 6000 });
   return res.data;
+}
+
+export async function pingWithFallback(primaryUrl, fallbackUrl) {
+  const cleanPrimary = String(primaryUrl || '').trim().replace(/\/+$/, '');
+  const cleanFallback = String(fallbackUrl || '').trim().replace(/\/+$/, '');
+  try {
+    const data = await pingServer(cleanPrimary);
+    return { activeUrl: cleanPrimary, mode: cleanPrimary.startsWith('https://') ? 'VPS' : 'LAN', data };
+  } catch (err) {
+    if (cleanFallback && cleanFallback !== cleanPrimary && cleanFallback !== 'https://' && cleanFallback !== 'http://') {
+      const data = await pingServer(cleanFallback);
+      return { activeUrl: cleanFallback, mode: cleanFallback.startsWith('https://') ? 'VPS' : 'LAN', data };
+    }
+    throw err;
+  }
 }

@@ -6,6 +6,8 @@ const { requireOwner } = require('../middleware/roleGuard');
 const {
   ping,
   getPairingInfo,
+  generateRolePairingQr,
+  pairingLogin,
   listDevices,
   revokeDevice,
   syncPush,
@@ -16,14 +18,16 @@ const {
 
 const router = express.Router();
 
-// Pairing / LAN health check (no auth required)
+// Pairing / LAN health check & QR token exchange (no JWT required)
 router.get('/ping', ping);
+router.post('/pairing-login', pairingLogin);
 
 // Authenticated mobile endpoints
 router.use(authenticateJwt);
 router.use(enforceActiveLicense);
 
 router.get('/pairing-info', requireOwner, getPairingInfo);
+router.post('/pairing-qr', requireOwner, generateRolePairingQr);
 router.get('/devices', listDevices);
 router.post('/devices/revoke', requireOwner, revokeDevice);
 

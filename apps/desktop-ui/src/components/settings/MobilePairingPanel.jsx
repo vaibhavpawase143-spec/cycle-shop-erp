@@ -29,6 +29,11 @@ export default function MobilePairingPanel({
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
   const [revokingId, setRevokingId] = useState('');
+  const [ownerPassword, setOwnerPassword] = useState('');
+  const [roleScope, setRoleScope] = useState('OWNER');
+  const [generatingQr, setGeneratingQr] = useState(false);
+  const [signedPairingToken, setSignedPairingToken] = useState('');
+  const [unlockedScope, setUnlockedScope] = useState('');
 
   useEffect(() => {
     setVpsUrlInput(offlineSync?.mobile_vps_url || '');
@@ -69,15 +74,39 @@ export default function MobilePairingPanel({
   }, [loadData]);
 
   const qrPayload = useMemo(() => {
-    if (!pairingInfo) return '';
+    if (!pairingInfo || !signedPairingToken) return '';
     return JSON.stringify({
       mode: 'LAN',
       url: selectedLanUrl || pairingInfo.primary_lan_url,
       vpsUrl: String(vpsUrlInput || '').trim(),
-      token: pairingInfo.pairing_token || '',
+      token: signedPairingToken,
       shopId: pairingInfo.shop_id || '',
+      shopName: pairingInfo.shop_name || 'CyclePro Shop',
+      roleScope: unlockedScope || roleScope,
     });
-  }, [pairingInfo, selectedLanUrl, vpsUrlInput]);
+  }, [pairingInfo, selectedLanUrl, vpsUrlInput, signedPairingToken, unlockedScope, roleScope]);
+
+  const handleGenerateQr = async (nextScope = roleScope) => {
+    if (!ownerPassword.trim()) {
+      setError('Enter your Owner password to unlock & generate a pairing QR.');
+      return;
+    }
+    setGeneratingQr(true);
+    setError('');
+    try {
+      const { data } = await apiClient.post('/mobile/pairing-qr', {
+        owner_password: ownerPassword,
+        role_scope: nextScope,
+        lan_url: selectedLanUrl || pairingInfo?.primary_lan_url || '',
+      });
+      setSignedPairingToken(data.pairing_token || '');
+      setUnlockedScope(data.role_scope || nextScope);
+    } catch (err) {
+      setError(err?.response?.data?.error || 'Failed to verify Owner password');
+    } finally {
+      setGeneratingQr(false);
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -167,24 +196,91 @@ export default function MobilePairingPanel({
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
-            {/* QR Code Box */}
-            <div className="md:col-span-5 flex flex-col items-center justify-center rounded-xl border border-slate-200 bg-slate-50 p-4 text-center">
-              {qrDataUrl ? (
-                <img
-                  src={qrDataUrl}
-                  alt="CyclePro Mobile Pairing QR"
-                  className="w-48 h-48 rounded-lg border border-slate-200 bg-white p-2"
+            {/* QR Code Box with Owner Password Gate + Role-Scoped QR */}
+            <div className="md:col-span-5 flex flex-col items-center justify-center rounded-xl border border-slate-200 bg-slate-50 p-4 text-center space-y-3">
+              <div className="w-full flex rounded-lg border border-slate-200 bg-white p-1 text-xs font-semibold">
+                {[
+                  ['OWNER', 'Owner QR (Full)'],
+                  ['EMPLOYEE', 'Staff QR (Restricted)'],
+                ].map(([sc, label]) => (
+                  <button
+                    key={sc}
+                    type="button"
+                    onClick={() => {
+                      setRoleScope(sc);
+                      if (ownerPassword.trim() && signedPairingToken) {
+                        handleGenerateQr(sc);
+                      } else {
+                        setSignedPairingToken('');
+                        setUnlockedScope('');
+                      }
+                    }}
+                    className={`flex-1 rounded-md py-1.5 px-2 cursor-pointer transition ${
+                      roleScope === sc
+                        ? sc === 'OWNER'
+                          ? 'bg-[#0F3D91] text-white'
+                          : 'bg-emerald-600 text-white'
+                        : 'text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="w-full flex items-center gap-2">
+                <input
+                  type="password"
+                  value={ownerPassword}
+                  onChange={(e) => setOwnerPassword(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleGenerateQr(roleScope);
+                    }
+                  }}
+                  placeholder="Enter Owner Password to unlock QR"
+                  className="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                 />
+                <button
+                  type="button"
+                  disabled={generatingQr}
+                  onClick={() => handleGenerateQr(roleScope)}
+                  className="rounded-lg bg-[#0F3D91] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0c3174] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                >
+                  {generatingQr ? 'Verifying...' : signedPairingToken ? 'Regenerate' : 'Generate QR'}
+                </button>
+              </div>
+
+              {qrDataUrl ? (
+                <>
+                  <img
+                    src={qrDataUrl}
+                    alt="CyclePro Mobile Pairing QR"
+                    className="w-48 h-48 rounded-lg border border-slate-200 bg-white p-2"
+                  />
+                  <span
+                    className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                      unlockedScope === 'EMPLOYEE'
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'bg-blue-100 text-[#0F3D91]'
+                    }`}
+                  >
+                    {unlockedScope === 'EMPLOYEE'
+                      ? 'STAFF QR — Employee Restricted Access'
+                      : 'OWNER QR — Full Shop Access'}
+                  </span>
+                </>
               ) : (
-                <div className="w-48 h-48 rounded-lg border border-dashed border-slate-300 bg-white flex items-center justify-center text-xs text-slate-400">
-                  {loading ? 'Generating QR...' : 'QR unavailable'}
+                <div className="w-48 h-48 rounded-lg border border-dashed border-slate-300 bg-white flex flex-col items-center justify-center p-4 text-xs text-slate-400">
+                  <span>{generatingQr ? 'Generating QR...' : 'Enter Owner Password above to generate Pairing QR'}</span>
                 </div>
               )}
-              <p className="mt-2.5 text-[11px] font-semibold text-slate-700">
-                Scan in Mobile App → Connect to Desktop
+              <p className="text-[11px] font-semibold text-slate-700">
+                Scan in Mobile App → Instant Role-Scoped Login
               </p>
               {pairingInfo?.shop_code && (
-                <p className="text-[11px] text-slate-500 mt-0.5">
+                <p className="text-[11px] text-slate-500">
                   Shop: {pairingInfo.shop_name} ({pairingInfo.shop_code})
                 </p>
               )}
