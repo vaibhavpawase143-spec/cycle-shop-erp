@@ -10,6 +10,7 @@ import {
   Download,
   HardDrive,
   Lock,
+  Mail,
   RefreshCw,
   ShieldCheck,
   Trash2,
@@ -20,15 +21,25 @@ import {
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
 import { useLanguage } from '../i18n/LanguageContext';
+import { useSettings } from '../context/SettingsContext';
+import { useAuth } from '../context/AuthContext';
 import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
 import { emitDataUpdated } from '../utils/dataSync';
+import {
+  clearFailedBackups,
+  enqueuePendingBackup,
+  flushPendingBackups,
+  listPendingBackups,
+  runSilentAutoBackup,
+  uploadBackupBytes,
+} from '../utils/backupUploadQueue';
 
 const TABS = [
   { id: 'backup', label: 'Backup & Health' },
   { id: 'restore', label: 'Restore Wizard (Selective & PITR)' },
   { id: 'dr', label: 'Monthly DR Testing' },
   { id: 'audit', label: 'Tamper-Proof Audit Logs' },
-  { id: 'clean-data', label: 'Clean Trial / Test Data' },
+  { id: 'clean-data', label: 'Selective Clean DB / Reset' },
 ];
 
 const CLEAN_CATEGORIES = [
@@ -38,10 +49,13 @@ const CLEAN_CATEGORIES = [
   { id: 'customers', label: 'Customer Records', countKey: 'customers' },
   { id: 'suppliers', label: 'Supplier Records', countKey: 'suppliers' },
   { id: 'masters', label: 'Cycle Models & Variants (Masters)', countKey: 'masters' },
+  { id: 'expenses', label: 'Expenses & Cashbook Entries', countKey: 'expenses' },
 ];
 
 function SecurityBackupContent() {
   const { language } = useLanguage();
+  const { shopSettings, refreshSettings } = useSettings();
+  const { user } = useAuth();
   const [searchParams] = useSearchParams();
   const s = REMAINING_STRINGS[language].security;
   const tr = (value, replacements) => remainingText(s, value, replacements);
@@ -109,12 +123,13 @@ function SecurityBackupContent() {
       setCleanConfirmText('');
       setSelectedCleanCats([]);
       setResetInvoiceSeq(false);
-      await loadCleanCounts();
+      await Promise.all([loadCleanCounts(), loadAll()]);
       emitDataUpdated('stock');
       emitDataUpdated('sales');
+      const folderInfo = data.backup_relative_folder || data.backup_folder || 'pre_clean';
       setFeedback({
         type: 'success',
-        text: `Pre-clean backup saved (${data.backup_file}). Cleaned selected categories successfully.`,
+        text: `Pre-clean backup saved in ${folderInfo} (${data.backup_file}). Cleaned selected categories successfully.`,
       });
     } catch (err) {
       setFeedback({
@@ -130,6 +145,14 @@ function SecurityBackupContent() {
   const [linkModalOpen, setLinkModalOpen] = useState(false);
   const [linkEmail, setLinkEmail] = useState('');
   const [backupEmail, setBackupEmail] = useState('');
+  const [backupEmailDraft, setBackupEmailDraft] = useState('');
+  const [editingBackupEmail, setEditingBackupEmail] = useState(false);
+  const [savingBackupEmail, setSavingBackupEmail] = useState(false);
+  const [pendingQueue, setPendingQueue] = useState([]);
+  const [queueStatus, setQueueStatus] = useState('idle');
+  const [uploadingQueue, setUploadingQueue] = useState(false);
+  const [accountPickerOpen, setAccountPickerOpen] = useState(false);
+  const [pickerEmailInput, setPickerEmailInput] = useState('');
   const [driveConnecting, setDriveConnecting] = useState(false);
   const [gdriveFiles, setGdriveFiles] = useState([]);
   const [gdriveFilesLoading, setGdriveFilesLoading] = useState(false);
@@ -145,6 +168,9 @@ function SecurityBackupContent() {
   });
   const [restorePreview, setRestorePreview] = useState(null);
   const [uploadedFile, setUploadedFile] = useState({ name: '', base64: '' });
+  const [restoreDateFilter, setRestoreDateFilter] = useState('');
+  const [crossShopConfirmed, setCrossShopConfirmed] = useState(false);
+  const [supportBestEffort, setSupportBestEffort] = useState(true);
 
   // Audit Log filters
   const [auditFilter, setAuditFilter] = useState({ module_name: '', action_type: '' });
@@ -175,7 +201,22 @@ function SecurityBackupContent() {
       } else {
         setGdriveFiles([]);
       }
-      const list = logsRes.data.backups || [];
+      const rawList = logsRes.data.backups || [];
+      const parseBackupTs = (b) => {
+        if (Number.isFinite(Number(b?.sort_ts_ms)) && Number(b.sort_ts_ms) > 0) return Number(b.sort_ts_ms);
+        const m = String(b?.file_name || '').match(/(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z/);
+        if (m) {
+          const parsed = Date.parse(`${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5]}Z`);
+          if (Number.isFinite(parsed) && parsed > 0) return parsed;
+        }
+        const t = b?.created_at ? new Date(b.created_at).getTime() : 0;
+        return Number.isFinite(t) ? t : 0;
+      };
+      const list = [...rawList].sort((a, b) => {
+        const diff = parseBackupTs(b) - parseBackupTs(a);
+        if (diff !== 0) return diff;
+        return String(b?.file_name || '').localeCompare(String(a?.file_name || ''));
+      });
       setBackups(list);
       setAuditLogs(auditRes.data.audit_logs || []);
       if (!restoreForm.backup_id && list.length > 0) {
@@ -185,6 +226,142 @@ function SecurityBackupContent() {
       notify('error', err.response?.data?.error || tr("Failed to load security & backup data"));
     }
   }
+
+  const linkedBackupEmail = shopSettings?.ux_preferences?.backup_email || '';
+  const linkedBackupAt = shopSettings?.ux_preferences?.backup_email_linked_at || null;
+  const loggedInEmail = user?.email || status?.shop?.owner_email || '';
+  const activeShopId = status?.shop?.id || user?.shop_id || 'default';
+
+  async function refreshPendingQueue() {
+    const items = await listPendingBackups(activeShopId);
+    setPendingQueue(items);
+    if (items.some((i) => i.status === 'uploading')) setQueueStatus('uploading');
+    else if (items.some((i) => i.status === 'failed')) setQueueStatus('failed');
+    else if (items.length > 0) setQueueStatus('queued');
+    else setQueueStatus('');
+  }
+
+  async function handleSaveBackupEmail(nextEmail) {
+    const clean = String(nextEmail || '').trim().toLowerCase();
+    if (clean && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
+      notify('error', tr('Please enter a valid email address.'));
+      return;
+    }
+    setSavingBackupEmail(true);
+    try {
+      const { data } = await apiClient.patch('/settings/shop/ux_preferences', {
+        ux_preferences: {
+          backup_email: clean || '',
+          backup_email_linked_at: clean ? new Date().toISOString() : null,
+        },
+      });
+      if (clean) {
+        try {
+          const prevKnown = JSON.parse(localStorage.getItem('cyclepro_known_backup_emails') || '[]');
+          const nextKnown = [...new Set([clean, ...(Array.isArray(prevKnown) ? prevKnown : [])])].slice(0, 6);
+          localStorage.setItem('cyclepro_known_backup_emails', JSON.stringify(nextKnown));
+        } catch {
+          // ignore storage errors
+        }
+      }
+      if (typeof refreshSettings === 'function') await refreshSettings();
+      setEditingBackupEmail(false);
+      setAccountPickerOpen(false);
+      setBackupEmailDraft(clean);
+      const sentNote = data?.confirmation_email?.sent ? ' Confirmation email sent.' : '';
+      if (clean) {
+        runSilentAutoBackup({ shopId: activeShopId, backupEmail: clean, force: true })
+          .then(async () => {
+            await refreshPendingQueue();
+            await loadAll();
+          })
+          .catch(() => {});
+      }
+      notify(
+        'success',
+        clean
+          ? `${tr('Backup email linked ({{email}}).', { email: clean })}${sentNote}`
+          : tr('Backup email link cleared.')
+      );
+    } catch (err) {
+      notify('error', err.response?.data?.error || tr('Failed to update backup email link'));
+    } finally {
+      setSavingBackupEmail(false);
+    }
+  }
+
+  async function handleChooseGoogleAccount() {
+    setDriveConnecting(true);
+    try {
+      const candidate = (backupEmailDraft || linkedBackupEmail || loggedInEmail || '').trim().toLowerCase();
+      if (candidate && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(candidate)) {
+        const { data } = await apiClient.get('/security/google-drive/auth-url', {
+          params: { backup_email: candidate },
+        });
+        if (data?.oauth_configured && data?.auth_url) {
+          window.open(data.auth_url, '_blank', 'noopener,noreferrer');
+          return;
+        }
+      }
+    } catch {
+      // Fall back cleanly to browser account picker
+    } finally {
+      setDriveConnecting(false);
+    }
+    setPickerEmailInput(backupEmailDraft || linkedBackupEmail || loggedInEmail || '');
+    setAccountPickerOpen(true);
+  }
+
+  async function handleFlushQueue(silent = false) {
+    if (uploadingQueue) return;
+    setUploadingQueue(true);
+    setQueueStatus('uploading');
+    try {
+      const res = await flushPendingBackups({
+        shopId: activeShopId,
+        backupEmail: linkedBackupEmail,
+        onStatusChange: (ev) => setQueueStatus(ev.status),
+      });
+      await refreshPendingQueue();
+      if (res.uploaded > 0) {
+        setQueueStatus('synced');
+        await loadAll();
+        if (!silent) {
+          notify('success', tr('Uploaded {{count}} queued backup(s) to Vault.', { count: res.uploaded }));
+        }
+      } else if (res.failed > 0) {
+        setQueueStatus('failed');
+        if (!silent) notify('error', tr('Some queued backups failed to upload; will retry automatically.'));
+      } else if (!silent && res.offline) {
+        setQueueStatus('queued');
+        notify('error', tr('You are offline. Backups remain queued and will auto-upload on reconnect.'));
+      }
+    } finally {
+      setUploadingQueue(false);
+    }
+  }
+
+  useEffect(() => {
+    refreshPendingQueue();
+  }, [activeShopId]);
+
+  useEffect(() => {
+    const triggerAutoFlush = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      listPendingBackups(activeShopId).then((items) => {
+        if (items.length > 0) handleFlushQueue(true);
+      });
+    };
+    window.addEventListener('online', triggerAutoFlush);
+    window.addEventListener('focus', triggerAutoFlush);
+    document.addEventListener('visibilitychange', triggerAutoFlush);
+    return () => {
+      window.removeEventListener('online', triggerAutoFlush);
+      window.removeEventListener('focus', triggerAutoFlush);
+      document.removeEventListener('visibilitychange', triggerAutoFlush);
+    };
+  }, [activeShopId, linkedBackupEmail]);
 
   useEffect(() => {
     loadAll();
@@ -210,6 +387,46 @@ function SecurityBackupContent() {
       const { data } = await apiClient.post('/security/backup/now', {
         backup_type: 'MANUAL_LOCAL',
       });
+      // Stream gzip-compressed + SHA-256 to Vault or queue in IndexedDB if offline/transient failure
+      try {
+        const dlRes = await apiClient.get(`/security/backup/download/${data.backup.id}`, {
+          responseType: 'arraybuffer',
+        });
+        const bytes = new Uint8Array(dlRes.data);
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          await enqueuePendingBackup({
+            id: data.backup.id,
+            shopId: activeShopId,
+            fileName: data.backup.file_name,
+            bytes,
+            backupEmail: linkedBackupEmail,
+          });
+          setQueueStatus('queued');
+          await refreshPendingQueue();
+        } else {
+          try {
+            setQueueStatus('uploading');
+            await uploadBackupBytes({
+              bytes,
+              fileName: data.backup.file_name,
+              backupEmail: linkedBackupEmail,
+            });
+            setQueueStatus('synced');
+          } catch {
+            await enqueuePendingBackup({
+              id: data.backup.id,
+              shopId: activeShopId,
+              fileName: data.backup.file_name,
+              bytes,
+              backupEmail: linkedBackupEmail,
+            });
+            setQueueStatus('queued');
+            await refreshPendingQueue();
+          }
+        }
+      } catch {
+        // local backup still succeeded
+      }
       await loadAll();
       notify(
         'success',
@@ -354,11 +571,25 @@ function SecurityBackupContent() {
       return;
     }
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       const result = String(reader.result || '');
       const base64 = result.includes(',') ? result.split(',')[1] : '';
       setUploadedFile({ name: file.name, base64 });
       setRestorePreview(null);
+      setCrossShopConfirmed(false);
+      if (!base64) return;
+      try {
+        const { data } = await apiClient.post('/security/backup/restore', {
+          uploaded_file_name: file.name,
+          uploaded_file_base64: base64,
+          restore_mode: restoreForm.restore_mode,
+          modules: restoreForm.modules,
+          preview: true,
+        });
+        setRestorePreview(data);
+      } catch (err) {
+        notify('error', err.response?.data?.error || tr('Failed to preview backup snapshot'));
+      }
     };
     reader.readAsDataURL(file);
   }
@@ -419,6 +650,13 @@ function SecurityBackupContent() {
 
   async function handleExecuteRestore(e) {
     e.preventDefault();
+    const ok = window.confirm(
+      tr('Restore {{file}} ({{mode}}) now?', {
+        file: restorePreview?.backup_file || uploadedFile.name || 'backup',
+        mode: restoreForm.restore_mode,
+      })
+    );
+    if (!ok) return;
     try {
       const { data } = await apiClient.post('/security/backup/restore', {
         ...restoreForm,
@@ -426,23 +664,63 @@ function SecurityBackupContent() {
         cloud_file_id: uploadedFile.base64 ? undefined : (restoreForm.cloud_file_id || undefined),
         uploaded_file_name: uploadedFile.base64 ? uploadedFile.name : undefined,
         uploaded_file_base64: uploadedFile.base64 || undefined,
+        allow_cross_shop: Boolean(restorePreview?.is_cross_shop && crossShopConfirmed),
+        support_best_effort: Boolean(supportBestEffort),
         preview: false,
       });
       setRestorePreview(null);
       setUploadedFile({ name: '', base64: '' });
       setRestoreForm((prev) => ({ ...prev, cloud_file_id: '', cloud_file_name: '', confirm_token: '' }));
       await loadAll();
+      const extraNotes = [];
+      if (data.pre_restore_backup_file) extraNotes.push(`Pre-restore safety snapshot: ${data.pre_restore_backup_file}`);
+      if (Array.isArray(data.skipped_empty_tables) && data.skipped_empty_tables.length > 0) {
+        extraNotes.push(`Skipped empty tables: ${data.skipped_empty_tables.join(', ')}`);
+      }
+      if (Array.isArray(data.skipped_rows) && data.skipped_rows.length > 0) {
+        extraNotes.push(`Skipped ${data.skipped_rows.length} conflicting row(s)`);
+      }
       notify(
         'success',
         tr('Restore executed ({{mode}}): {{count}} record(s) restored.', {
           mode: data.restore_mode,
           count: data.restored_records,
-        })
+        }) + (extraNotes.length ? ` (${extraNotes.join(' · ')})` : '')
       );
     } catch (err) {
       notify('error', err.response?.data?.error || tr("Restore failed"));
     }
   }
+
+  const toIstYmd = (rawTs) => {
+    if (!rawTs) return '';
+    const d = new Date(rawTs);
+    if (Number.isNaN(d.getTime())) return '';
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(d);
+  };
+
+  const formatIstDate = (rawTs) => {
+    if (!rawTs) return '';
+    const d = new Date(rawTs);
+    if (Number.isNaN(d.getTime())) return '';
+    return new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+    }).format(d);
+  };
+
+  const filteredRestoreBackups = backups.filter((b) => {
+    if (!restoreDateFilter) return true;
+    const istYmd = toIstYmd(b?.sort_ts_ms || b?.created_at);
+    return istYmd === restoreDateFilter;
+  });
 
   return (
     <div className="space-y-6">
@@ -535,51 +813,84 @@ function SecurityBackupContent() {
             </div>
           )}
 
-          {/* Google Drive Cloud Backup Card */}
-          <div className="bg-white rounded-xl border border-blue-200 p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-4">
+          {/* Unified Backup Email & Vault Sync Card (Single Email Link + OAuth / Browser Account Picker + Auto-Upload) */}
+          <div className="bg-white rounded-xl border border-indigo-200 p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-4">
               <div className="flex items-start gap-3">
                 <div
                   className={`w-10 h-10 rounded-lg flex items-center justify-center ${
-                    gdrive.is_connected ? 'bg-emerald-50 text-emerald-700' : 'bg-blue-50 text-[#0F3D91]'
+                    linkedBackupEmail || gdrive.is_connected
+                      ? 'bg-emerald-50 text-emerald-700'
+                      : 'bg-indigo-50 text-[#0F3D91]'
                   }`}
                 >
-                  {gdrive.is_connected ? <Cloud className="w-5 h-5" /> : <CloudOff className="w-5 h-5" />}
+                  <Mail className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900">
-                    {tr('Google Drive Cloud Backup')}{' '}
-                    {gdrive.is_connected ? (
-                      <span className="ml-1 rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] text-emerald-700">
-                        {tr('Connected')}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-bold text-slate-900">
+                      {tr('Backup Email & Vault Sync')}
+                    </h3>
+                    {linkedBackupEmail || gdrive.is_connected ? (
+                      <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                        {tr('Linked')}
                       </span>
                     ) : (
-                      <span className="ml-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-600">
+                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
                         {tr('Not Linked')}
                       </span>
                     )}
-                  </h3>
-                  {gdrive.is_connected ? (
-                    <p className="text-xs text-slate-600 mt-0.5">
-                      {tr('Account:')} <strong>{gdrive.linked_email}</strong> &bull; Folder:{' '}
-                      <span className="font-mono font-semibold">{gdrive.drive_folder_name}</span>
-                      {gdrive.last_cloud_sync_at && (
-                        <>
-                          {' '}
-                          &bull; {tr('Last Sync:')}{' '}
-                          {new Date(gdrive.last_cloud_sync_at).toLocaleString()}
-                        </>
-                      )}
-                    </p>
-                  ) : (
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      {tr('Verify your Google account via OAuth to automatically mirror AES-256 encrypted backups into your Drive folder.')}
-                    </p>
-                  )}
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[11px] font-semibold border ${
+                        status?.drive_webhook_configured
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : 'bg-slate-50 text-slate-600 border-slate-200'
+                      }`}
+                    >
+                      {status?.drive_webhook_configured ? 'Drive Webhook: Active' : 'Drive Webhook: Local Vault Only'}
+                    </span>
+                    {queueStatus !== 'idle' && (
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                          queueStatus === 'synced'
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            : queueStatus === 'uploading'
+                            ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                            : queueStatus === 'failed'
+                            ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                            : 'bg-amber-50 text-amber-800 border border-amber-200'
+                        }`}
+                      >
+                        {queueStatus === 'synced'
+                          ? 'Vault Synced'
+                          : queueStatus === 'uploading'
+                          ? 'Uploading (gzip + SHA-256)...'
+                          : queueStatus === 'failed'
+                          ? `Upload Failed (${pendingQueue.length} queued)`
+                          : `Queued Offline (${pendingQueue.length})`}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {linkedBackupEmail ? (
+                      <>
+                        Linked to <strong>{linkedBackupEmail}</strong>
+                        {linkedBackupAt ? ` • Linked ${new Date(linkedBackupAt).toLocaleString()}` : ''}
+                        {gdrive.is_connected && gdrive.drive_folder_name ? ` • Drive: ${gdrive.drive_folder_name}` : ''}
+                      </>
+                    ) : gdrive.is_connected ? (
+                      <>
+                        Account: <strong>{gdrive.linked_email}</strong> &bull; Folder:{' '}
+                        <span className="font-mono font-semibold">{gdrive.drive_folder_name}</span>
+                      </>
+                    ) : (
+                      tr('Link your existing login email or choose a Google account. Encrypted backups queue offline and auto-upload when online.')
+                    )}
+                  </p>
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-3">
+              <div className="flex flex-wrap items-center gap-2">
                 <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 cursor-pointer">
                   <input
                     type="checkbox"
@@ -588,115 +899,187 @@ function SecurityBackupContent() {
                   />
                   {tr('Auto-Backup on Software Close')}
                 </label>
-
-                {gdrive.is_connected && (
+                {pendingQueue.length > 0 && (
                   <>
-                    {gdrive.pending_upload_count > 0 && (
-                      <button
-                        type="button"
-                        onClick={handleRetryPendingUploads}
-                        className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
-                      >
-                        {tr('Sync Pending (')}
-                        {gdrive.pending_upload_count}
-                        {tr(') to Drive')}
-                      </button>
-                    )}
                     <button
                       type="button"
-                      onClick={handleDisconnectDrive}
-                      className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 cursor-pointer"
+                      disabled={uploadingQueue}
+                      onClick={() => handleFlushQueue(false)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50 cursor-pointer"
                     >
-                      <Unlink className="w-3.5 h-3.5" />
-                      {tr('Disconnect')}
+                      <Upload className="w-3.5 h-3.5" />
+                      {uploadingQueue ? 'Uploading...' : `Upload Now (${pendingQueue.length})`}
                     </button>
+                    {queueStatus === 'failed' && (
+                      <button
+                        type="button"
+                        disabled={uploadingQueue}
+                        onClick={async () => {
+                          await clearFailedBackups(activeShopId);
+                          await refreshPendingQueue();
+                          notify('success', tr('Cleared failed backup queue items.'));
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
+                      >
+                        {tr('Clear Failed')}
+                      </button>
+                    )}
                   </>
+                )}
+                {(linkedBackupEmail || gdrive.linked_email) && (
+                  <a
+                    href={`mailto:${encodeURIComponent(linkedBackupEmail || gdrive.linked_email)}?subject=${encodeURIComponent(
+                      `CyclePro Backup Notice (${status?.shop?.shop_code || 'Shop'})`
+                    )}&body=${encodeURIComponent(
+                      `Backup ready for ${status?.shop?.name || 'CyclePro Shop'}. Latest file: ${backups[0]?.file_name || 'latest_backup.enc'}`
+                    )}`}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    <Mail className="w-3.5 h-3.5" /> Email Fallback (mailto)
+                  </a>
                 )}
               </div>
             </div>
 
-            {gdrive.is_connected && (
-              <div className="border-t border-slate-100 pt-3 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-xs font-bold text-slate-800">
-                    {tr('Google Drive Cloud Backups')} ({gdriveFiles.length})
-                  </p>
+            {(!linkedBackupEmail || editingBackupEmail) ? (
+              <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
+                {loggedInEmail && (
                   <button
                     type="button"
-                    onClick={loadGdriveFiles}
-                    disabled={gdriveFilesLoading}
-                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                    disabled={savingBackupEmail}
+                    onClick={() => handleSaveBackupEmail(loggedInEmail)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-3 py-2 text-xs font-semibold text-white hover:bg-[#0c3176] disabled:opacity-50 cursor-pointer"
                   >
-                    {gdriveFilesLoading ? tr('Refreshing...') : tr('Refresh Drive List')}
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Use My Login Email ({loggedInEmail})
                   </button>
-                </div>
-                {gdriveFiles.length === 0 ? (
-                  <p className="text-xs text-slate-500">
-                    {tr('No .enc backups found in Google Drive folder yet. Click "Backup Now (AES-256)" to upload your first encrypted snapshot.')}
-                  </p>
-                ) : (
-                  <div className="max-h-48 overflow-y-auto rounded-lg border border-slate-200 divide-y divide-slate-100">
-                    {gdriveFiles.map((f) => (
-                      <div key={f.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
-                        <div className="min-w-0">
-                          <p className="font-mono font-semibold text-slate-900 truncate">{f.name}</p>
-                          <p className="text-[11px] text-slate-500">
-                            {f.createdTime ? new Date(f.createdTime).toLocaleString() : '—'} &bull;{' '}
-                            {f.size ? `${(Number(f.size) / 1024).toFixed(1)} KB` : '—'}
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleRestoreFromDrive(f)}
-                          className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-[#0F3D91] hover:bg-blue-100 cursor-pointer"
-                        >
-                          {tr('Restore from Drive')}
-                        </button>
-                      </div>
-                    ))}
-                  </div>
+                )}
+                <input
+                  type="email"
+                  value={backupEmailDraft}
+                  onChange={(e) => setBackupEmailDraft(e.target.value)}
+                  placeholder="Enter backup email address"
+                  className="flex-1 min-w-[200px] rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                />
+                <button
+                  type="button"
+                  disabled={savingBackupEmail || !backupEmailDraft.trim()}
+                  onClick={() => handleSaveBackupEmail(backupEmailDraft)}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                >
+                  Save Email Link
+                </button>
+                {editingBackupEmail && (
+                  <button
+                    type="button"
+                    onClick={() => setEditingBackupEmail(false)}
+                    className="rounded-lg px-2.5 py-1.5 text-xs text-slate-500 hover:text-slate-800 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
                 )}
               </div>
-            )}
-
-            {!gdrive.is_connected && (
-              <div className="border-t border-slate-100 pt-3 space-y-3">
-                {!(status?.google_drive_configured ?? gdrive?.google_drive_configured ?? gdrive?.oauth_configured) && (
-                  <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
-                    <strong>{tr('Google OAuth Not Configured:')}</strong>{' '}
-                    {tr('Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in apps/local-api/.env to enable Google Drive OAuth. Local AES-256 + Oracle VPS Vault backup continues working automatically.')}
-                  </div>
-                )}
-                <form onSubmit={handleLinkGoogleDrive} className="flex flex-wrap items-end gap-3">
-                  <div className="flex-1 min-w-[240px]">
-                    <label
-                      htmlFor="gdrive-backup-email"
-                      className="block text-xs font-semibold text-slate-700 mb-1"
-                    >
-                      {tr('Google / Gmail Backup Address')}
-                    </label>
-                    <input
-                      id="gdrive-backup-email"
-                      type="email"
-                      required
-                      value={backupEmail}
-                      onChange={(e) => setBackupEmail(e.target.value)}
-                      placeholder="owner@gmail.com"
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-[#0F3D91] focus:outline-none"
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={driveConnecting}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0c3176] disabled:opacity-60 cursor-pointer"
-                  >
-                    <Cloud className="w-4 h-4" />
-                    {driveConnecting ? tr('Verifying...') : tr('Verify & Connect Google Drive')}
-                  </button>
-                </form>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBackupEmailDraft(linkedBackupEmail);
+                    setEditingBackupEmail(true);
+                  }}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Edit Backup Email
+                </button>
+                <button
+                  type="button"
+                  disabled={savingBackupEmail}
+                  onClick={() => handleSaveBackupEmail('')}
+                  className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer"
+                >
+                  Clear Link
+                </button>
               </div>
             )}
           </div>
+
+          {accountPickerOpen && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+              <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl space-y-4">
+                <div className="flex items-start justify-between">
+                  <div>
+                    <h3 className="text-base font-bold text-slate-900">Choose Backup Account</h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Select an existing account email or enter any email to link encrypted backups immediately.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setAccountPickerOpen(false)}
+                    className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+
+                <div className="space-y-2">
+                  {(() => {
+                    let stored = [];
+                    try {
+                      stored = JSON.parse(localStorage.getItem('cyclepro_known_backup_emails') || '[]');
+                    } catch {
+                      stored = [];
+                    }
+                    const options = [
+                      ...new Set(
+                        [loggedInEmail, status?.shop?.owner_email, gdrive?.linked_email, ...(Array.isArray(stored) ? stored : [])]
+                          .map((e) => String(e || '').trim().toLowerCase())
+                          .filter(Boolean)
+                      ),
+                    ];
+                    return options.map((optEmail) => (
+                      <button
+                        key={optEmail}
+                        type="button"
+                        disabled={savingBackupEmail}
+                        onClick={() => handleSaveBackupEmail(optEmail)}
+                        className="w-full flex items-center justify-between rounded-xl border border-slate-200 px-3.5 py-2.5 text-left text-xs hover:border-[#0F3D91] hover:bg-blue-50/50 cursor-pointer"
+                      >
+                        <span className="font-semibold text-slate-800">{optEmail}</span>
+                        <span className="rounded bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-[#0F3D91]">
+                          Select
+                        </span>
+                      </button>
+                    ));
+                  })()}
+                </div>
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    handleSaveBackupEmail(pickerEmailInput);
+                  }}
+                  className="flex items-center gap-2 border-t border-slate-200 pt-3"
+                >
+                  <input
+                    type="email"
+                    required
+                    value={pickerEmailInput}
+                    onChange={(e) => setPickerEmailInput(e.target.value)}
+                    placeholder="another-email@gmail.com"
+                    className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingBackupEmail}
+                    className="rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0c3176] disabled:opacity-50 cursor-pointer"
+                  >
+                    Link Email
+                  </button>
+                </form>
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
             <div className="bg-white rounded-xl border border-slate-200 p-4">
@@ -770,6 +1153,8 @@ function SecurityBackupContent() {
                           <span className="rounded-full bg-blue-50 border border-blue-200 px-2.5 py-0.5 font-semibold text-[#0F3D91]">{tr("GOOGLE DRIVE UPLOADED")}</span>
                         ) : b.cloud_upload_status === 'PENDING_UPLOAD' ? (
                           <span className="rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 font-semibold text-amber-800">{tr("PENDING UPLOAD")}</span>
+                        ) : status?.drive_webhook_configured || linkedBackupEmail ? (
+                          <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 font-semibold text-emerald-700">{tr("AUTO DRIVE READY")}</span>
                         ) : (
                           <span className="rounded-full bg-slate-100 px-2.5 py-0.5 font-semibold text-slate-600">{tr("NOT LINKED")}</span>
                         )}
@@ -815,19 +1200,86 @@ function SecurityBackupContent() {
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Select Backup Snapshot")}</label>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                <label className="block text-xs font-medium text-slate-700">{tr("Select Backup Snapshot")}</label>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="date"
+                    value={restoreDateFilter}
+                    onChange={(e) => {
+                      const nextDate = e.target.value;
+                      setRestoreDateFilter(nextDate);
+                      setRestorePreview(null);
+                    }}
+                    aria-label={tr("Filter snapshots by date")}
+                    className="rounded border border-slate-300 px-2 py-0.5 text-[11px] bg-white text-slate-700"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRestoreDateFilter('');
+                      if (backups[0]?.id) {
+                        setRestoreForm((prev) => ({ ...prev, backup_id: backups[0].id, cloud_file_id: '', cloud_file_name: '' }));
+                        setRestorePreview(null);
+                      }
+                    }}
+                    className="rounded border border-slate-300 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                  >
+                    {tr("Latest first")}
+                  </button>
+                  {restoreDateFilter && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRestoreDateFilter('');
+                        setRestorePreview(null);
+                      }}
+                      className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 cursor-pointer"
+                    >
+                      {tr("Clear")}
+                    </button>
+                  )}
+                </div>
+              </div>
               <select
                 value={restoreForm.backup_id}
                 onChange={(e) => setRestoreForm({ ...restoreForm, backup_id: e.target.value, cloud_file_id: '', cloud_file_name: '' })}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
               >
                 <option value="">{tr("Select backup file")}</option>
-                {backups.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.file_name} ({b.dr_test_status})
-                  </option>
-                ))}
+                {filteredRestoreBackups.map((b) => {
+                  const tsLabel = b.created_at ? new Date(b.created_at).toLocaleString() : '';
+                  const srcLabel = b.trigger_source || b.backup_type || '';
+                  return (
+                    <option key={b.id} value={b.id}>
+                      {tsLabel ? `${tsLabel} • ` : ''}{b.file_name} ({srcLabel || b.dr_test_status})
+                    </option>
+                  );
+                })}
               </select>
+              {backups.length === 0 && (
+                <p className="mt-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-600">
+                  {tr("No backups created for this shop yet — click Backup Now (AES-256) above to create your first snapshot.")}
+                </p>
+              )}
+              {backups.length > 0 && restoreDateFilter && filteredRestoreBackups.length === 0 && (
+                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">
+                  <span>
+                    {`No backups on ${formatIstDate(`${restoreDateFilter}T00:00:00+05:30`)} — latest available: ${formatIstDate(backups[0].sort_ts_ms || backups[0].created_at)}`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRestoreDateFilter('');
+                      setRestoreForm((prev) => ({ ...prev, backup_id: backups[0].id, cloud_file_id: '', cloud_file_name: '' }));
+                      setRestorePreview(null);
+                    }}
+                    className="font-bold text-[#0F3D91] underline cursor-pointer"
+                  >
+                    {tr("Jump to latest")}
+                  </button>
+                </div>
+              )}
               {restoreForm.cloud_file_id && (
                 <p className="mt-1 text-[11px] font-semibold text-[#0F3D91]">
                   {tr('Restoring directly from Google Drive:')} <span className="font-mono">{restoreForm.cloud_file_name || restoreForm.cloud_file_id}</span>
@@ -850,6 +1302,9 @@ function SecurityBackupContent() {
                   className="hidden"
                 />
               </label>
+              <p className="mt-1 text-[11px] text-slate-500">
+                {tr("Tip: Select a .enc or .json file from your Downloads folder or VPS Vault / Drive backup export.")}
+              </p>
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Restore Mode")}</label>
@@ -894,28 +1349,78 @@ function SecurityBackupContent() {
 
           {restorePreview && (
             <form onSubmit={handleExecuteRestore} className="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-3 text-xs">
-              <p className="font-bold text-slate-900">{tr("Snapshot Preview:")}{restorePreview.backup_file} ({restorePreview.restore_mode})
+              <p className="font-bold text-slate-900">
+                {tr("Snapshot Preview:")} {restorePreview.backup_file} ({restorePreview.restore_mode})
               </p>
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-                {Object.entries(restorePreview.table_counts || {}).map(([tbl, cnt]) => (
-                  <div key={tbl} className="bg-white rounded border border-slate-200 p-2">
-                    <span className="text-slate-500 block">{tbl}</span>
-                    <span className="font-bold text-slate-900">{cnt}{' '}{tr("rows")}</span>
+              {restorePreview.diagnostic_only ? (
+                <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 space-y-1.5 text-blue-900">
+                  <p className="font-semibold">{tr('Support / Diagnostic Inspect (Non-Table Payload)')}</p>
+                  <p className="text-[11px] text-blue-800">
+                    {tr('This .enc file decrypted cleanly, but does not contain restorable snapshot.tables (for example, a test/vault ping payload).')}
+                  </p>
+                  {restorePreview.diagnostic_info?.sha256 && (
+                    <p className="font-mono text-[11px] break-all">SHA-256: {restorePreview.diagnostic_info.sha256}</p>
+                  )}
+                  {restorePreview.diagnostic_info?.top_level_keys?.length > 0 && (
+                    <p className="text-[11px]">Keys: {restorePreview.diagnostic_info.top_level_keys.join(', ')}</p>
+                  )}
+                  {restorePreview.diagnostic_info?.payload_preview && (
+                    <pre className="mt-1 max-h-28 overflow-auto rounded bg-white/80 p-2 font-mono text-[11px] text-slate-700 border border-blue-100">
+                      {restorePreview.diagnostic_info.payload_preview}
+                    </pre>
+                  )}
+                </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+                    {Object.entries(restorePreview.table_counts || {}).map(([tbl, cnt]) => (
+                      <div key={tbl} className="bg-white rounded border border-slate-200 p-2">
+                        <span className="text-slate-500 block">{tbl}</span>
+                        <span className="font-bold text-slate-900">{cnt}{' '}{tr("rows")}</span>
+                      </div>
+                    ))}
                   </div>
-                ))}
-              </div>
+                  {restorePreview.diagnostic_info && (
+                    <div className="rounded-lg border border-slate-200 bg-white p-2.5 text-[11px] text-slate-600 space-y-1">
+                      <p className="font-semibold text-slate-800">{tr('Support / Diagnostic Inspect')}</p>
+                      {restorePreview.diagnostic_info.sha256 && (
+                        <p className="font-mono break-all">SHA-256: {restorePreview.diagnostic_info.sha256}</p>
+                      )}
+                      {restorePreview.diagnostic_info.table_keys?.length > 0 && (
+                        <p>Tables: {restorePreview.diagnostic_info.table_keys.join(', ')}</p>
+                      )}
+                    </div>
+                  )}
+                  <label className="flex items-center gap-2 cursor-pointer font-medium text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={supportBestEffort}
+                      onChange={(e) => setSupportBestEffort(e.target.checked)}
+                    />
+                    {tr('Support Restore (Best-Effort / Empty-Table Guard)')}
+                  </label>
+                </>
+              )}
+              {restorePreview.is_cross_shop && (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 space-y-2 text-amber-900">
+                  <p className="font-semibold">
+                    {tr('Cross-Shop / Support Restore')}: {restorePreview.source_shop_name || 'Another Shop'} ({restorePreview.source_shop_code || restorePreview.source_shop_id})
+                  </p>
+                  <label className="flex items-center gap-2 cursor-pointer font-medium">
+                    <input
+                      type="checkbox"
+                      checked={crossShopConfirmed}
+                      onChange={(e) => setCrossShopConfirmed(e.target.checked)}
+                    />
+                    {tr('Confirm Cross-Shop / Support Restore into current shop')}
+                  </label>
+                </div>
+              )}
               <div className="flex items-center gap-3 pt-2">
-                <input
-                  type="text"
-                  required
-                  value={restoreForm.confirm_token}
-                  onChange={(e) => setRestoreForm({ ...restoreForm, confirm_token: e.target.value })}
-                  placeholder='Type RESTORE_CONFIRM'
-                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs bg-white"
-                />
                 <button
                   type="submit"
-                  className="rounded-lg bg-red-600 px-4 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                  disabled={Boolean(restorePreview.diagnostic_only || (restorePreview.is_cross_shop && !crossShopConfirmed))}
+                  className="rounded-lg bg-red-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50 cursor-pointer"
                 >{tr("Execute Restore")}</button>
               </div>
             </form>
@@ -1031,6 +1536,22 @@ function SecurityBackupContent() {
           <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800">
             <strong>Always Protected:</strong> Your Shop profile, Firms / GST settings, Owner &amp; Staff accounts, License, Financial Years, and Audit Logs are never deleted here.
           </div>
+
+          {!linkedBackupEmail && loggedInEmail && (
+            <div className="rounded-lg border border-indigo-200 bg-indigo-50/70 p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-indigo-900">
+              <span>
+                <strong>Tip:</strong> Link your login email ({loggedInEmail}) so pre-clean backups auto-sync when online (no OTP needed).
+              </span>
+              <button
+                type="button"
+                disabled={savingBackupEmail}
+                onClick={() => handleSaveBackupEmail(loggedInEmail)}
+                className="rounded-lg bg-[#0F3D91] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
+              >
+                Use My Login Email
+              </button>
+            </div>
+          )}
 
           <div className="space-y-2.5">
             {CLEAN_CATEGORIES.map((cat) => {

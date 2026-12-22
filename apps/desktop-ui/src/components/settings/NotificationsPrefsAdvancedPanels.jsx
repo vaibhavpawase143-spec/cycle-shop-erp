@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { AlertTriangle, Bell, CheckCircle2, Database, Lock, MessageSquare, Save, ShieldCheck, Sliders, Trash2, X } from 'lucide-react';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { useNotifications } from '../../context/NotificationContext';
@@ -516,7 +517,14 @@ export function AdvancedDiagnosticsPanel({
             </div>
           </div>
 
-          <div className="flex justify-end">
+          <div className="flex flex-wrap justify-end gap-2">
+            <Link
+              to="/security?tab=clean-data"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-xs font-bold text-amber-900 hover:bg-amber-100"
+            >
+              <Database className="w-3.5 h-3.5" />
+              Selective Clean DB (Choose Categories)
+            </Link>
             <button
               type="button"
               onClick={() => {

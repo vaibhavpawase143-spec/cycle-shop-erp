@@ -294,9 +294,112 @@ function verifyEmailVerificationToken(token, expectedEmail, expectedPurpose) {
   return decoded;
 }
 
+async function sendBackupLinkedConfirmationEmail({ toEmail, shopName, shopCode, linkedAt }) {
+  const cleanEmail = String(toEmail || '').trim().toLowerCase();
+  if (!EMAIL_REGEX.test(cleanEmail)) {
+    return { sent: false, delivery_mode: 'SKIPPED', warning: 'Invalid email address' };
+  }
+
+  const cleanShopName = String(shopName || 'CyclePro Shop').trim();
+  const cleanShopCode = String(shopCode || 'SHOP').trim();
+  const formattedTs = linkedAt
+    ? new Date(linkedAt).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })
+    : new Date().toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
+
+  const subject = 'CyclePro ERP — Backup Email Linked Successfully';
+  const text = [
+    'Hello,',
+    '',
+    `Your email has been successfully linked to CyclePro ERP for ${cleanShopName} (${cleanShopCode}).`,
+    'Your encrypted backups will now automatically sync whenever you are connected to the internet.',
+    '',
+    `Linked on: ${formattedTs}`,
+    '',
+    'Thank you,',
+    'Tech Vision Support',
+    '+91 96993 53648 | +91 96042 31760 | +91 76660 84107',
+  ].join('\n');
+
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<body style="margin:0;padding:24px;background-color:#f8fafc;font-family:Arial,Helvetica,sans-serif;color:#0f172a;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;margin:0 auto;background-color:#ffffff;border:1px solid #e2e8f0;border-radius:8px;">
+    <tr>
+      <td style="padding:20px 24px;border-bottom:1px solid #e2e8f0;">
+        <div style="font-size:16px;font-weight:700;color:#0F3D91;">CyclePro ERP</div>
+        <div style="font-size:13px;color:#047857;font-weight:600;margin-top:4px;">Backup Email Linked Successfully</div>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:24px;font-size:14px;line-height:1.6;color:#334155;">
+        <p style="margin:0 0 12px 0;">Hello,</p>
+        <p style="margin:0 0 12px 0;">
+          Your email has been successfully linked to CyclePro ERP for <strong>${escapeHtml(cleanShopName)} (${escapeHtml(cleanShopCode)})</strong>.
+        </p>
+        <p style="margin:0 0 14px 0;">
+          Your encrypted backups will now automatically sync whenever you are connected to the internet.
+        </p>
+        <p style="margin:0 0 16px 0;font-size:13px;color:#475569;">
+          <strong>Linked on:</strong> ${escapeHtml(formattedTs)}
+        </p>
+        <p style="margin:0;font-size:13px;color:#475569;">
+          Thank you,<br/>
+          <strong>Tech Vision Support</strong><br/>
+          +91 96993 53648 | +91 96042 31760 | +91 76660 84107
+        </p>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+  const smtpHost = String(process.env.SMTP_HOST || '').trim();
+  const smtpPort = Number(process.env.SMTP_PORT || 587);
+  const smtpUser = String(process.env.SMTP_USER || '').trim();
+  const smtpPass = String(process.env.SMTP_PASS || '').trim();
+  const fromName = String(process.env.SMTP_FROM_NAME || 'CyclePro ERP').trim();
+  const smtpFrom = String(process.env.SMTP_FROM || '').trim() || `"${fromName}" <${smtpUser}>`;
+  const replyTo = String(process.env.SMTP_REPLY_TO || smtpUser).trim();
+
+  const isPlaceholderSmtp =
+    !smtpUser ||
+    !smtpPass ||
+    smtpUser === 'your-email@gmail.com' ||
+    smtpPass === 'your-16-char-google-app-password' ||
+    smtpUser.includes('REPLACE_WITH') ||
+    smtpPass.includes('REPLACE_WITH');
+
+  if (isPlaceholderSmtp) {
+    console.info(`[CyclePro BackupLink][LOCAL_CONSOLE] To=${cleanEmail} Shop=${cleanShopCode}`);
+    return { sent: false, delivery_mode: 'LOCAL_CONSOLE' };
+  }
+
+  try {
+    const transporter = nodemailer.createTransport({
+      host: smtpHost || 'smtp.gmail.com',
+      port: smtpPort,
+      secure: smtpPort === 465,
+      auth: { user: smtpUser, pass: smtpPass },
+    });
+    await transporter.sendMail({
+      from: smtpFrom,
+      to: cleanEmail,
+      ...(replyTo ? { replyTo } : {}),
+      subject,
+      text,
+      html,
+    });
+    return { sent: true, delivery_mode: 'SMTP' };
+  } catch (err) {
+    console.warn(`[CyclePro BackupLink] Confirmation email failed for ${cleanEmail}: ${err.message}`);
+    return { sent: false, delivery_mode: 'ERROR', warning: err.message };
+  }
+}
+
 module.exports = {
   EMAIL_REGEX,
   sendEmailOtp,
   verifyEmailOtp,
   verifyEmailVerificationToken,
+  sendBackupLinkedConfirmationEmail,
 };

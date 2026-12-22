@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const zlib = require('zlib');
 const { withShopRls } = require('../middleware/authRls');
 const { getVpsVaultDir } = require('../config/paths');
 
@@ -31,12 +32,16 @@ function cleanupOldVaultEncFiles(shopDir, retentionDays) {
 }
 
 async function syncVaultBackup(req, res) {
-  const { shop_id: shopId } = req.user;
+  const { shop_id: shopId, role } = req.user;
+  if (String(role || '').toUpperCase() !== 'OWNER') {
+    return res.status(403).json({ error: 'Only the Shop Owner can upload backups to the vault' });
+  }
   const isBinaryUpload = Buffer.isBuffer(req.body);
   const { encrypted_base64 } = isBinaryUpload ? {} : req.body || {};
   const checksum_hash = isBinaryUpload
     ? String(req.get('X-Backup-Checksum') || '')
     : String(req.body?.checksum_hash || '');
+  const isGzipCompressed = isBinaryUpload && String(req.get('X-Backup-Compressed') || '').toLowerCase() === 'gzip';
 
   if (!isBinaryUpload && (!encrypted_base64 || typeof encrypted_base64 !== 'string')) {
     return res.status(400).json({ error: 'encrypted_base64 backup payload is required' });
@@ -48,16 +53,27 @@ async function syncVaultBackup(req, res) {
       return res.status(400).json({ error: 'Invalid base64 backup payload' });
     }
     fileBuf = Buffer.from(encrypted_base64, 'base64');
+  } else if (isGzipCompressed) {
+    try {
+      fileBuf = zlib.gunzipSync(fileBuf);
+    } catch {
+      return res.status(400).json({ error: 'Invalid gzip-compressed backup payload' });
+    }
   }
   if (!fileBuf || fileBuf.length === 0) {
     return res.status(400).json({ error: 'Backup payload cannot be empty' });
+  }
+
+  const computedChecksum = crypto.createHash('sha256').update(fileBuf).digest('hex');
+  if (checksum_hash && checksum_hash.toLowerCase() !== computedChecksum.toLowerCase()) {
+    return res.status(400).json({ error: 'Backup checksum mismatch; please retry upload' });
   }
 
   try {
     const shopMeta = await withShopRls(shopId, async (client) => {
       const r = await client.query(
         `SELECT s.id, s.code AS shop_code, s.name AS shop_name, s.account_type, s.gstin,
-                s.phone AS shop_phone, s.owner_email,
+                s.phone AS shop_phone, s.owner_email, s.ux_preferences,
                 o.full_name AS owner_name, o.phone AS owner_mobile, o.email AS owner_record_email,
                 l.plan_name, l.plan_type, l.status AS license_status,
                 COALESCE(l.expiry_date, l.trial_ends_at) AS license_expires_at
@@ -81,67 +97,136 @@ async function syncVaultBackup(req, res) {
       return res.status(404).json({ error: 'Shop not found' });
     }
 
-    const isRegistered = shopMeta.account_type === 'REGISTERED';
-    const isActiveLicense = shopMeta.license_status === 'ACTIVE';
-    const isNotExpired =
-      !shopMeta.license_expires_at ||
-      new Date(shopMeta.license_expires_at).getTime() > Date.now();
-
-    if (!isRegistered || !isActiveLicense || !isNotExpired) {
+    const blockedStatuses = new Set(['REVOKED', 'SUSPENDED']);
+    if (blockedStatuses.has(String(shopMeta.license_status || '').toUpperCase())) {
       return res.status(403).json({
-        error: 'VPS Backup Vault is restricted strictly to Registered shops with an Active license.',
+        error: 'Backup upload is blocked while shop license is suspended or revoked.',
       });
     }
 
-    const vaultRoot = getVpsVaultDir();
-    fs.mkdirSync(vaultRoot, { recursive: true });
-
-    const folderName = `${sanitizeFolderSegment(shopMeta.shop_code)}_${sanitizeFolderSegment(shopMeta.shop_name)}`;
-    const shopDir = path.join(vaultRoot, folderName);
-    fs.mkdirSync(shopDir, { recursive: true });
-
-    const retentionDays = Number(process.env.VPS_BACKUP_RETENTION_DAYS || 30);
-    cleanupOldVaultEncFiles(shopDir, retentionDays);
-
-    // Atomically write latest_backup.enc
-    const finalEncPath = path.join(shopDir, 'latest_backup.enc');
-    const tmpEncPath = path.join(shopDir, `latest_backup.enc.${crypto.randomUUID()}.tmp`);
-    fs.writeFileSync(tmpEncPath, fileBuf);
-    fs.renameSync(tmpEncPath, finalEncPath);
-
-    const lastBackupAt = new Date().toISOString();
-    const computedChecksum =
-      checksum_hash || crypto.createHash('sha256').update(fileBuf).digest('hex');
-
-    const shopInfo = {
-      shop_code: shopMeta.shop_code,
-      shop_name: shopMeta.shop_name,
-      owner_name: shopMeta.owner_name || 'Owner',
-      owner_mobile: shopMeta.owner_mobile || shopMeta.shop_phone || '',
-      owner_email: shopMeta.owner_email || shopMeta.owner_record_email || '',
-      gstin: shopMeta.gstin || null,
-      license_plan: shopMeta.plan_type || shopMeta.plan_name || 'ACTIVE',
-      license_expires_at: shopMeta.license_expires_at || null,
-      last_backup_at: lastBackupAt,
-      backup_size_bytes: fileBuf.length,
-      checksum_hash: computedChecksum,
-    };
-
-    const infoPath = path.join(shopDir, 'shop_info.json');
-    const tmpInfoPath = path.join(shopDir, `shop_info.json.${crypto.randomUUID()}.tmp`);
-    fs.writeFileSync(tmpInfoPath, JSON.stringify(shopInfo, null, 2));
-    fs.renameSync(tmpInfoPath, infoPath);
-
-    return res.json({
-      ok: true,
-      folder_name: folderName,
-      last_backup_at: lastBackupAt,
-      backup_size_bytes: fileBuf.length,
-    });
+    const syncResult = await storeVaultAndPushDriveWebhook(shopMeta, fileBuf, computedChecksum);
+    return res.json(syncResult);
   } catch (err) {
     console.error('syncVaultBackup error:', err);
     return res.status(500).json({ error: 'Failed to store backup in VPS vault' });
   }
+}
+
+async function storeVaultAndPushDriveWebhook(shopMeta, fileBuf, computedChecksum = null) {
+  const checksum = computedChecksum || crypto.createHash('sha256').update(fileBuf).digest('hex');
+  const vaultRoot = getVpsVaultDir();
+  fs.mkdirSync(vaultRoot, { recursive: true });
+
+  const folderName = `${sanitizeFolderSegment(shopMeta.shop_code)}_${sanitizeFolderSegment(shopMeta.shop_name)}`;
+  const shopDir = path.join(vaultRoot, folderName);
+  fs.mkdirSync(shopDir, { recursive: true });
+
+  const retentionDays = Number(process.env.VPS_BACKUP_RETENTION_DAYS || 30);
+  cleanupOldVaultEncFiles(shopDir, retentionDays);
+
+  // Atomically write latest_backup.enc
+  const finalEncPath = path.join(shopDir, 'latest_backup.enc');
+  const tmpEncPath = path.join(shopDir, `latest_backup.enc.${crypto.randomUUID()}.tmp`);
+  fs.writeFileSync(tmpEncPath, fileBuf);
+  fs.renameSync(tmpEncPath, finalEncPath);
+
+  const lastBackupAt = new Date().toISOString();
+  const linkedBackupEmail = shopMeta.ux_preferences?.backup_email || null;
+
+  const shopInfo = {
+    shop_code: shopMeta.shop_code,
+    shop_name: shopMeta.shop_name,
+    account_type: shopMeta.account_type,
+    owner_name: shopMeta.owner_name || 'Owner',
+    owner_mobile: shopMeta.owner_mobile || shopMeta.shop_phone || '',
+    owner_email: shopMeta.owner_email || shopMeta.owner_record_email || '',
+    backup_email: linkedBackupEmail,
+    gstin: shopMeta.gstin || null,
+    license_plan: shopMeta.plan_type || shopMeta.plan_name || 'ACTIVE',
+    license_expires_at: shopMeta.license_expires_at || null,
+    last_backup_at: lastBackupAt,
+    backup_size_bytes: fileBuf.length,
+    checksum_hash: checksum,
+  };
+
+  const infoPath = path.join(shopDir, 'shop_info.json');
+  const tmpInfoPath = path.join(shopDir, `shop_info.json.${crypto.randomUUID()}.tmp`);
+  fs.writeFileSync(tmpInfoPath, JSON.stringify(shopInfo, null, 2));
+  fs.renameSync(tmpInfoPath, infoPath);
+
+  // Optional server-side Google Apps Script Drive webhook push (non-blocking)
+  const webhookUrl = String(process.env.BACKUP_DRIVE_WEBHOOK_URL || '').trim();
+  const driveFolderId = String(process.env.BACKUP_DRIVE_FOLDER_ID || '').trim() || null;
+  let webhookPushed = false;
+  let webhookError = null;
+  let driveFileId = null;
+  if (webhookUrl) {
+    try {
+      const contentBase64 = fileBuf.toString('base64');
+      const driveFileName = `${sanitizeFolderSegment(shopMeta.shop_code)}_${sanitizeFolderSegment(shopMeta.shop_name)}_latest_backup.enc`;
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
+      try {
+        const whRes = await fetch(webhookUrl, {
+          method: 'POST',
+          redirect: 'follow',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fileName: driveFileName,
+            mimeType: 'application/octet-stream',
+            contentBase64,
+            folderId: driveFolderId,
+            shopCode: shopMeta.shop_code,
+            shopName: shopMeta.shop_name,
+            accountType: shopMeta.account_type,
+            backupEmail: linkedBackupEmail,
+            checksumHash: checksum,
+            backupSizeBytes: fileBuf.length,
+            lastBackupAt,
+          }),
+          signal: controller.signal,
+        });
+        const rawText = await whRes.text().catch(() => '');
+        let parsedJson = null;
+        try {
+          parsedJson = rawText ? JSON.parse(rawText) : null;
+        } catch {
+          parsedJson = null;
+        }
+        console.log(
+          `[vpsVault] Drive webhook HTTP ${whRes.status} (redirected=${Boolean(whRes.redirected)}) for ${shopMeta.shop_code}: ${rawText.slice(0, 300)}`
+        );
+        const scriptOk = parsedJson ? parsedJson.ok !== false : whRes.ok;
+        webhookPushed = Boolean(whRes.ok && scriptOk);
+        driveFileId = parsedJson?.fileId || parsedJson?.id || null;
+        if (!webhookPushed) {
+          webhookError = !whRes.ok
+            ? `HTTP ${whRes.status}`
+            : parsedJson?.error || 'Drive webhook returned ok:false';
+          console.error(`[vpsVault] Drive webhook failed for ${shopMeta.shop_code}: ${webhookError}`);
+        }
+      } finally {
+        clearTimeout(timeoutId);
+      }
+    } catch (whErr) {
+      webhookError = whErr.message || 'Drive webhook request failed';
+      console.error(`[vpsVault] Drive webhook push failed for ${shopMeta.shop_code}:`, whErr.message);
+    }
+  }
+
+  return {
+    ok: true,
+    folder_name: folderName,
+    last_backup_at: lastBackupAt,
+    backup_size_bytes: fileBuf.length,
+    checksum_hash: checksum,
+    drive_webhook: {
+      configured: Boolean(webhookUrl),
+      pushed: webhookPushed,
+      ...(driveFileId ? { fileId: driveFileId } : {}),
+      ...(webhookError ? { error: webhookError } : {}),
+    },
+  };
 }
 
 async function getSuperAdminVaultSummary(_req, res) {
@@ -217,4 +302,5 @@ async function getSuperAdminVaultSummary(_req, res) {
 module.exports = {
   syncVaultBackup,
   getSuperAdminVaultSummary,
+  storeVaultAndPushDriveWebhook,
 };

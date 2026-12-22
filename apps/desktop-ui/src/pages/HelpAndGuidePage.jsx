@@ -187,10 +187,11 @@ export default function HelpAndGuidePage() {
   const [downloadingManual, setDownloadingManual] = useState(false);
   const [manualNotice, setManualNotice] = useState('');
   const [activeVideo, setActiveVideo] = useState(null);
+  const [videoError, setVideoError] = useState('');
   const [videoLangByModule, setVideoLangByModule] = useState({});
 
   function getModuleVideoLang(modId) {
-    return videoLangByModule[modId] || (language === 'mr' ? 'mr' : 'en');
+    return videoLangByModule[modId] || 'mr';
   }
 
   function setModuleVideoLang(modId, nextLang) {
@@ -357,15 +358,11 @@ export default function HelpAndGuidePage() {
             <div className="text-xs text-slate-600 space-y-1">
               <p className="flex items-center gap-1.5">
                 <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                <span>{resources?.support?.phone || '7666084107, 9604231760, 9699353648'}</span>
+                <span>{resources?.support?.phone || '+91 96993 53648, +91 96042 31760, +91 76660 84107'}</span>
               </p>
               <p className="flex items-center gap-1.5">
                 <MessageCircle className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                <span>WhatsApp: {resources?.support?.whatsapp || '7666084107, 9604231760, 9699353648'}</span>
-              </p>
-              <p className="flex items-center gap-1.5">
-                <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                <span>{resources?.support?.email || 'admin@cyclepro.in'}</span>
+                <span>WhatsApp: {resources?.support?.whatsapp || '+91 96993 53648, +91 96042 31760, +91 76660 84107'}</span>
               </p>
             </div>
           </div>
@@ -422,8 +419,8 @@ export default function HelpAndGuidePage() {
                         aria-label={mr ? 'व्हिडिओ आवाज भाषा' : 'Video Voice Language'}
                       >
                         {[
-                          { key: 'en', label: 'EN' },
                           { key: 'mr', label: 'मराठी' },
+                          { key: 'en', label: 'EN' },
                         ].map((opt) => {
                           const selected = cardVideoLang === opt.key;
                           return (
@@ -445,7 +442,10 @@ export default function HelpAndGuidePage() {
 
                       <button
                         type="button"
-                        onClick={() => setActiveVideo({ id: mod.id })}
+                        onClick={() => {
+                          setVideoError('');
+                          setActiveVideo({ id: mod.id });
+                        }}
                         className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#0c3176] cursor-pointer"
                       >
                         <PlayCircle className="w-3.5 h-3.5" />
@@ -523,8 +523,8 @@ export default function HelpAndGuidePage() {
                 <div className="flex items-center gap-2 shrink-0">
                   <div className="inline-flex items-center rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 border border-slate-200 dark:border-slate-700">
                     {[
-                      { key: 'en', label: 'English' },
                       { key: 'mr', label: 'मराठी' },
+                      { key: 'en', label: 'English' },
                     ].map((opt) => (
                       <button
                         key={opt.key}
@@ -596,6 +596,44 @@ export default function HelpAndGuidePage() {
                     );
                   }
                   if (embed.kind === 'video') {
+                    if (videoError) {
+                      return (
+                        <div className="p-5 sm:p-6 bg-slate-900 text-slate-100 space-y-4">
+                          <div className="flex items-start justify-between gap-2 border-b border-slate-700 pb-3">
+                            <div>
+                              <p className="text-sm font-bold text-rose-300">
+                                {modalMr
+                                  ? 'व्हिडिओ फाइल सापडली नाही किंवा प्ले होऊ शकली नाही.'
+                                  : 'Video file not found or could not be played.'}
+                              </p>
+                              <p className="text-xs text-slate-400 mt-1">{videoError}</p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setVideoError('')}
+                              className="rounded-lg border border-slate-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer shrink-0"
+                            >
+                              {modalMr ? 'पुन्हा प्रयत्न करा' : 'Retry'}
+                            </button>
+                          </div>
+                          <ol className="space-y-2 text-xs text-slate-200 list-decimal list-inside">
+                            {modalSteps.map((st, idx) => (
+                              <li key={idx}>{st}</li>
+                            ))}
+                          </ol>
+                          <div className="pt-1 flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              onClick={handleOpenUserManual}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-bold text-white hover:bg-[#0c3176] cursor-pointer"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              {modalMr ? 'युजर मॅन्युअल PDF उघडा' : 'Open User Manual (PDF)'}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    }
                     return (
                       <video
                         key={embed.src}
@@ -603,6 +641,14 @@ export default function HelpAndGuidePage() {
                         controls
                         autoPlay
                         playsInline
+                        preload="metadata"
+                        onError={() =>
+                          setVideoError(
+                            modalMr
+                              ? `स्रोत: ${embed.src}`
+                              : `Source could not be loaded: ${embed.src}`
+                          )
+                        }
                         className="w-full aspect-video rounded-lg bg-black"
                       />
                     );

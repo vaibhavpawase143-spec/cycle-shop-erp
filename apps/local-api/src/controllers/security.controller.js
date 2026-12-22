@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
 const bcrypt = require('bcryptjs');
 const { withShopRls } = require('../middleware/authRls');
 const { getBackupsDir } = require('../config/paths');
@@ -206,7 +207,7 @@ async function uploadToGoogleDrive(config, shopCode, fileName, fileBuffer) {
 
 async function performEncryptedBackupAndCloudUpload(
   client,
-  { shopId, userId, firmId, backupType, triggerSource, ipAddress, filePrefix = 'cyclepro' }
+  { shopId, userId, firmId, backupType, triggerSource, ipAddress, filePrefix = 'cyclepro', subDir = '' }
 ) {
   const shopRes = await client.query(`SELECT code, name FROM shops WHERE id = $1 LIMIT 1`, [shopId]);
   const shopCode = shopRes.rows[0]?.code || shopId.slice(0, 8);
@@ -289,7 +290,10 @@ async function performEncryptedBackupAndCloudUpload(
   const checksumHash = crypto.createHash('sha256').update(plaintext, 'utf8').digest('hex');
   const encryptedBuf = encryptAes256Gcm(plaintext);
 
-  const shopBackupDir = path.join(BACKUPS_ROOT, shopCode);
+  const cleanSubDir = String(subDir || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  const shopBackupDir = cleanSubDir
+    ? path.join(BACKUPS_ROOT, cleanSubDir, shopCode)
+    : path.join(BACKUPS_ROOT, shopCode);
   fs.mkdirSync(shopBackupDir, { recursive: true });
 
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -438,6 +442,7 @@ async function getSecurityStatus(req, res) {
         auto_backup_on_close: cloudCfg?.auto_backup_on_close ?? true,
         cloud_config: cloudCfg,
         google_drive_configured: gdriveConfigured,
+        drive_webhook_configured: Boolean(String(process.env.BACKUP_DRIVE_WEBHOOK_URL || '').trim()),
         google_drive_connected: Boolean(cloudCfg?.is_connected),
         google_drive_email: cloudCfg?.linked_email || null,
         google_drive_folder_id: cloudCfg?.drive_folder_id || null,
@@ -459,7 +464,12 @@ async function getSecurityStatus(req, res) {
 
 async function createBackupNow(req, res) {
   const { shop_id: shopId, user_id: userId, firm_id: firmId } = req.user;
-  const backupType = req.body?.backup_type || 'MANUAL_LOCAL';
+  const rawType = String(req.body?.backup_type || 'MANUAL_LOCAL').trim().toUpperCase();
+  const backupType = ['AUTO_LOCAL', 'MANUAL_LOCAL', 'CLOUD_SNAPSHOT'].includes(rawType)
+    ? rawType
+    : rawType === 'AUTO_SILENT'
+      ? 'AUTO_LOCAL'
+      : 'MANUAL_LOCAL';
 
   try {
     const backupLog = await withShopRls(shopId, async (client) => {
@@ -524,6 +534,24 @@ async function autoCloseBackup(req, res) {
   }
 }
 
+function getBackupSortTimestampMs(row) {
+  if (row?.file_path) {
+    try {
+      const st = fs.statSync(row.file_path);
+      if (st && Number.isFinite(st.mtimeMs) && st.mtimeMs > 0) return st.mtimeMs;
+    } catch {
+      // fallback to filename/created_at
+    }
+  }
+  const m = String(row?.file_name || '').match(/(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z/);
+  if (m) {
+    const parsed = Date.parse(`${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5]}Z`);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  const createdMs = row?.created_at ? new Date(row.created_at).getTime() : 0;
+  return Number.isFinite(createdMs) ? createdMs : 0;
+}
+
 async function listBackupLogs(req, res) {
   const { shop_id: shopId } = req.user;
   try {
@@ -538,7 +566,12 @@ async function listBackupLogs(req, res) {
         `SELECT * FROM backup_logs WHERE shop_id = $1 ORDER BY created_at DESC LIMIT 50`,
         [shopId]
       );
-      return r.rows;
+      return r.rows
+        .map((row) => ({ ...row, sort_ts_ms: getBackupSortTimestampMs(row) }))
+        .sort((a, b) => {
+          if (b.sort_ts_ms !== a.sort_ts_ms) return b.sort_ts_ms - a.sort_ts_ms;
+          return String(b.file_name || '').localeCompare(String(a.file_name || ''));
+        });
     });
     return res.json({ backups: logs });
   } catch (err) {
@@ -1181,6 +1214,72 @@ async function listGdriveFiles(req, res) {
   }
 }
 
+const KNOWN_BACKUP_TABLE_KEYS = [
+  'categories',
+  'companies',
+  'brands',
+  'cycle_models',
+  'cycle_variants',
+  'customers',
+  'suppliers',
+  'supplier_brand_map',
+  'cycle_units',
+  'sales_invoices',
+  'sales_items',
+  'purchases',
+  'purchase_items',
+];
+
+function normalizeSnapshotPayload(raw) {
+  let obj = raw;
+  for (let depth = 0; depth < 3; depth += 1) {
+    if (typeof obj === 'string') {
+      try {
+        obj = JSON.parse(obj);
+      } catch {
+        break;
+      }
+    }
+    if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+      if (obj.tables && typeof obj.tables === 'object' && !Array.isArray(obj.tables)) {
+        return obj;
+      }
+      if (obj.snapshot !== undefined) {
+        obj = obj.snapshot;
+        continue;
+      }
+      if (obj.data !== undefined && (typeof obj.data === 'object' || typeof obj.data === 'string')) {
+        obj = obj.data;
+        continue;
+      }
+      if (obj.payload !== undefined && (typeof obj.payload === 'object' || typeof obj.payload === 'string')) {
+        obj = obj.payload;
+        continue;
+      }
+    }
+    break;
+  }
+
+  if (obj && typeof obj === 'object' && !Array.isArray(obj) && !obj.tables) {
+    const matchedTables = {};
+    let foundAny = false;
+    for (const k of KNOWN_BACKUP_TABLE_KEYS) {
+      if (Array.isArray(obj[k])) {
+        matchedTables[k] = obj[k];
+        foundAny = true;
+      }
+    }
+    if (foundAny) {
+      return {
+        meta: obj.meta && typeof obj.meta === 'object' ? obj.meta : {},
+        tables: matchedTables,
+      };
+    }
+  }
+
+  return obj;
+}
+
 async function restoreBackup(req, res) {
   const { shop_id: shopId, user_id: userId } = req.user;
   const {
@@ -1192,6 +1291,7 @@ async function restoreBackup(req, res) {
     modules = [],
     preview = true,
     confirm_token = '',
+    support_best_effort = false,
   } = req.body || {};
 
   if (!backup_id && !cloud_file_id && !uploaded_file_base64) {
@@ -1210,23 +1310,63 @@ async function restoreBackup(req, res) {
       let backupName = uploaded_file_name || 'uploaded_backup';
       let recordId = null;
       let snapshot;
+      let payloadSha256 = null;
 
       if (uploaded_file_base64) {
+        let rawBuf;
         try {
-          const rawBuf = Buffer.from(String(uploaded_file_base64), 'base64');
-          const textProbe = rawBuf.toString('utf8').trim();
-          if (textProbe.startsWith('{')) {
-            snapshot = JSON.parse(textProbe);
-          } else {
-            snapshot = JSON.parse(decryptAes256Gcm(rawBuf));
-          }
-          if (!snapshot || typeof snapshot !== 'object' || !snapshot.tables) {
-            throw new Error('Missing snapshot.tables');
-          }
-        } catch (_parseErr) {
-          const err = new Error('Invalid or corrupted backup file. Please upload a valid CyclePro .enc or .json backup.');
+          const cleanB64 = String(uploaded_file_base64).replace(/\s+/g, '');
+          if (!cleanB64) throw new Error('Empty base64 payload');
+          rawBuf = Buffer.from(cleanB64, 'base64');
+        } catch (b64Err) {
+          const err = new Error(`Invalid backup file encoding (base64 decode failed: ${b64Err.message}).`);
           err.statusCode = 400;
           throw err;
+        }
+
+        // Unwrap gzip if the downloaded/uploaded .enc file was gzipped
+        if (rawBuf.length >= 2 && rawBuf[0] === 0x1f && rawBuf[1] === 0x8b) {
+          try {
+            rawBuf = zlib.gunzipSync(rawBuf);
+          } catch (gzErr) {
+            const err = new Error(`Backup gzip decompression failed (${gzErr.message}). File may be truncated.`);
+            err.statusCode = 400;
+            throw err;
+          }
+        }
+
+        const textProbe = rawBuf.toString('utf8').trim();
+        if (textProbe.startsWith('{') || textProbe.startsWith('"')) {
+          payloadSha256 = crypto.createHash('sha256').update(textProbe, 'utf8').digest('hex');
+          try {
+            snapshot = JSON.parse(textProbe);
+          } catch (jsonErr) {
+            const err = new Error(`Invalid JSON backup format (${jsonErr.message}).`);
+            err.statusCode = 400;
+            throw err;
+          }
+        } else {
+          if (rawBuf.length < 29) {
+            const err = new Error(`Backup file is truncated (${rawBuf.length} bytes; minimum AES-256-GCM header is 29 bytes).`);
+            err.statusCode = 400;
+            throw err;
+          }
+          let decryptedText;
+          try {
+            decryptedText = decryptAes256Gcm(rawBuf);
+          } catch (decErr) {
+            const err = new Error(`AES-256-GCM decryption failed (${decErr.message}). Ensure this is a valid CyclePro .enc backup.`);
+            err.statusCode = 400;
+            throw err;
+          }
+          payloadSha256 = crypto.createHash('sha256').update(decryptedText, 'utf8').digest('hex');
+          try {
+            snapshot = JSON.parse(decryptedText);
+          } catch (jsonErr) {
+            const err = new Error(`Decrypted backup payload is not valid JSON (${jsonErr.message}).`);
+            err.statusCode = 400;
+            throw err;
+          }
         }
       } else if (cloud_file_id) {
         const cleanCloudId = String(cloud_file_id || '').trim();
@@ -1321,7 +1461,50 @@ async function restoreBackup(req, res) {
         backupName = backup.file_name;
         recordId = backup_id;
         const buf = fs.readFileSync(backup.file_path);
-        snapshot = JSON.parse(decryptAes256Gcm(buf));
+        const dec = decryptAes256Gcm(buf);
+        payloadSha256 = crypto.createHash('sha256').update(dec, 'utf8').digest('hex');
+        snapshot = JSON.parse(dec);
+      }
+
+      snapshot = normalizeSnapshotPayload(snapshot);
+      if (!payloadSha256 && snapshot && typeof snapshot === 'object') {
+        payloadSha256 = crypto.createHash('sha256').update(JSON.stringify(snapshot), 'utf8').digest('hex');
+      }
+
+      const hasTablesObj = Boolean(
+        snapshot &&
+        typeof snapshot === 'object' &&
+        snapshot.tables &&
+        typeof snapshot.tables === 'object' &&
+        !Array.isArray(snapshot.tables)
+      );
+
+      if (!hasTablesObj) {
+        const diagnosticInfo = {
+          sha256: payloadSha256,
+          top_level_keys: snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot) ? Object.keys(snapshot).slice(0, 25) : [],
+          meta: snapshot?.meta || null,
+          table_keys: [],
+          payload_preview: JSON.stringify(snapshot ?? null).slice(0, 600),
+        };
+        if (preview) {
+          return {
+            preview: true,
+            diagnostic_only: true,
+            restore_mode,
+            backup_file: backupName,
+            snapshot_created_at: snapshot?.meta?.created_at || null,
+            table_counts: {},
+            source_shop_id: snapshot?.meta?.shop_id || null,
+            source_shop_code: snapshot?.meta?.shop_code || null,
+            source_shop_name: snapshot?.meta?.shop_name || null,
+            is_cross_shop: false,
+            diagnostic_info: diagnosticInfo,
+          };
+        }
+        const err = new Error('Backup payload is diagnostic-only (no restorable snapshot.tables found). Inspect payload in Preview before restoring.');
+        err.statusCode = 400;
+        throw err;
       }
 
       const moduleTableMap = {
@@ -1337,47 +1520,289 @@ async function restoreBackup(req, res) {
           : [...new Set((modules || []).flatMap((m) => moduleTableMap[m] || []))];
 
       const summary = {};
+      const skippedEmptyTables = [];
       for (const tbl of targetTables) {
-        summary[tbl] = Array.isArray(snapshot.tables?.[tbl]) ? snapshot.tables[tbl].length : 0;
+        const rows = snapshot.tables?.[tbl];
+        const count = Array.isArray(rows) ? rows.length : 0;
+        summary[tbl] = count;
+        if (count === 0) skippedEmptyTables.push(tbl);
       }
+
+      const sourceShopId = snapshot.meta?.shop_id || null;
+      const sourceShopCode = snapshot.meta?.shop_code || null;
+      const sourceShopName = snapshot.meta?.shop_name || null;
+      const isCrossShop = Boolean(sourceShopId && sourceShopId !== shopId);
 
       if (preview) {
         return {
           preview: true,
+          diagnostic_only: false,
           restore_mode,
           backup_file: backupName,
           snapshot_created_at: snapshot.meta?.created_at,
           table_counts: summary,
+          skipped_empty_tables: skippedEmptyTables,
+          source_shop_id: sourceShopId,
+          source_shop_code: sourceShopCode,
+          source_shop_name: sourceShopName,
+          is_cross_shop: isCrossShop,
+          diagnostic_info: {
+            sha256: payloadSha256,
+            top_level_keys: Object.keys(snapshot).slice(0, 25),
+            meta: snapshot.meta || null,
+            table_keys: Object.keys(snapshot.tables || {}),
+          },
         };
       }
 
-      if (confirm_token !== 'RESTORE_CONFIRM') {
+      if (isCrossShop && req.body?.allow_cross_shop !== true) {
+        const err = new Error(
+          `Cross-shop backup detected (from ${sourceShopName || 'another shop'} / ${sourceShopCode || sourceShopId}). Confirm Cross-Shop / Support Restore to import into this shop.`
+        );
+        err.statusCode = 409;
+        throw err;
+      }
+
+      if (req.user?.role !== 'OWNER' && confirm_token !== 'RESTORE_CONFIRM') {
         const err = new Error('Invalid confirmation token. Send confirm_token: "RESTORE_CONFIRM"');
         err.statusCode = 400;
         throw err;
       }
 
+      // Resolve target shop's default firm_id so cross-shop restores never violate firms FK
+      let targetFirmId = req.user.firm_id || null;
+      if (!targetFirmId || isCrossShop) {
+        const fRes = await client.query(
+          `SELECT f.id FROM firms f
+           JOIN shops s ON s.owner_id = f.owner_id
+           WHERE s.id = $1
+           ORDER BY f.is_default DESC, f.created_at ASC
+           LIMIT 1`,
+          [shopId]
+        );
+        if (fRes.rows[0]?.id) targetFirmId = fRes.rows[0].id;
+      }
+
+      // Automatic pre-restore safety snapshot before modifying any shop records
+      let preRestoreBackupFile = null;
+      try {
+        const preRes = await performEncryptedBackupAndCloudUpload(client, {
+          shopId,
+          userId,
+          firmId: req.user.firm_id || targetFirmId || null,
+          backupType: 'AUTO_LOCAL',
+          triggerSource: 'MANUAL',
+          ipAddress: req.ip || '127.0.0.1',
+          filePrefix: 'pre_restore',
+          subDir: 'pre_restore',
+        });
+        preRestoreBackupFile = preRes?.file_name || null;
+      } catch (preErr) {
+        console.warn('Pre-restore safety snapshot failed (continuing restore):', preErr.message);
+      }
+
       let restoredRecords = 0;
-      if (targetTables.includes('customers')) {
-        for (const c of snapshot.tables.customers || []) {
-          await client.query(
-            `INSERT INTO customers (id, shop_id, firm_id, customer_code, name, full_name, phone, mobile, state, current_balance, advance_balance, is_active)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-             ON CONFLICT (id) DO UPDATE SET full_name = EXCLUDED.full_name, current_balance = EXCLUDED.current_balance, advance_balance = EXCLUDED.advance_balance`,
-            [c.id, shopId, c.firm_id, c.customer_code, c.name, c.full_name, c.phone, c.mobile, c.state, c.current_balance, c.advance_balance, c.is_active]
-          );
+      const skippedRows = [];
+      const runRestoreRow = async (tableName, rowId, fn) => {
+        if (!support_best_effort) {
+          await fn();
           restoredRecords += 1;
+          return;
+        }
+        await client.query('SAVEPOINT sp_restore_row');
+        try {
+          await fn();
+          await client.query('RELEASE SAVEPOINT sp_restore_row');
+          restoredRecords += 1;
+        } catch (rowErr) {
+          await client.query('ROLLBACK TO SAVEPOINT sp_restore_row');
+          await client.query('RELEASE SAVEPOINT sp_restore_row');
+          skippedRows.push({ table: tableName, id: rowId || null, error: rowErr.message });
+        }
+      };
+
+      if (targetTables.includes('categories') && Array.isArray(snapshot.tables.categories) && snapshot.tables.categories.length > 0) {
+        for (const cat of snapshot.tables.categories) {
+          await runRestoreRow('categories', cat.id, () =>
+            client.query(
+              `INSERT INTO categories (id, shop_id, name, description, is_e_cycle_category, is_active)
+               VALUES ($1, $2, $3, $4, $5, $6)
+               ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, is_e_cycle_category = EXCLUDED.is_e_cycle_category, is_active = EXCLUDED.is_active`,
+              [cat.id, shopId, cat.name, cat.description || null, Boolean(cat.is_e_cycle_category), cat.is_active !== false]
+            )
+          );
         }
       }
-      if (targetTables.includes('suppliers')) {
-        for (const s of snapshot.tables.suppliers || []) {
-          await client.query(
-            `INSERT INTO suppliers (id, shop_id, name, branch_name, state, current_balance, credit_days, is_active)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-             ON CONFLICT (id) DO UPDATE SET current_balance = EXCLUDED.current_balance, is_active = EXCLUDED.is_active`,
-            [s.id, shopId, s.name, s.branch_name, s.state, s.current_balance, s.credit_days, s.is_active]
+      if (targetTables.includes('companies') && Array.isArray(snapshot.tables.companies) && snapshot.tables.companies.length > 0) {
+        for (const co of snapshot.tables.companies) {
+          await runRestoreRow('companies', co.id, () =>
+            client.query(
+              `INSERT INTO companies (id, shop_id, name, description, is_active)
+               VALUES ($1, $2, $3, $4, $5)
+               ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, is_active = EXCLUDED.is_active`,
+              [co.id, shopId, co.name, co.description || null, co.is_active !== false]
+            )
           );
-          restoredRecords += 1;
+        }
+      }
+      if (targetTables.includes('brands') && Array.isArray(snapshot.tables.brands) && snapshot.tables.brands.length > 0) {
+        for (const br of snapshot.tables.brands) {
+          await runRestoreRow('brands', br.id, () =>
+            client.query(
+              `INSERT INTO brands (id, shop_id, company_id, name, description, is_active)
+               VALUES ($1, $2, $3, $4, $5, $6)
+               ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, is_active = EXCLUDED.is_active`,
+              [br.id, shopId, br.company_id || null, br.name, br.description || null, br.is_active !== false]
+            )
+          );
+        }
+      }
+      if (targetTables.includes('cycle_models') && Array.isArray(snapshot.tables.cycle_models) && snapshot.tables.cycle_models.length > 0) {
+        for (const m of snapshot.tables.cycle_models) {
+          await runRestoreRow('cycle_models', m.id, () =>
+            client.query(
+              `INSERT INTO cycle_models (id, shop_id, category_id, brand_id, company_id, name, is_e_cycle, is_electric, hsn_code, unit_uqc, description, gst_rate, warranty_months, is_active)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+               ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, hsn_code = EXCLUDED.hsn_code, gst_rate = EXCLUDED.gst_rate, is_active = EXCLUDED.is_active`,
+              [
+                m.id,
+                shopId,
+                m.category_id || null,
+                m.brand_id || null,
+                m.company_id || null,
+                m.name,
+                Boolean(m.is_e_cycle),
+                Boolean(m.is_electric),
+                m.hsn_code || '87120010',
+                m.unit_uqc || 'NOS',
+                m.description || null,
+                m.gst_rate ?? 5,
+                m.warranty_months ?? null,
+                m.is_active !== false,
+              ]
+            )
+          );
+        }
+      }
+      if (targetTables.includes('cycle_variants') && Array.isArray(snapshot.tables.cycle_variants) && snapshot.tables.cycle_variants.length > 0) {
+        for (const v of snapshot.tables.cycle_variants) {
+          await runRestoreRow('cycle_variants', v.id, () =>
+            client.query(
+              `INSERT INTO cycle_variants (id, shop_id, model_id, sku, sku_code, wheel_size, frame_size, size, color, mrp, default_selling_price, default_gst_rate, unit_uqc, bulk_qty, is_active)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+               ON CONFLICT (id) DO UPDATE SET mrp = EXCLUDED.mrp, default_selling_price = EXCLUDED.default_selling_price, bulk_qty = EXCLUDED.bulk_qty, is_active = EXCLUDED.is_active`,
+              [
+                v.id,
+                shopId,
+                v.model_id,
+                v.sku || v.sku_code || null,
+                v.sku_code || v.sku || null,
+                v.wheel_size || null,
+                v.frame_size || null,
+                v.size || null,
+                v.color || null,
+                v.mrp ?? 0,
+                v.default_selling_price ?? 0,
+                v.default_gst_rate ?? 5,
+                v.unit_uqc || 'NOS',
+                v.bulk_qty ?? 0,
+                v.is_active !== false,
+              ]
+            )
+          );
+        }
+      }
+      if (targetTables.includes('customers') && Array.isArray(snapshot.tables.customers) && snapshot.tables.customers.length > 0) {
+        for (const c of snapshot.tables.customers) {
+          await runRestoreRow('customers', c.id, () =>
+            client.query(
+              `INSERT INTO customers (id, shop_id, firm_id, customer_code, name, full_name, phone, mobile, state, current_balance, advance_balance, is_active)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+               ON CONFLICT (id) DO UPDATE SET full_name = EXCLUDED.full_name, current_balance = EXCLUDED.current_balance, advance_balance = EXCLUDED.advance_balance`,
+              [c.id, shopId, isCrossShop ? targetFirmId : (c.firm_id || targetFirmId), c.customer_code, c.name, c.full_name, c.phone, c.mobile, c.state, c.current_balance, c.advance_balance, c.is_active]
+            )
+          );
+        }
+      }
+      if (targetTables.includes('suppliers') && Array.isArray(snapshot.tables.suppliers) && snapshot.tables.suppliers.length > 0) {
+        for (const s of snapshot.tables.suppliers) {
+          const supName = String(s.supplier_name || s.name || 'Supplier').trim() || 'Supplier';
+          const nameVal = String(s.name || s.supplier_name || supName).trim() || supName;
+          await runRestoreRow('suppliers', s.id, () =>
+            client.query(
+              `INSERT INTO suppliers (
+                 id, shop_id, name, supplier_name, branch_name, gstin, state, state_code,
+                 phone, mobile, email, address, city, supplier_type,
+                 current_balance, credit_days, is_active
+               )
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+               ON CONFLICT (id) DO UPDATE SET
+                 name = EXCLUDED.name,
+                 supplier_name = EXCLUDED.supplier_name,
+                 branch_name = EXCLUDED.branch_name,
+                 gstin = COALESCE(EXCLUDED.gstin, suppliers.gstin),
+                 state = COALESCE(EXCLUDED.state, suppliers.state),
+                 current_balance = EXCLUDED.current_balance,
+                 credit_days = EXCLUDED.credit_days,
+                 is_active = EXCLUDED.is_active`,
+              [
+                s.id,
+                shopId,
+                nameVal,
+                supName,
+                s.branch_name || null,
+                s.gstin || null,
+                s.state || null,
+                s.state_code || null,
+                s.phone || null,
+                s.mobile || null,
+                s.email || null,
+                s.address || null,
+                s.city || null,
+                s.supplier_type || 'DISTRIBUTOR',
+                s.current_balance ?? 0,
+                s.credit_days ?? 45,
+                s.is_active !== false,
+              ]
+            )
+          );
+        }
+      }
+      if (targetTables.includes('cycle_units') && Array.isArray(snapshot.tables.cycle_units) && snapshot.tables.cycle_units.length > 0) {
+        for (const u of snapshot.tables.cycle_units) {
+          await runRestoreRow('cycle_units', u.id, () =>
+            client.query(
+              `INSERT INTO cycle_units (
+                 id, shop_id, firm_id, variant_id, frame_number, battery_no, charger_no, motor_no, controller_no,
+                 purchase_price, gst_amount, transport_cost, fitting_cost, lock_bell_cost,
+                 mrp, selling_price, status, hsn_code, qr_payload, supplier_id
+               )
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+               ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status, selling_price = EXCLUDED.selling_price, mrp = EXCLUDED.mrp`,
+              [
+                u.id,
+                shopId,
+                isCrossShop ? targetFirmId : (u.firm_id || targetFirmId),
+                u.variant_id,
+                u.frame_number,
+                u.battery_no || null,
+                u.charger_no || null,
+                u.motor_no || null,
+                u.controller_no || null,
+                u.purchase_price ?? 0,
+                u.gst_amount ?? 0,
+                u.transport_cost ?? 0,
+                u.fitting_cost ?? 0,
+                u.lock_bell_cost ?? 0,
+                u.mrp ?? 0,
+                u.selling_price ?? 0,
+                u.status || 'AVAILABLE',
+                u.hsn_code || '87120010',
+                u.qr_payload || null,
+                u.supplier_id || null,
+              ]
+            )
+          );
         }
       }
 
@@ -1389,7 +1814,15 @@ async function restoreBackup(req, res) {
         module_name: 'BACKUP_SECURITY',
         action_type: 'RESTORE_EXECUTED',
         record_id: recordId,
-        new_value_json: { backup_file: backupName, restore_mode, modules, restored_records: restoredRecords },
+        new_value_json: {
+          backup_file: backupName,
+          restore_mode,
+          modules,
+          restored_records: restoredRecords,
+          pre_restore_backup_file: preRestoreBackupFile,
+          skipped_empty_tables: skippedEmptyTables,
+          skipped_rows_count: skippedRows.length,
+        },
         ip_address: req.ip || '127.0.0.1',
       });
 
@@ -1398,6 +1831,9 @@ async function restoreBackup(req, res) {
         restore_mode,
         restored_records: restoredRecords,
         table_counts: summary,
+        pre_restore_backup_file: preRestoreBackupFile,
+        skipped_empty_tables: skippedEmptyTables,
+        skipped_rows: skippedRows,
       };
     });
 
@@ -1405,7 +1841,7 @@ async function restoreBackup(req, res) {
   } catch (err) {
     if (err.statusCode) return res.status(err.statusCode).json({ error: err.message });
     console.error('restoreBackup error:', err);
-    return res.status(500).json({ error: 'Restore failed' });
+    return res.status(500).json({ error: err?.message ? `Restore failed: ${err.message}` : 'Restore failed' });
   }
 }
 
@@ -1450,7 +1886,7 @@ async function listAuditLogs(req, res) {
   }
 }
 
-const VALID_CLEAN_CATEGORIES = ['sales', 'purchases', 'stock', 'customers', 'suppliers', 'masters'];
+const VALID_CLEAN_CATEGORIES = ['sales', 'purchases', 'stock', 'customers', 'suppliers', 'masters', 'expenses'];
 
 async function getCleanDataCounts(req, res) {
   const { shop_id: shopId, role } = req.user;
@@ -1469,6 +1905,7 @@ async function getCleanDataCounts(req, res) {
         modelsRes,
         variantsRes,
         salesLinkedUnitsRes,
+        expensesRes,
       ] = await Promise.all([
         client.query(`SELECT COUNT(*)::int AS cnt FROM sales_invoices WHERE shop_id = $1`, [shopId]),
         client.query(`SELECT COUNT(*)::int AS cnt FROM purchases WHERE shop_id = $1`, [shopId]),
@@ -1482,6 +1919,7 @@ async function getCleanDataCounts(req, res) {
           `SELECT COUNT(*)::int AS cnt FROM sales_items WHERE shop_id = $1 AND cycle_unit_id IS NOT NULL`,
           [shopId]
         ),
+        client.query(`SELECT COUNT(*)::int AS cnt FROM expenses WHERE shop_id = $1`, [shopId]).catch(() => ({ rows: [{ cnt: 0 }] })),
       ]);
 
       return {
@@ -1496,6 +1934,7 @@ async function getCleanDataCounts(req, res) {
           masters: (modelsRes.rows[0]?.cnt || 0) + (variantsRes.rows[0]?.cnt || 0),
           masters_models: modelsRes.rows[0]?.cnt || 0,
           masters_variants: variantsRes.rows[0]?.cnt || 0,
+          expenses: expensesRes.rows[0]?.cnt || 0,
         },
         dependencies: {
           has_sales: (salesRes.rows[0]?.cnt || 0) > 0,
@@ -1589,7 +2028,7 @@ async function cleanTrialData(req, res) {
         }
       }
 
-      // 3. Mandatory pre-clean encrypted backup
+      // 3. Mandatory pre-clean encrypted backup into dedicated pre_clean/<shop_code>/ folder
       const backupLog = await performEncryptedBackupAndCloudUpload(client, {
         shopId,
         userId,
@@ -1598,6 +2037,7 @@ async function cleanTrialData(req, res) {
         triggerSource: 'MANUAL',
         ipAddress: req.ip || '127.0.0.1',
         filePrefix: 'pre_clean',
+        subDir: 'pre_clean',
       });
 
       // 4. Atomic shop-scoped deletion in safe FK order
@@ -1676,6 +2116,11 @@ async function cleanTrialData(req, res) {
         deletedCounts.cycle_models = mDel.rowCount || 0;
       }
 
+      if (catSet.has('expenses')) {
+        const expDel = await safeExec(`DELETE FROM expenses WHERE shop_id = $1`, [shopId]);
+        deletedCounts.expenses = expDel.rowCount || 0;
+      }
+
       // 5. Append-only audit log (never disable triggers)
       await recordAuditLog(client, {
         shop_id: shopId,
@@ -1697,6 +2142,8 @@ async function cleanTrialData(req, res) {
         success: true,
         backup_file: backupLog.file_name,
         backup_path: backupLog.file_path,
+        backup_folder: path.dirname(backupLog.file_path),
+        backup_relative_folder: path.relative(BACKUPS_ROOT, path.dirname(backupLog.file_path)).replace(/\\/g, '/'),
         deleted_counts: deletedCounts,
       };
     });

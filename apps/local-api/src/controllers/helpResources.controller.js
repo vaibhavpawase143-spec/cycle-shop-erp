@@ -3,6 +3,7 @@ const path = require('path');
 const { withShopRls } = require('../middleware/authRls');
 const { CURRENT_VERSION } = require('../services/autoUpdater.service');
 const { safeUnlinkUploadedVideo } = require('../utils/helpVideoUpload');
+const { getHelpVideosDir } = require('../config/paths');
 
 const MODULE_IDS = [1, 2, 3, 4, 5, 6, 7];
 const LANGUAGES = ['en', 'mr'];
@@ -61,8 +62,24 @@ function canManageHelpVideos(user) {
 
 function buildModuleLanguageEntry(num, lang, dbRow) {
   if (dbRow?.video_url) {
+    const rawUrl = String(dbRow.video_url).trim();
+    if (rawUrl.startsWith('/uploads/help-videos/')) {
+      const diskPath = path.join(getHelpVideosDir(), path.basename(rawUrl));
+      if (!fs.existsSync(diskPath)) {
+        const bundledFallback = resolveBundledVideoFor(num, lang);
+        if (bundledFallback) return bundledFallback;
+        return {
+          url: null,
+          source_type: 'MISSING',
+          is_custom: false,
+          filename: dbRow.original_filename || path.basename(rawUrl),
+          file_size_bytes: null,
+          missing_file: rawUrl,
+        };
+      }
+    }
     return {
-      url: dbRow.video_url,
+      url: rawUrl,
       source_type: dbRow.source_type || 'UPLOAD',
       is_custom: true,
       filename: dbRow.original_filename || null,
@@ -147,10 +164,9 @@ async function getHelpResources(req, res) {
       manual_endpoint: '/api/system/user-manual',
       videos,
       support: {
-        phone: process.env.SUPPORT_PHONE || '7666084107, 9604231760, 9699353648',
-        whatsapp: process.env.SUPPORT_WHATSAPP || '7666084107, 9604231760, 9699353648',
-        phones: ['7666084107', '9604231760', '9699353648'],
-        email: process.env.SUPPORT_EMAIL || 'admin@cyclepro.in',
+        phone: process.env.SUPPORT_PHONE || '+91 96993 53648, +91 96042 31760, +91 76660 84107',
+        whatsapp: process.env.SUPPORT_WHATSAPP || '+91 96993 53648, +91 96042 31760, +91 76660 84107',
+        phones: ['+91 96993 53648', '+91 96042 31760', '+91 76660 84107'],
       },
     });
   } catch (err) {
