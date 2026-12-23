@@ -14,8 +14,15 @@ import {
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
-import { pingServer, setApiBaseUrl } from '../src/api/client';
-import { getPairingConfig, savePairingConfig } from '../src/storage/secure';
+import { apiClient, pingWithFallback, setApiBaseUrl } from '../src/api/client';
+import {
+  getOrCreateDeviceId,
+  getPairingConfig,
+  saveAuthSession,
+  saveOfflinePin,
+  savePairingConfig,
+} from '../src/storage/secure';
+import { runFullSync } from '../src/sync/syncEngine';
 import BrandLogo from '../src/components/BrandLogo';
 import { COLORS, SHADOW } from '../src/theme';
 
@@ -29,6 +36,8 @@ export default function PairingScreen() {
   const [pairingToken, setPairingToken] = useState('');
   const [shopName, setShopName] = useState('');
   const [testing, setTesting] = useState(false);
+  const [pairedSession, setPairedSession] = useState(null);
+  const [offlinePinInput, setOfflinePinInput] = useState('');
 
   useEffect(() => {
     (async () => {
@@ -43,78 +52,88 @@ export default function PairingScreen() {
     })();
   }, []);
 
-  const handleQrScanned = async ({ data }) => {
-    setScanningQr(false);
-    await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    const raw = String(data || '').trim();
-    try {
-      if (raw.startsWith('{')) {
-        const parsed = JSON.parse(raw);
-        if (parsed.url) setLanUrl(parsed.url);
-        if (parsed.vpsUrl) setVpsUrl(parsed.vpsUrl);
-        if (parsed.token) setPairingToken(parsed.token);
-        if (parsed.shopName) setShopName(parsed.shopName);
-        setMode(parsed.mode === 'VPS' ? 'VPS' : 'LAN');
-      } else if (raw.startsWith('http://') || raw.startsWith('https://')) {
-        const [base, query] = raw.split('?');
-        if (raw.startsWith('https://')) {
-          setMode('VPS');
-          setVpsUrl(base);
-        } else {
-          setMode('LAN');
-          setLanUrl(base);
-        }
-        if (query && query.includes('token=')) {
-          const tokenParam = new URLSearchParams(query).get('token');
-          if (tokenParam) setPairingToken(tokenParam);
-        }
-      } else {
-        setLanUrl(`http://${raw}`);
-      }
-    } catch {
-      Alert.alert('Invalid QR', 'Could not parse pairing QR. Please enter IP manually.');
-    }
-  };
+  const connectAndPair = async ({
+    nextMode = mode,
+    nextLanUrl = lanUrl,
+    nextVpsUrl = vpsUrl,
+    nextToken = pairingToken,
+    nextShopName = shopName,
+  } = {}) => {
+    const cleanLan = String(nextLanUrl || '').trim();
+    const cleanVps = String(nextVpsUrl || '').trim();
+    const primaryUrl = nextMode === 'VPS' ? cleanVps : cleanLan;
+    const fallbackUrl = nextMode === 'VPS' ? cleanLan : cleanVps;
 
-  const handleSaveAndTest = async () => {
-    const targetUrl = mode === 'VPS' ? vpsUrl.trim() : lanUrl.trim();
-    if (!targetUrl || targetUrl === 'https://' || targetUrl === 'http://') {
+    if (!primaryUrl || primaryUrl === 'https://' || primaryUrl === 'http://') {
       Alert.alert('Required', 'Please enter a valid server URL.');
       return;
     }
 
     setTesting(true);
     try {
-      await pingServer(targetUrl);
+      const pingRes = await pingWithFallback(primaryUrl, fallbackUrl);
       const saved = await savePairingConfig({
-        mode,
-        lanUrl: lanUrl.trim(),
-        vpsUrl: vpsUrl.trim(),
-        activeUrl: targetUrl,
-        pairingToken: pairingToken.trim(),
-        shopName: shopName.trim() || 'CyclePro Shop',
+        mode: pingRes.mode,
+        lanUrl: cleanLan,
+        vpsUrl: cleanVps,
+        activeUrl: pingRes.activeUrl,
+        pairingToken: String(nextToken || '').trim(),
+        shopName: String(nextShopName || '').trim() || 'CyclePro Shop',
       });
       setApiBaseUrl(saved.activeUrl);
+
+      const tok = String(nextToken || '').trim();
+      if (tok && tok.split('.').length === 3) {
+        const deviceId = await getOrCreateDeviceId();
+        const authRes = await apiClient.post('/api/mobile/pairing-login', {
+          pairing_token: tok,
+          deviceName: `CyclePro Mobile (${Platform.OS}) - ${deviceId.slice(-6)}`,
+        });
+        const data = authRes.data;
+        const trueRole = String(data.role || data.user?.role || 'EMPLOYEE').toUpperCase();
+        await saveAuthSession({
+          token: data.token,
+          user: data.user,
+          shop: data.shop,
+          firm: data.firm,
+          role: trueRole,
+          deviceId,
+        });
+        await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        runFullSync().catch(() => {});
+        setPairedSession({
+          role: trueRole,
+          user: data.user,
+          shop: data.shop || { name: saved.shopName },
+        });
+        return;
+      }
+
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       Alert.alert('Paired Successfully', `Connected to ${saved.mode} server:\n${saved.activeUrl}`, [
         { text: 'Continue to Login', onPress: () => router.replace('/login') },
       ]);
-    } catch {
+    } catch (err) {
+      const apiErr = err?.response?.data?.error;
+      if (apiErr) {
+        Alert.alert('Pairing Failed', apiErr);
+        return;
+      }
       Alert.alert(
         'Connection Failed',
-        `Could not reach ${targetUrl}/api/mobile/ping.\n\nEnsure PC & phone are on the same Shop Wi-Fi (Option A) or check VPS URL (Option B).`,
+        `Could not reach ${primaryUrl}/api/mobile/ping.\n\nEnsure PC & phone are on the same Wi-Fi/hotspot or check Cloud VPS URL.`,
         [
           { text: 'Retry', style: 'cancel' },
           {
             text: 'Save Anyway (Offline)',
             onPress: async () => {
               const saved = await savePairingConfig({
-                mode,
-                lanUrl: lanUrl.trim(),
-                vpsUrl: vpsUrl.trim(),
-                activeUrl: targetUrl,
-                pairingToken: pairingToken.trim(),
-                shopName: shopName.trim() || 'CyclePro Shop',
+                mode: nextMode,
+                lanUrl: cleanLan,
+                vpsUrl: cleanVps,
+                activeUrl: primaryUrl,
+                pairingToken: String(nextToken || '').trim(),
+                shopName: String(nextShopName || '').trim() || 'CyclePro Shop',
               });
               setApiBaseUrl(saved.activeUrl);
               router.replace('/login');
@@ -125,6 +144,57 @@ export default function PairingScreen() {
     } finally {
       setTesting(false);
     }
+  };
+
+  const handleQrScanned = async ({ data }) => {
+    setScanningQr(false);
+    await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    const raw = String(data || '').trim();
+    try {
+      if (raw.startsWith('{')) {
+        const parsed = JSON.parse(raw);
+        const nextLan = parsed.url || lanUrl;
+        const nextVps = parsed.vpsUrl || vpsUrl;
+        const nextTok = parsed.token || '';
+        const nextShop = parsed.shopName || shopName;
+        const nextMode = parsed.mode === 'VPS' ? 'VPS' : 'LAN';
+        setLanUrl(nextLan);
+        setVpsUrl(nextVps);
+        setPairingToken(nextTok);
+        setShopName(nextShop);
+        setMode(nextMode);
+        await connectAndPair({
+          nextMode,
+          nextLanUrl: nextLan,
+          nextVpsUrl: nextVps,
+          nextToken: nextTok,
+          nextShopName: nextShop,
+        });
+      } else if (raw.startsWith('http://') || raw.startsWith('https://')) {
+        const [base, query] = raw.split('?');
+        const nextMode = raw.startsWith('https://') ? 'VPS' : 'LAN';
+        const nextTok = query && query.includes('token=') ? new URLSearchParams(query).get('token') || '' : '';
+        setMode(nextMode);
+        if (nextMode === 'VPS') setVpsUrl(base);
+        else setLanUrl(base);
+        if (nextTok) setPairingToken(nextTok);
+        await connectAndPair({
+          nextMode,
+          nextLanUrl: nextMode === 'LAN' ? base : lanUrl,
+          nextVpsUrl: nextMode === 'VPS' ? base : vpsUrl,
+          nextToken: nextTok,
+          nextShopName: shopName,
+        });
+      } else {
+        setLanUrl(`http://${raw}`);
+      }
+    } catch {
+      Alert.alert('Invalid QR', 'Could not parse pairing QR. Please enter IP manually.');
+    }
+  };
+
+  const handleSaveAndTest = async () => {
+    await connectAndPair();
   };
 
   const startQrScan = async () => {
@@ -154,6 +224,60 @@ export default function PairingScreen() {
           <Text style={styles.cancelScanText}>Cancel QR Scan</Text>
         </TouchableOpacity>
       </View>
+    );
+  }
+
+  if (pairedSession) {
+    const targetRoute = pairedSession.role === 'OWNER' ? '/(owner)' : '/(employee)';
+    return (
+      <KeyboardAvoidingView
+        style={{ flex: 1, backgroundColor: COLORS.surface }}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      >
+        <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+          <View style={[styles.card, SHADOW]}>
+            <Text style={styles.heading}>Paired &amp; Signed In!</Text>
+            <Text style={styles.sub}>
+              {pairedSession.shop?.name || 'CyclePro Shop'} • {pairedSession.role} mode
+            </Text>
+            <View style={[styles.field, { marginTop: 16 }]}>
+              <Text style={styles.label}>Set 4-Digit Offline PIN (Recommended)</Text>
+              <TextInput
+                style={styles.input}
+                value={offlinePinInput}
+                onChangeText={(v) => setOfflinePinInput(v.replace(/\D/g, '').slice(0, 4))}
+                keyboardType="number-pad"
+                maxLength={4}
+                secureTextEntry
+                placeholder="Enter 4-digit PIN (e.g. 1234)"
+                placeholderTextColor="#94a3b8"
+              />
+            </View>
+            <TouchableOpacity
+              style={styles.primaryBtn}
+              onPress={async () => {
+                if (!/^\d{4}$/.test(offlinePinInput)) {
+                  Alert.alert('Invalid PIN', 'Please enter a 4-digit numeric PIN or tap Skip.');
+                  return;
+                }
+                await saveOfflinePin(offlinePinInput, pairedSession.user?.id);
+                await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+                router.replace(targetRoute);
+              }}
+            >
+              <Text style={styles.primaryBtnText}>Save 4-Digit PIN &amp; Open App</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={{ marginTop: 12, alignItems: 'center', paddingVertical: 8 }}
+              onPress={() => router.replace(targetRoute)}
+            >
+              <Text style={{ color: COLORS.textMuted, fontWeight: '700', fontSize: 13 }}>
+                Skip PIN &amp; Open App
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
     );
   }
 

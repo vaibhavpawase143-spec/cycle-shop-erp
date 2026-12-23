@@ -229,6 +229,96 @@ test('getUnitByFrame masks cost/profit/supplier for EMPLOYEE and exposes for OWN
   }
 });
 
+test('generateRolePairingQr requires valid Owner password and issues role-scoped QR tokens', async () => {
+  const bcrypt = require('bcryptjs');
+  const pool = require('../src/db/pool');
+  const mobileController = require('../src/controllers/mobile.controller');
+  const origConnect = pool.connect;
+  const ownerHash = await bcrypt.hash('SecretPass123', 4);
+
+  pool.connect = async () => ({
+    async query(sql) {
+      const s = String(sql);
+      if (s === 'BEGIN' || s === 'COMMIT' || s === 'ROLLBACK' || s.includes('set_config')) return { rows: [] };
+      if (s.includes('FROM users')) return { rows: [{ id: 'u-owner', password_hash: ownerHash }] };
+      if (s.includes('FROM shops')) return { rows: [{ id: '00000000-0000-0000-0000-000000000001', shop_code: 'CYC-001', shop_name: 'Pawar Cycles' }] };
+      if (s.includes('FROM shop_settings')) return { rows: [{ offline_sync_config_json: { mobile_vps_url: 'https://api.pawarcycles.in' } }] };
+      return { rows: [] };
+    },
+    release() {},
+  });
+
+  try {
+    const badRes = mockRes();
+    await mobileController.generateRolePairingQr(
+      { user: { shop_id: '00000000-0000-0000-0000-000000000001', user_id: 'u-owner', role: 'OWNER' }, body: { owner_password: 'WrongPassword', role_scope: 'EMPLOYEE' } },
+      badRes
+    );
+    assert.equal(badRes.statusCode, 401);
+
+    const okRes = mockRes();
+    await mobileController.generateRolePairingQr(
+      { user: { shop_id: '00000000-0000-0000-0000-000000000001', user_id: 'u-owner', role: 'OWNER' }, body: { owner_password: 'SecretPass123', role_scope: 'EMPLOYEE' } },
+      okRes
+    );
+    assert.equal(okRes.statusCode, 200);
+    assert.equal(okRes.body.role_scope, 'EMPLOYEE');
+    assert.equal(okRes.body.qr_payload.roleScope, 'EMPLOYEE');
+    assert.equal(okRes.body.pairing_token.split('.').length, 3);
+  } finally {
+    pool.connect = origConnect;
+  }
+});
+
+test('pairingLogin exchanges EMPLOYEE QR token for EMPLOYEE JWT without escalating to OWNER', async () => {
+  const jwt = require('jsonwebtoken');
+  const pool = require('../src/db/pool');
+  const { JWT_SECRET } = require('../src/utils/jwtConfig');
+  const mobileController = require('../src/controllers/mobile.controller');
+  const origConnect = pool.connect;
+
+  pool.connect = async () => ({
+    async query(sql) {
+      const s = String(sql);
+      if (s === 'BEGIN' || s === 'COMMIT' || s === 'ROLLBACK' || s.includes('set_config')) return { rows: [] };
+      if (s.includes('FROM shops')) {
+        return { rows: [{ id: '00000000-0000-0000-0000-000000000001', code: 'CYC-001', name: 'Pawar Cycles', status: 'ACTIVE', owner_id: 'own-1', license_status: 'ACTIVE', max_devices: 5 }] };
+      }
+      if (s.includes('FROM users')) {
+        return { rows: [{ id: 'u-staff-1', full_name: 'Staff One', username: 'staff1', email: 'staff@example.com', phone: '9876543210', role_name: 'STAFF' }] };
+      }
+      if (s.includes('FROM firms')) {
+        return { rows: [{ id: 'firm-1', legal_name: 'Pawar Cycles' }] };
+      }
+      if (s.includes('COUNT(*)::int AS cnt FROM user_devices')) {
+        return { rows: [{ cnt: 0 }] };
+      }
+      return { rows: [] };
+    },
+    release() {},
+  });
+
+  try {
+    const pairingTok = jwt.sign(
+      { purpose: 'MOBILE_PAIRING', shop_id: '00000000-0000-0000-0000-000000000001', role_scope: 'EMPLOYEE' },
+      JWT_SECRET,
+      { expiresIn: '1h' }
+    );
+    const res = mockRes();
+    await mobileController.pairingLogin(
+      { body: { pairing_token: pairingTok, deviceName: 'Test Phone' }, headers: {}, ip: '192.168.59.22' },
+      res
+    );
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.role, 'EMPLOYEE');
+    const verified = jwt.verify(res.body.token, JWT_SECRET);
+    assert.equal(verified.role, 'EMPLOYEE');
+    assert.equal(verified.user_id, 'u-staff-1');
+  } finally {
+    pool.connect = origConnect;
+  }
+});
+
 test('JWT signing preserves role claim', () => {
   const token = jwt.sign({ user_id: 'u1', shop_id: '00000000-0000-0000-0000-000000000001', role: 'EMPLOYEE' }, JWT_SECRET);
   const decoded = jwt.verify(token, JWT_SECRET);
@@ -371,6 +461,96 @@ test('getPairingInfo returns LAN URLs, pairing token, mobile_vps_url and QR payl
     assert.equal(res.body.qr_payload.url, res.body.primary_lan_url);
     assert.equal(res.body.qr_payload.vpsUrl, 'https://api.pawarcycles.in');
     assert.equal(res.body.qr_payload.token, res.body.pairing_token);
+  } finally {
+    pool.connect = origConnect;
+  }
+});
+
+test('generateRolePairingQr requires valid Owner password and issues role-scoped QR tokens', async () => {
+  const bcrypt = require('bcryptjs');
+  const pool = require('../src/db/pool');
+  const mobileController = require('../src/controllers/mobile.controller');
+  const origConnect = pool.connect;
+  const ownerHash = await bcrypt.hash('SecretPass123', 4);
+
+  pool.connect = async () => ({
+    async query(sql) {
+      const s = String(sql);
+      if (s === 'BEGIN' || s === 'COMMIT' || s === 'ROLLBACK' || s.includes('set_config')) return { rows: [] };
+      if (s.includes('FROM users')) return { rows: [{ id: 'u-owner', password_hash: ownerHash }] };
+      if (s.includes('FROM shops')) return { rows: [{ id: '00000000-0000-0000-0000-000000000001', shop_code: 'CYC-001', shop_name: 'Pawar Cycles' }] };
+      if (s.includes('FROM shop_settings')) return { rows: [{ offline_sync_config_json: { mobile_vps_url: 'https://api.pawarcycles.in' } }] };
+      return { rows: [] };
+    },
+    release() {},
+  });
+
+  try {
+    const badRes = mockRes();
+    await mobileController.generateRolePairingQr(
+      { user: { shop_id: '00000000-0000-0000-0000-000000000001', user_id: 'u-owner', role: 'OWNER' }, body: { owner_password: 'WrongPassword', role_scope: 'EMPLOYEE' } },
+      badRes
+    );
+    assert.equal(badRes.statusCode, 401);
+
+    const okRes = mockRes();
+    await mobileController.generateRolePairingQr(
+      { user: { shop_id: '00000000-0000-0000-0000-000000000001', user_id: 'u-owner', role: 'OWNER' }, body: { owner_password: 'SecretPass123', role_scope: 'EMPLOYEE' } },
+      okRes
+    );
+    assert.equal(okRes.statusCode, 200);
+    assert.equal(okRes.body.role_scope, 'EMPLOYEE');
+    assert.equal(okRes.body.qr_payload.roleScope, 'EMPLOYEE');
+    assert.equal(okRes.body.pairing_token.split('.').length, 3);
+  } finally {
+    pool.connect = origConnect;
+  }
+});
+
+test('pairingLogin exchanges EMPLOYEE QR token for EMPLOYEE JWT without escalating to OWNER', async () => {
+  const jwt = require('jsonwebtoken');
+  const pool = require('../src/db/pool');
+  const { JWT_SECRET } = require('../src/utils/jwtConfig');
+  const mobileController = require('../src/controllers/mobile.controller');
+  const origConnect = pool.connect;
+
+  pool.connect = async () => ({
+    async query(sql) {
+      const s = String(sql);
+      if (s === 'BEGIN' || s === 'COMMIT' || s === 'ROLLBACK' || s.includes('set_config')) return { rows: [] };
+      if (s.includes('FROM shops')) {
+        return { rows: [{ id: '00000000-0000-0000-0000-000000000001', code: 'CYC-001', name: 'Pawar Cycles', status: 'ACTIVE', owner_id: 'own-1', license_status: 'ACTIVE', max_devices: 5 }] };
+      }
+      if (s.includes('FROM users')) {
+        return { rows: [{ id: 'u-staff-1', full_name: 'Staff One', username: 'staff1', email: 'staff@example.com', phone: '9876543210', role_name: 'STAFF' }] };
+      }
+      if (s.includes('FROM firms')) {
+        return { rows: [{ id: 'firm-1', legal_name: 'Pawar Cycles' }] };
+      }
+      if (s.includes('COUNT(*)::int AS cnt FROM user_devices')) {
+        return { rows: [{ cnt: 0 }] };
+      }
+      return { rows: [] };
+    },
+    release() {},
+  });
+
+  try {
+    const pairingTok = jwt.sign(
+      { purpose: 'MOBILE_PAIRING', shop_id: '00000000-0000-0000-0000-000000000001', role_scope: 'EMPLOYEE' },
+      JWT_SECRET,
+      { expiresIn: '1h' }
+    );
+    const res = mockRes();
+    await mobileController.pairingLogin(
+      { body: { pairing_token: pairingTok, deviceName: 'Test Phone' }, headers: {}, ip: '192.168.59.22' },
+      res
+    );
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.role, 'EMPLOYEE');
+    const verified = jwt.verify(res.body.token, JWT_SECRET);
+    assert.equal(verified.role, 'EMPLOYEE');
+    assert.equal(verified.user_id, 'u-staff-1');
   } finally {
     pool.connect = origConnect;
   }

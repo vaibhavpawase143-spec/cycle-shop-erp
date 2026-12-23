@@ -3,6 +3,7 @@ const { execFile } = require('child_process');
 const { withShopRls } = require('../middleware/authRls');
 const { recordAuditLog, enqueueSync } = require('../utils/auditLogger');
 const { getExistingTables, columnExists, getUserAccessContext } = require('../utils/schemaHelpers');
+const { sendBackupLinkedConfirmationEmail } = require('./emailOtp.service');
 const {
   DEFAULT_PRESET_TEMPLATES,
   normalizeTemplatePayload,
@@ -563,6 +564,35 @@ async function updateShopSection({ shopId, userId, section, payload, ipAddress, 
             updatedValue.shortcuts[key] = value;
           }
         }
+        if (updatedValue.hidden_sidebar_items !== undefined) {
+          if (!Array.isArray(updatedValue.hidden_sidebar_items)) {
+            throw createHttpError('hidden_sidebar_items must be an array of route paths', 400);
+          }
+          const PROTECTED_SIDEBAR_ROUTES = new Set(['/dashboard', '/settings', '/staff']);
+          updatedValue.hidden_sidebar_items = [
+            ...new Set(
+              updatedValue.hidden_sidebar_items
+                .map((route) => String(route || '').trim())
+                .filter((route) => route.startsWith('/') && route.length <= 64 && !PROTECTED_SIDEBAR_ROUTES.has(route))
+            ),
+          ].slice(0, 30);
+        }
+        if (incoming.backup_email !== undefined || incoming.backup_email_linked_at !== undefined) {
+          if (!access.isOwner) {
+            throw createHttpError('Forbidden: Only Shop Owner can link or clear backup email', 403);
+          }
+          const rawEmail = String(incoming.backup_email || '').trim().toLowerCase();
+          if (!rawEmail) {
+            updatedValue.backup_email = null;
+            updatedValue.backup_email_linked_at = null;
+          } else {
+            if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail) || rawEmail.length > 160) {
+              throw createHttpError('Please enter a valid backup email address', 400);
+            }
+            updatedValue.backup_email = rawEmail;
+            updatedValue.backup_email_linked_at = incoming.backup_email_linked_at || new Date().toISOString();
+          }
+        }
         await client.query(
           `UPDATE shops SET ux_preferences = $1::jsonb, updated_at = NOW() WHERE id = $2`,
           [JSON.stringify(updatedValue), shopId]
@@ -589,8 +619,32 @@ async function updateShopSection({ shopId, userId, section, payload, ipAddress, 
       });
 
       const settings = await ensureShopSettings(client, shopId);
+      let confirmationEmailResult = null;
+      const prevBackupEmail = String(current.ux_preferences?.backup_email || '').trim().toLowerCase();
+      const nextBackupEmail = section === 'ux_preferences' ? String(updatedValue?.backup_email || '').trim().toLowerCase() : '';
+      if (section === 'ux_preferences' && nextBackupEmail && nextBackupEmail !== prevBackupEmail) {
+        const shopMetaRes = await client.query(`SELECT name, code FROM shops WHERE id = $1 LIMIT 1`, [shopId]);
+        const shopRow = shopMetaRes.rows[0] || {};
+        confirmationEmailResult = await sendBackupLinkedConfirmationEmail({
+          toEmail: nextBackupEmail,
+          shopName: shopRow.name || 'CyclePro Shop',
+          shopCode: shopRow.code || 'SHOP',
+          linkedAt: updatedValue.backup_email_linked_at,
+        });
+        setImmediate(() => {
+          try {
+            const { runBackupAndDriveSyncForShop } = require('./vpsBackupSync.service');
+            runBackupAndDriveSyncForShop(shopId, 'EMAIL_LINKED', { force: true }).catch((err) => {
+              console.error('[settings] Immediate auto-backup on email link failed:', err.message);
+            });
+          } catch (err) {
+            console.error('[settings] Could not trigger auto-backup on email link:', err.message);
+          }
+        });
+      }
       return {
         section,
+        ...(confirmationEmailResult ? { confirmation_email: confirmationEmailResult } : {}),
         settings: {
           ...settings,
           custom_bill_fields: section === 'custom_bill_fields' ? updatedValue : current.custom_bill_fields || [],

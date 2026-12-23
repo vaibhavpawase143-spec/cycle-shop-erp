@@ -59,6 +59,10 @@
         "to": "docs/CyclePro_ERP_User_Manual.pdf"
       },
       {
+        "from": "apps/desktop-ui/public/videos/help",
+        "to": "videos/help"
+      },
+      {
         "from": "resources/postgres",
         "to": "postgres",
         "filter": [

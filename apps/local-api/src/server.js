@@ -49,17 +49,56 @@ const { resolveBundledHelpVideosDir } = require('./controllers/helpResources.con
 const app = express();
 const PORT = Number(process.env.PORT) || 5000;
 
+const configuredOrigins = new Set(
+  String(process.env.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((o) => o.trim().replace(/\/+$/, ''))
+    .filter(Boolean)
+);
+
+const LOCAL_OR_LAN_ORIGIN_RE =
+  /^(https?:\/\/(localhost|127\.0\.0\.1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})(:\d+)?|file:\/\/|capacitor:\/\/localhost|exp:\/\/.*)$/i;
+
+function isOriginAllowed(origin) {
+  if (!origin) return true;
+  const normalized = String(origin).trim().replace(/\/+$/, '');
+  if (configuredOrigins.has(normalized)) return true;
+  if (LOCAL_OR_LAN_ORIGIN_RE.test(normalized)) return true;
+  return false;
+}
+
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
-app.use(cors());
+app.use(
+  cors({
+    origin(origin, callback) {
+      if (isOriginAllowed(origin)) return callback(null, true);
+      return callback(new Error('Origin not allowed by CORS'));
+    },
+    credentials: true,
+  })
+);
 app.use(express.json({ limit: '15mb' }));
+
+const videoStaticOptions = {
+  acceptRanges: true,
+  setHeaders(res, filePath) {
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    const ext = path.extname(filePath).toLowerCase();
+    if (ext === '.mp4') res.setHeader('Content-Type', 'video/mp4');
+    else if (ext === '.webm') res.setHeader('Content-Type', 'video/webm');
+    else if (ext === '.ogg') res.setHeader('Content-Type', 'video/ogg');
+    else if (ext === '.mov') res.setHeader('Content-Type', 'video/quicktime');
+  },
+};
 
 fs.mkdirSync(getAvatarsDir(), { recursive: true });
 app.use('/uploads/avatars', express.static(getAvatarsDir()));
 fs.mkdirSync(getHelpVideosDir(), { recursive: true });
-app.use('/uploads/help-videos', express.static(getHelpVideosDir()));
+app.use('/uploads/help-videos', express.static(getHelpVideosDir(), videoStaticOptions));
 const bundledHelpVideosDir = resolveBundledHelpVideosDir();
 if (bundledHelpVideosDir && fs.existsSync(bundledHelpVideosDir)) {
-  app.use('/bundled-help-videos', express.static(bundledHelpVideosDir));
+  app.use('/bundled-help-videos', express.static(bundledHelpVideosDir, videoStaticOptions));
 }
 
 app.use('/api/auth', authRoutes);

@@ -19,6 +19,10 @@ const vpsSyncState = {
 
 let vpsSchedulerStarted = false;
 let reconnectCheckTimer = null;
+let driveBatchInFlight = false;
+const activeShopDriveLocks = new Set();
+const lastShopDriveRunAt = new Map();
+const DRIVE_DEDUP_COOLDOWN_MS = 5 * 60 * 1000;
 const STATE_FILE = path.join(getDataDir(), 'vps-backup-state.json');
 
 function persistVpsSyncState() {
@@ -190,6 +194,113 @@ async function retryPendingBackupWhenOnline() {
   }
 }
 
+async function runBackupAndDriveSyncForShop(shopId, triggerReason = 'AUTO_LINKED', { force = false } = {}) {
+  if (!shopId) return { skipped: true, reason: 'missing shopId' };
+  if (activeShopDriveLocks.has(shopId)) {
+    return { skipped: true, reason: 'shop sync already in progress' };
+  }
+  const prevMs = lastShopDriveRunAt.get(shopId) || 0;
+  if (!force && prevMs && Date.now() - prevMs < DRIVE_DEDUP_COOLDOWN_MS) {
+    return { skipped: true, reason: 'dedup cooldown active' };
+  }
+
+  activeShopDriveLocks.add(shopId);
+  try {
+    const shopMeta = await withShopRls(shopId, async (client) => {
+      const r = await client.query(
+        `SELECT s.id, s.code AS shop_code, s.name AS shop_name, s.account_type, s.gstin,
+                s.phone AS shop_phone, s.owner_email, s.ux_preferences, s.is_active, s.status,
+                o.full_name AS owner_name, o.phone AS owner_mobile, o.email AS owner_record_email,
+                l.plan_name, l.plan_type, l.status AS license_status,
+                COALESCE(l.expiry_date, l.trial_ends_at) AS license_expires_at
+         FROM shops s
+         LEFT JOIN owners o ON o.id = s.owner_id
+         LEFT JOIN LATERAL (
+           SELECT plan_name, plan_type, status, expiry_date, trial_ends_at
+           FROM licenses
+           WHERE shop_id = s.id
+           ORDER BY created_at DESC
+           LIMIT 1
+         ) l ON TRUE
+         WHERE s.id = $1
+         LIMIT 1`,
+        [shopId]
+      );
+      return r.rows[0] || null;
+    });
+
+    if (!shopMeta || !shopMeta.is_active || shopMeta.status !== 'ACTIVE') {
+      return { skipped: true, reason: 'shop inactive' };
+    }
+    const backupEmail = String(shopMeta.ux_preferences?.backup_email || '').trim();
+    if (!backupEmail) {
+      return { skipped: true, reason: 'backup_email not linked' };
+    }
+
+    const backupLog = await withShopRls(shopId, async (client) =>
+      performEncryptedBackupAndCloudUpload(client, {
+        shopId,
+        userId: null,
+        firmId: null,
+        backupType: 'AUTO_LOCAL',
+        triggerSource: 'AUTO_SCHEDULE',
+        ipAddress: '127.0.0.1',
+      })
+    );
+
+    const fileBuf = fs.readFileSync(backupLog.file_path);
+    const { storeVaultAndPushDriveWebhook } = require('../controllers/vpsVault.controller');
+    const vaultRes = await storeVaultAndPushDriveWebhook(shopMeta, fileBuf);
+    if (vaultRes.drive_webhook?.pushed && backupLog?.id) {
+      await withShopRls(shopId, (client) =>
+        client.query(
+          `UPDATE backup_logs
+           SET cloud_provider = 'GOOGLE_DRIVE', cloud_upload_status = 'UPLOADED', cloud_error = NULL
+           WHERE id = $1`,
+          [backupLog.id]
+        )
+      ).catch(() => {});
+    }
+    lastShopDriveRunAt.set(shopId, Date.now());
+    vpsSyncState.last_auto_backup_at = vaultRes.last_backup_at;
+    vpsSyncState.last_auto_backup_status = vaultRes.drive_webhook?.pushed ? 'DRIVE_SYNCED' : 'VAULT_SYNCED';
+    vpsSyncState.last_trigger = triggerReason;
+    vpsSyncState.last_error = vaultRes.drive_webhook?.error || null;
+    persistVpsSyncState();
+    return { ok: true, backup_id: backupLog.id, ...vaultRes };
+  } catch (err) {
+    console.error(`[vpsBackupSync] Auto backup/Drive sync failed for ${shopId}:`, err.message);
+    vpsSyncState.last_error = err.message;
+    persistVpsSyncState();
+    return { ok: false, error: err.message };
+  } finally {
+    activeShopDriveLocks.delete(shopId);
+  }
+}
+
+async function syncAllLinkedEmailShops(triggerReason = 'SCHEDULED_DRIVE_SYNC') {
+  if (driveBatchInFlight) return { skipped: true, reason: 'batch already running' };
+  driveBatchInFlight = true;
+  try {
+    const res = await pool.query(
+      `SELECT id
+       FROM shops
+       WHERE is_active = TRUE
+         AND status = 'ACTIVE'
+         AND COALESCE(ux_preferences->>'backup_email', '') <> ''`
+    );
+    for (const row of res.rows) {
+      await runBackupAndDriveSyncForShop(row.id, triggerReason);
+    }
+    return { ok: true, count: res.rows.length };
+  } catch (err) {
+    console.error('[vpsBackupSync] Linked-email Drive batch failed:', err.message);
+    return { ok: false, error: err.message };
+  } finally {
+    driveBatchInFlight = false;
+  }
+}
+
 function startVpsBackupScheduler() {
   if (vpsSchedulerStarted) return;
   vpsSchedulerStarted = true;
@@ -201,6 +312,9 @@ function startVpsBackupScheduler() {
   const timer = setInterval(() => {
     syncAllEligibleShopsVpsBackup(`SCHEDULED_${hours}H`).catch((err) => {
       console.warn('[vpsBackupSync] Scheduled backup failed:', err.message);
+    });
+    syncAllLinkedEmailShops(`SCHEDULED_DRIVE_${hours}H`).catch((err) => {
+      console.error('[vpsBackupSync] Scheduled Drive sync failed:', err.message);
     });
   }, intervalMs);
   if (typeof timer.unref === 'function') timer.unref();
@@ -224,6 +338,8 @@ function getVpsSyncStatus() {
 module.exports = {
   runAutoVpsBackupForShop,
   syncAllEligibleShopsVpsBackup,
+  runBackupAndDriveSyncForShop,
+  syncAllLinkedEmailShops,
   notifyOnlineReconnect,
   startVpsBackupScheduler,
   getVpsSyncStatus,

@@ -199,13 +199,50 @@ export function AppearancePanel({ strings }) {
   );
 }
 
+const SIDEBAR_VISIBILITY_OPTIONS = [
+  { to: '/dashboard', label: 'Dashboard', protected: true },
+  { to: '/sales/new', label: 'POS Billing (F2)' },
+  { to: '/sales', label: 'Sales & Invoices' },
+  { to: '/masters', label: 'Masters' },
+  { to: '/suppliers', label: 'Suppliers' },
+  { to: '/purchases', label: 'Purchases (F4)' },
+  { to: '/stock', label: 'Stock & Frame No.' },
+  { to: '/customers', label: 'Customers' },
+  { to: '/ledger', label: 'Ledger & Payments' },
+  { to: '/gst', label: 'GST & Accounting' },
+  { to: '/reports', label: 'Reports & Analytics' },
+  { to: '/firms', label: 'Firm Management' },
+  { to: '/staff', label: 'Staff & Roles', protected: true },
+  { to: '/sync', label: 'Offline Sync' },
+  { to: '/license', label: 'License & Plan' },
+  { to: '/security', label: 'Backup & Security' },
+  { to: '/help', label: 'Help & Video Guide' },
+  { to: '/profile', label: 'My Profile' },
+  { to: '/settings', label: 'Settings', protected: true },
+];
+
 export function ExperienceAudioPanel({ preferences, canManage, onSave, saving }) {
   const [form, setForm] = useState(preferences || {});
   const audio = form.audio || {};
   const shortcuts = form.shortcuts || {};
+  const hiddenSidebarItems = Array.isArray(form.hidden_sidebar_items) ? form.hidden_sidebar_items : [];
   const functionKeys = Array.from({ length: 12 }, (_, index) => `F${index + 1}`);
 
   useEffect(() => setForm(preferences || {}), [preferences]);
+
+  function toggleSidebarItem(route, isVisible) {
+    setForm((current) => {
+      const prev = Array.isArray(current.hidden_sidebar_items) ? current.hidden_sidebar_items : [];
+      const next = isVisible
+        ? prev.filter((item) => item !== route)
+        : [...new Set([...prev, route])];
+      return { ...current, hidden_sidebar_items: next };
+    });
+  }
+
+  function resetSidebarVisibility() {
+    setForm((current) => ({ ...current, hidden_sidebar_items: [] }));
+  }
 
   function updateAudio(key, value) {
     setForm((current) => ({
@@ -275,7 +312,53 @@ export function ExperienceAudioPanel({ preferences, canManage, onSave, saving })
             </label>
           ))}
         </div>
-        <button type="submit" disabled={!canManage || saving} className="mt-4 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">
+      </section>
+
+      <section className="rounded-xl border border-slate-200 bg-white p-5">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">Sidebar Visibility (Shop Owner)</h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Hide optional sidebar buttons to simplify navigation. Dashboard, Settings, and Staff &amp; Roles always stay visible.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={!canManage || hiddenSidebarItems.length === 0}
+            onClick={resetSidebarVisibility}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+          >
+            Reset to default
+          </button>
+        </div>
+        <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+          {SIDEBAR_VISIBILITY_OPTIONS.map((item) => {
+            const isHidden = !item.protected && hiddenSidebarItems.includes(item.to);
+            return (
+              <label
+                key={item.to}
+                className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+                  item.protected ? 'border-slate-200 bg-slate-50 text-slate-500' : 'border-slate-200 bg-white text-slate-800'
+                }`}
+              >
+                <span className="font-medium truncate">{item.label}</span>
+                {item.protected ? (
+                  <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 shrink-0">
+                    Required
+                  </span>
+                ) : (
+                  <input
+                    type="checkbox"
+                    disabled={!canManage}
+                    checked={!isHidden}
+                    onChange={(event) => toggleSidebarItem(item.to, event.target.checked)}
+                  />
+                )}
+              </label>
+            );
+          })}
+        </div>
+        <button type="submit" disabled={!canManage || saving} className="mt-4 rounded-lg bg-[#0F3D91] px-4 py-2 text-xs font-semibold text-white disabled:opacity-50 cursor-pointer">
           {saving ? 'Saving…' : 'Save Experience Settings'}
         </button>
       </section>
