@@ -71,6 +71,7 @@ const NAV_GROUPS = [
       { to: '/suppliers', label: 'Suppliers', icon: Truck },
       { to: '/purchases', label: 'Purchases (F4)', icon: ShoppingBag },
       { to: '/stock', label: 'Stock & Frame No.', icon: Boxes },
+      { to: '/spare-parts', label: 'Spare Parts', icon: Layers },
     ],
   },
   {

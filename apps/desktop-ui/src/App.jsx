@@ -10,6 +10,7 @@ import StaffManagementPage from './pages/StaffManagementPage';
 import MastersPage from './pages/MastersPage';
 import PurchasesPage from './pages/PurchasesPage';
 import StockPage from './pages/StockPage';
+import SparePartsPage from './pages/SparePartsPage';
 import SuppliersPage from './pages/SuppliersPage';
 import CustomersPage from './pages/CustomersPage';
 import SalesRegisterPage from './pages/SalesRegisterPage';
@@ -200,6 +201,14 @@ export default function App() {
         element={
           <ProtectedRoute>
             <CustomersPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/spare-parts"
+        element={
+          <ProtectedRoute>
+            <SparePartsPage />
           </ProtectedRoute>
         }
       />
