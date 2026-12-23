@@ -3,6 +3,7 @@ const { authenticateJwt } = require('../middleware/authRls');
 const { enforceActiveLicense } = require('../middleware/licenseGuard');
 const { enforceWritableFinancialYear } = require('../middleware/fyGuard');
 const { requireOwner } = require('../middleware/roleGuard');
+const { requireFeatureEntitlement } = require('../middleware/planEntitlementGuard');
 const {
   ping,
   getPairingInfo,
@@ -27,12 +28,12 @@ router.use(authenticateJwt);
 router.use(enforceActiveLicense);
 
 router.get('/pairing-info', requireOwner, getPairingInfo);
-router.post('/pairing-qr', requireOwner, generateRolePairingQr);
+router.post('/pairing-qr', requireOwner, requireFeatureEntitlement('mobile_app_enabled'), generateRolePairingQr);
 router.get('/devices', listDevices);
 router.post('/devices/revoke', requireOwner, revokeDevice);
 
-router.post('/sync/push', enforceWritableFinancialYear, syncPush);
-router.get('/sync/pull', syncPull);
+router.post('/sync/push', requireFeatureEntitlement('mobile_app_enabled'), enforceWritableFinancialYear, syncPush);
+router.get('/sync/pull', requireFeatureEntitlement('mobile_app_enabled'), syncPull);
 
 router.get('/conflicts', requireOwner, listConflicts);
 router.post('/conflicts/:id/resolve', requireOwner, resolveConflict);

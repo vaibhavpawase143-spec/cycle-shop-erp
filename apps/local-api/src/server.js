@@ -44,6 +44,8 @@ const systemRoutes = require('./routes/system.routes');
 const financialYearsRoutes = require('./routes/financialYears.routes');
 const bulkImportRoutes = require('./routes/bulkImport.routes');
 const mobileRoutes = require('./routes/mobile.routes');
+const sparePartsRoutes = require('./routes/spareParts.routes');
+const plansRoutes = require('./routes/plans.routes');
 const { resolveBundledHelpVideosDir } = require('./controllers/helpResources.controller');
 
 const app = express();
@@ -117,6 +119,8 @@ app.use('/api/sales', authenticateJwt, enforceActiveLicense, enforceWritableFina
 app.use('/api/ledger', authenticateJwt, enforceActiveLicense, enforceWritableFinancialYear, ledgerRoutes);
 app.use('/api/gst', authenticateJwt, enforceActiveLicense, enforceWritableFinancialYear, gstRoutes);
 app.use('/api/settings', authenticateJwt, enforceActiveLicense, enforceWritableFinancialYear, settingsRoutes);
+app.use('/api/spare-parts', authenticateJwt, enforceActiveLicense, enforceWritableFinancialYear, sparePartsRoutes);
+app.use('/api/plans', plansRoutes);
 app.use('/api/security', securityRoutes);
 app.use('/api/sync', syncRoutes);
 app.use('/api/licenses', licensesRoutes);
