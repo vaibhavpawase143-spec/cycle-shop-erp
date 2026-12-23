@@ -19,6 +19,7 @@ const {
   changeSuperAdminPassword,
 } = require('../controllers/superAdmin.controller');
 const { getSuperAdminVaultSummary } = require('../controllers/vpsVault.controller');
+const { updateShopPlan } = require('../controllers/plans.controller');
 const { avatarUploadMiddleware } = require('../utils/avatarUpload');
 
 const router = express.Router();
@@ -30,6 +31,7 @@ router.use(authenticateSuperAdmin);
 router.get('/overview', getOverview);
 router.get('/shops', listShops);
 router.patch('/shops/:id/status', updateShopStatus);
+router.put('/shops/:id/plan', updateShopPlan);
 router.get('/approvals', listApprovals);
 router.post('/approvals/:type/:id/decide', decideApproval);
 router.get('/license-keys', listLicenseKeys);

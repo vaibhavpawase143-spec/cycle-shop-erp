@@ -1,0 +1,30 @@
+const express = require('express');
+const { requireOwner } = require('../middleware/roleGuard');
+const { requireFeatureEntitlement } = require('../middleware/planEntitlementGuard');
+const { listSpareParts, createSparePart, splitPair, createSale } = require('../controllers/spareParts.controller');
+const {
+  createStocktake,
+  submitStocktake,
+  approveStocktake,
+  rejectStocktake,
+} = require('../controllers/sparePartsStocktake.controller');
+const { createReturn, listReturns } = require('../controllers/sparePartsReturns.controller');
+
+const router = express.Router();
+
+router.use(requireFeatureEntitlement('spare_parts_enabled'));
+
+router.get('/', listSpareParts);
+router.post('/', requireOwner, createSparePart);
+router.post('/:id/split-pair', splitPair);
+router.post('/sales', createSale);
+
+router.post('/stocktakes', createStocktake);
+router.post('/stocktakes/:id/submit', submitStocktake);
+router.post('/stocktakes/:id/approve', requireOwner, approveStocktake);
+router.post('/stocktakes/:id/reject', requireOwner, rejectStocktake);
+
+router.get('/returns', listReturns);
+router.post('/returns', createReturn);
+
+module.exports = router;
