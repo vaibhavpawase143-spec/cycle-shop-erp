@@ -2,7 +2,7 @@ const crypto = require('crypto');
 const { withShopRls } = require('../middleware/authRls');
 
 const MOBILE_REGEX = /^[6-9]\d{9}$/;
-const VALID_UNITS = new Set(['PC', 'PR']);
+const VALID_UNITS = new Set(['PC', 'PR', 'ST', 'UNIT']);
 
 function makeError(message, statusCode) {
   const err = new Error(message);
@@ -73,7 +73,7 @@ async function createSparePartsSale({ shopId, userId, firmId, role, payload }) {
       throw makeError(`Item ${i + 1}: valid spare_part_id and positive integer qty are required`, 400);
     }
     if (!VALID_UNITS.has(unitMode)) {
-      throw makeError(`Item ${i + 1}: unit_mode must be PC or PR`, 400);
+      throw makeError(`Item ${i + 1}: unit_mode must be PC, PR, ST, or UNIT`, 400);
     }
   }
 
@@ -150,8 +150,11 @@ async function createSparePartsSale({ shopId, userId, firmId, role, payload }) {
       if (part.unit_code === 'PR' && unitMode === 'PC' && !part.allow_pair_split) {
         throw makeError(`Pair splitting is disabled for ${part.sku}`, 400);
       }
+      if (part.unit_code !== 'PR' && unitMode === 'PR') {
+        throw makeError(`Cannot sell PR from ${part.unit_code} spare part ${part.sku}`, 400);
+      }
 
-      const deductBaseQty = unitMode === 'PR' ? qty * Number(part.pack_qty || 2) : qty;
+      const deductBaseQty = part.unit_code === 'PR' && unitMode === 'PR' ? qty * Number(part.pack_qty || 2) : qty;
       if (Number(part.stock_qty) < deductBaseQty) {
         throw makeError(`Insufficient stock for ${part.sku}`, 409);
       }

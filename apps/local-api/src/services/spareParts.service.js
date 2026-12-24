@@ -1,7 +1,7 @@
 const crypto = require('crypto');
 const { withShopRls } = require('../middleware/authRls');
 
-const VALID_UNITS = new Set(['PC', 'PR']);
+const VALID_UNITS = new Set(['PC', 'PR', 'ST', 'UNIT']);
 
 function makeError(message, statusCode) {
   const err = new Error(message);
@@ -62,7 +62,7 @@ async function createSparePart({ shopId, role, payload }) {
   const name = String(payload?.name || '').trim();
   const unitCode = String(payload?.unit_code || 'PC').trim().toUpperCase();
   if (!sku || !name) throw makeError('sku and name are required', 400);
-  if (!VALID_UNITS.has(unitCode)) throw makeError('unit_code must be PC or PR', 400);
+  if (!VALID_UNITS.has(unitCode)) throw makeError('unit_code must be PC, PR, ST, or UNIT', 400);
 
   const packQty = unitCode === 'PR' ? 2 : 1;
   const allowPairSplit = unitCode === 'PR' ? Boolean(payload?.allow_pair_split) : false;
@@ -112,7 +112,7 @@ async function splitPairOrIssue({ shopId, role, sparePartId, payload }) {
     throw makeError('qty must be a positive integer', 400);
   }
   if (!VALID_UNITS.has(unitMode)) {
-    throw makeError('unit_mode must be PC or PR', 400);
+    throw makeError('unit_mode must be PC, PR, ST, or UNIT', 400);
   }
 
   return withShopRls(shopId, async (client) => {
@@ -145,8 +145,11 @@ async function splitPairOrIssue({ shopId, role, sparePartId, payload }) {
     if (part.unit_code === 'PR' && unitMode === 'PC' && !part.allow_pair_split) {
       throw makeError('Pair splitting is disabled for this spare part', 400);
     }
+    if (part.unit_code !== 'PR' && unitMode === 'PR') {
+      throw makeError(`Cannot issue PR from ${part.unit_code} spare part`, 400);
+    }
 
-    const deductBaseQty = unitMode === 'PR' ? qty * Number(part.pack_qty || 2) : qty;
+    const deductBaseQty = part.unit_code === 'PR' && unitMode === 'PR' ? qty * Number(part.pack_qty || 2) : qty;
     if (Number(part.stock_qty) < deductBaseQty) {
       throw makeError(`Insufficient stock: available ${part.stock_qty}, requested ${deductBaseQty}`, 409);
     }
