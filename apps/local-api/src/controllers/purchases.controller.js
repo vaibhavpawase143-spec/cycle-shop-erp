@@ -315,6 +315,13 @@ async function createPurchase(req, res) {
       const prefix = firm.purchase_prefix || 'PUR-';
       const internalPurNo = `${prefix}${dateStamp}-${seq}`;
 
+      const shopRes = await client.query(
+        'SELECT code AS shop_code, name AS shop_name FROM shops WHERE id = $1',
+        [shopId]
+      );
+      const shopCode = shopRes.rows[0]?.shop_code || 'SHOP';
+      const shopName = shopRes.rows[0]?.shop_name || '';
+
       // Compute due_date = invoice_date + credit_days
       const dueDateObj = new Date(`${invDate}T00:00:00Z`);
       dueDateObj.setUTCDate(dueDateObj.getUTCDate() + creditDaysInt);
@@ -342,13 +349,10 @@ async function createPurchase(req, res) {
           : rawFrameNumbers.length > 0
             ? rawFrameNumbers.map((frame_number) => ({ frame_number }))
             : [];
-        const autoQuantity =
-          item.quantity !== undefined &&
-          Number(item.quantity) > 0 &&
-          (item.received_qty === undefined || Number(item.received_qty) > 0) &&
-          rawUnits.length === 0;
         const invoicedQty = Number(item.invoiced_qty ?? item.quantity) || 0;
         const receivedQty = Number(item.received_qty ?? item.quantity ?? rawUnits.length) || 0;
+        const isExplicitBulk = Boolean(item.is_bulk) || item.stock_mode === 'BULK';
+        const autoQuantity = rawUnits.length === 0 && receivedQty > 0 && !isExplicitBulk;
         const rate = Number(item.unit_price ?? item.purchase_rate) || 0;
         const discountPct = Number(item.discount_percent) || 0;
         const gstRate = Number(item.gst_rate) || 0;
@@ -368,33 +372,13 @@ async function createPurchase(req, res) {
             err.statusCode = 400;
             throw err;
           }
-          const variantRes = await client.query(
-            `SELECT COALESCE(v.sku_code, v.sku) AS sku_code, m.name AS model_name
-             FROM cycle_variants v
-             JOIN cycle_models m ON m.id = v.model_id
-             WHERE v.id = $1 AND v.shop_id = $2
-             LIMIT 1`,
-            [item.variant_id, shopId]
-          );
-          if (!variantRes.rows.length) {
-            const err = new Error('Selected purchase variant not found');
-            err.statusCode = 404;
-            throw err;
-          }
-          const frameNumbers = await generateSequentialFrames(
-            client,
-            shopId,
-            item.frame_prefix || variantRes.rows[0].sku_code || variantRes.rows[0].model_name,
-            receivedQty,
-            reservedFrameNumbers
-          );
-          units = frameNumbers.map((frame_number) => ({ frame_number }));
+          units = Array.from({ length: receivedQty }, () => ({}));
         }
         const isBulkNoFrames =
           rawUnits.length === 0 &&
           !autoQuantity &&
           receivedQty > 0 &&
-          (item.is_bulk || item.stock_mode === 'BULK' || item.quantity === undefined);
+          isExplicitBulk;
         if (!isBulkNoFrames && units.length !== receivedQty) {
           const err = new Error(
             `Expected ${receivedQty} frame number entries for received cycles, got ${units.length}`
@@ -402,13 +386,26 @@ async function createPurchase(req, res) {
           err.statusCode = 400;
           throw err;
         }
+        const missingFrameCount = units.filter((u) => !String(u.frame_number || '').trim()).length;
+        const frameGenerationReservations = new Set(reservedFrameNumbers);
+        for (const unit of units) {
+          const frameNumber = String(unit.frame_number || '').trim().toUpperCase();
+          if (frameNumber) frameGenerationReservations.add(frameNumber);
+        }
+        const generatedFrames = missingFrameCount
+          ? await generateSequentialFrames(
+              client,
+              shopId,
+              `CP-QR-${shopCode}`,
+              missingFrameCount,
+              frameGenerationReservations
+            )
+          : [];
+        let generatedFrameIndex = 0;
         for (const u of units) {
-          const frameNumber = String(u.frame_number || '').trim().toUpperCase();
-          if (!frameNumber) {
-            const err = new Error('Every received cycle unit must have a frame_number');
-            err.statusCode = 400;
-            throw err;
-          }
+          const suppliedFrameNumber = String(u.frame_number || '').trim().toUpperCase();
+          const isAutoSerial = u.is_auto_serial === true || !suppliedFrameNumber;
+          const frameNumber = suppliedFrameNumber || generatedFrames[generatedFrameIndex++];
           if (reservedFrameNumbers.has(frameNumber)) {
             const err = new Error(`Duplicate frame number in purchase: ${frameNumber}`);
             err.statusCode = 409;
@@ -416,7 +413,9 @@ async function createPurchase(req, res) {
             throw err;
           }
           reservedFrameNumbers.add(frameNumber);
+          u.id = crypto.randomUUID();
           u.frame_number = frameNumber;
+          u.is_auto_serial = isAutoSerial;
         }
         if (units.length > 0) {
           const existingFramesRes = await client.query(
@@ -564,12 +563,6 @@ async function createPurchase(req, res) {
 
       // 2. Insert Purchase Items & Cycle Units
       const createdUnits = [];
-      const shopRes = await client.query(
-        'SELECT code AS shop_code, name AS shop_name FROM shops WHERE id = $1',
-        [shopId]
-      );
-      const shopCode = shopRes.rows[0]?.shop_code || '';
-      const shopName = shopRes.rows[0]?.shop_name || '';
       for (const line of preparedItems) {
         const itemId = crypto.randomUUID();
         const variantRes = await client.query(
@@ -623,7 +616,6 @@ async function createPurchase(req, res) {
 
         const perUnitGst = line.invoicedQty > 0 ? line.lineGst / line.invoicedQty : 0;
         for (const u of line.units) {
-          const unitId = crypto.randomUUID();
           const unitRes = await client.query(
             `INSERT INTO cycle_units (
                id, shop_id, firm_id, variant_id, purchase_id, purchase_item_id,
@@ -631,7 +623,7 @@ async function createPurchase(req, res) {
                battery_no, charger_no, motor_no,
                battery_serial, charger_serial, motor_serial,
                purchase_price, gst_amount, transport_cost, fitting_cost, lock_bell_cost,
-               mrp, selling_price, status
+               mrp, selling_price, status, is_auto_serial
              )
              VALUES (
                $1, $2, $3, $4, $5, $6,
@@ -639,11 +631,11 @@ async function createPurchase(req, res) {
                $9, $10, $11,
                $9, $10, $11,
                $12, $13, $14, $15, $16,
-               $17, $18, 'AVAILABLE'
+               $17, $18, 'AVAILABLE', $19
              )
              RETURNING *`,
             [
-              unitId,
+              u.id,
               shopId,
               firm.id,
               line.variant_id,
@@ -661,11 +653,12 @@ async function createPurchase(req, res) {
               line.accPerUnit,
               Number(u.mrp) || Number(vInfo.mrp) || 0,
               Number(u.selling_price) || Number(vInfo.selling_price) || 0,
+              Boolean(u.is_auto_serial),
             ]
           );
           const unit = {
             ...unitRes.rows[0],
-            qr_payload: `CP|${shopCode}|${unitRes.rows[0].frame_number}`,
+            qr_payload: unitRes.rows[0].qr_payload || `CP|${shopCode}|${unitRes.rows[0].frame_number}`,
             shop_code: shopCode,
             shop_name: shopName,
             model_name: vInfo.model_name,
@@ -673,7 +666,7 @@ async function createPurchase(req, res) {
             size: vInfo.size,
             color: vInfo.color,
           };
-          await enqueueSync(client, shopId, 'cycle_units', unitId, 'INSERT', unitRes.rows[0]);
+          await enqueueSync(client, shopId, 'cycle_units', u.id, 'INSERT', unitRes.rows[0]);
           createdUnits.push(unit);
         }
       }

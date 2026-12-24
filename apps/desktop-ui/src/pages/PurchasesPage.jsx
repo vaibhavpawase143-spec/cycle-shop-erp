@@ -657,20 +657,9 @@ function PurchasesContent({ activeFirm }) {
                       </div>
                     </div>
                     {line.frame_entry_mode === 'auto' ? (
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                        <div>
-                          <label className="block text-[11px] text-slate-500 mb-0.5">Frame Prefix</label>
-                          <input
-                            type="text"
-                            required
-                            value={line.frame_prefix}
-                            onChange={(e) => updateLine(lIdx, { frame_prefix: e.target.value.toUpperCase() })}
-                            placeholder="HERO-26T-"
-                            className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white font-mono uppercase"
-                          />
-                        </div>
-                        <p className="self-end rounded-lg bg-white px-3 py-2 text-xs text-slate-600 border border-slate-200">
-                          {line.frame_prefix.replace(/-+$/g, '') || 'PREFIX'}-001 ... {line.frame_prefix.replace(/-+$/g, '') || 'PREFIX'}-{String(Number(line.received_qty) || 0).padStart(3, '0')}
+                      <div className="rounded-lg bg-white px-3 py-2 text-xs text-slate-600 border border-slate-200">
+                        <p>
+                          Blank frame numbers receive unique shop-scoped QR serials automatically.
                         </p>
                       </div>
                     ) : line.units.length > 0 && (
@@ -685,12 +674,11 @@ function PurchasesContent({ activeFirm }) {
                         <div key={uIdx} className="grid grid-cols-1 md:grid-cols-4 gap-2">
                           <input
                             type="text"
-                            required
                             value={u.frame_number}
                             onChange={(e) =>
                               updateUnitField(lIdx, uIdx, 'frame_number', e.target.value.toUpperCase())
                             }
-                            placeholder={tr('Frame No #{{number}} *', { number: uIdx + 1 })}
+                            placeholder={tr('Frame No #{{number}} (optional)', { number: uIdx + 1 })}
                             className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white uppercase font-mono"
                           />
                           {variant?.is_electric && (
