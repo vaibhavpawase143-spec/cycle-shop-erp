@@ -58,6 +58,8 @@ async function canViewCost(client, user) {
 async function listSuppliers(req, res) {
   const { shop_id: shopId } = req.user;
   const search = String(req.query.search || '').trim();
+  const typeFilter = String(req.query.type || '').trim().toUpperCase();
+  const validScopeFilter = ['CYCLE', 'SPARE_PARTS', 'BOTH'].includes(typeFilter) ? typeFilter : '';
 
   try {
     const suppliers = await withShopRls(shopId, async (client) => {
@@ -82,8 +84,13 @@ async function listSuppliers(req, res) {
              OR COALESCE(s.state, '') ILIKE '%' || $2 || '%'
              OR COALESCE(s.city, '') ILIKE '%' || $2 || '%'
            )
+           AND (
+             $3 = ''
+             OR ($3 = 'BOTH' AND COALESCE(s.supply_scope, 'CYCLE') = 'BOTH')
+             OR ($3 IN ('CYCLE', 'SPARE_PARTS') AND COALESCE(s.supply_scope, 'CYCLE') IN ($3, 'BOTH'))
+           )
          ORDER BY s.is_active DESC, s.name ASC, s.branch_name ASC`,
-        [shopId, search]
+        [shopId, search, validScopeFilter]
       );
       return r.rows;
     });
@@ -133,6 +140,8 @@ async function createSupplier(req, res) {
   const cleanName = norm.supplier_name;
   const cleanGstin = norm.gstin;
   const normalizedType = normalizeSupplierType(supplier_type);
+  const rawScope = String(body.supply_scope || '').trim().toUpperCase();
+  const supplyScope = ['CYCLE', 'SPARE_PARTS', 'BOTH'].includes(rawScope) ? rawScope : 'CYCLE';
   const cleanPhone = norm.mobile || null;
   const cleanBank = {
     bank_name: norm.bank_name,
@@ -151,14 +160,14 @@ async function createSupplier(req, res) {
     const supplier = await withShopRls(shopId, async (client) => {
       const r = await client.query(
         `INSERT INTO suppliers (
-           id, shop_id, parent_supplier_id, name, supplier_name, branch_name, supplier_type,
+           id, shop_id, parent_supplier_id, name, supplier_name, branch_name, supplier_type, supply_scope,
            gstin, pan, msme_udyam_no, state, city,
            phone, mobile, email, address, credit_days,
            bank_name, account_no, ifsc_code, upi_id, bank_details_json,
            opening_balance, current_balance, is_active
          )
          VALUES (
-           $1, $2, $3, $4, $4, $5, $6,
+           $1, $2, $3, $4, $4, $5, $6, $22,
            $7, $8, $9, $10, $11,
            $12, $12, $13, $14, $15,
            $16, $17, $18, $19, $21::jsonb,
@@ -187,6 +196,7 @@ async function createSupplier(req, res) {
           cleanBank.upi_id,
           openBal.toFixed(2),
           JSON.stringify(cleanBank),
+          supplyScope,
         ]
       );
 

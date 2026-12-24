@@ -9,6 +9,7 @@ const {
   rejectStocktake,
 } = require('../controllers/sparePartsStocktake.controller');
 const { createReturn, listReturns } = require('../controllers/sparePartsReturns.controller');
+const { createGrn, listGrns, getGrnById } = require('../controllers/sparePartsGrn.controller');
 
 const router = express.Router();
 
@@ -26,5 +27,9 @@ router.post('/stocktakes/:id/reject', requireOwner, rejectStocktake);
 
 router.get('/returns', listReturns);
 router.post('/returns', createReturn);
+
+router.get('/grns', listGrns);
+router.get('/grns/:id', getGrnById);
+router.post('/grns', requireOwner, createGrn);
 
 module.exports = router;
