@@ -555,3 +555,73 @@ test('pairingLogin exchanges EMPLOYEE QR token for EMPLOYEE JWT without escalati
     pool.connect = origConnect;
   }
 });
+
+test('authenticateJwt immediately rejects revoked or missing mobile device_id with 401 DEVICE_REVOKED and leaves desktop JWT untouched', async () => {
+  const pool = require('../src/db/pool');
+  const { authenticateJwt } = require('../src/middleware/authRls');
+  const origConnect = pool.connect;
+  const shopId = '00000000-0000-0000-0000-000000000001';
+  const activeDevId = '11111111-1111-4111-8111-111111111111';
+  const revokedDevId = '22222222-2222-4222-8222-222222222222';
+  const missingDevId = '33333333-3333-4333-8333-333333333333';
+
+  pool.connect = async () => ({
+    async query(sql, params = []) {
+      const s = String(sql);
+      if (s === 'BEGIN' || s === 'COMMIT' || s === 'ROLLBACK' || s.includes('set_config')) return { rows: [] };
+      if (s.includes('SELECT is_active FROM user_devices')) {
+        if (params[1] === activeDevId) return { rows: [{ is_active: true }] };
+        if (params[1] === revokedDevId) return { rows: [{ is_active: false }] };
+        return { rows: [] };
+      }
+      return { rows: [] };
+    },
+    release() {},
+  });
+
+  try {
+    // 1. Desktop JWT without device_id passes straight through
+    const desktopTok = jwt.sign({ user_id: 'u-desk', shop_id: shopId, role: 'OWNER' }, JWT_SECRET);
+    const deskRes = mockRes();
+    let deskNext = false;
+    await authenticateJwt({ headers: { authorization: `Bearer ${desktopTok}` } }, deskRes, () => { deskNext = true; });
+    assert.equal(deskNext, true);
+
+    // 2. Active mobile device_id JWT passes
+    const activeTok = jwt.sign({ user_id: 'u-mob', shop_id: shopId, role: 'EMPLOYEE', device_id: activeDevId }, JWT_SECRET);
+    const actRes = mockRes();
+    let actNext = false;
+    await authenticateJwt({ headers: { authorization: `Bearer ${activeTok}` } }, actRes, () => { actNext = true; });
+    assert.equal(actNext, true);
+    assert.equal(actRes.statusCode, 200);
+
+    // 3. Revoked mobile device_id JWT returns 401 DEVICE_REVOKED
+    const revTok = jwt.sign({ user_id: 'u-mob', shop_id: shopId, role: 'EMPLOYEE', device_id: revokedDevId }, JWT_SECRET);
+    const revRes = mockRes();
+    let revNext = false;
+    await authenticateJwt({ headers: { authorization: `Bearer ${revTok}` } }, revRes, () => { revNext = true; });
+    assert.equal(revNext, false);
+    assert.equal(revRes.statusCode, 401);
+    assert.equal(revRes.body.code, 'DEVICE_REVOKED');
+
+    // 4. Missing mobile device_id row returns 401 DEVICE_REVOKED
+    const missTok = jwt.sign({ user_id: 'u-mob', shop_id: shopId, role: 'OWNER', device_id: missingDevId }, JWT_SECRET);
+    const missRes = mockRes();
+    let missNext = false;
+    await authenticateJwt({ headers: { authorization: `Bearer ${missTok}` } }, missRes, () => { missNext = true; });
+    assert.equal(missNext, false);
+    assert.equal(missRes.statusCode, 401);
+    assert.equal(missRes.body.code, 'DEVICE_REVOKED');
+
+    // 5. Malformed non-UUID device_id returns 401 DEVICE_REVOKED
+    const badTok = jwt.sign({ user_id: 'u-mob', shop_id: shopId, role: 'OWNER', device_id: 'not-a-uuid' }, JWT_SECRET);
+    const badRes = mockRes();
+    let badNext = false;
+    await authenticateJwt({ headers: { authorization: `Bearer ${badTok}` } }, badRes, () => { badNext = true; });
+    assert.equal(badNext, false);
+    assert.equal(badRes.statusCode, 401);
+    assert.equal(badRes.body.code, 'DEVICE_REVOKED');
+  } finally {
+    pool.connect = origConnect;
+  }
+});

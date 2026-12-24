@@ -15,6 +15,7 @@ const {
   syncPull,
   listConflicts,
   resolveConflict,
+  getOwnerOverview,
 } = require('../controllers/mobile.controller');
 
 const router = express.Router();
@@ -37,5 +38,8 @@ router.get('/sync/pull', requireFeatureEntitlement('mobile_app_enabled'), syncPu
 
 router.get('/conflicts', requireOwner, listConflicts);
 router.post('/conflicts/:id/resolve', requireOwner, resolveConflict);
+
+router.get('/owner/overview', requireOwner, getOwnerOverview);
+router.get('/owner/ledger', requireOwner, getOwnerOverview);
 
 module.exports = router;

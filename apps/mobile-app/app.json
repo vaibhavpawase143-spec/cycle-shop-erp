@@ -37,6 +37,14 @@
       "expo-sqlite",
       "expo-secure-store",
       [
+        "expo-font",
+        {
+          "fonts": [
+            "./assets/fonts/ionicons.ttf"
+          ]
+        }
+      ],
+      [
         "expo-camera",
         {
           "cameraPermission": "Allow CyclePro ERP to access your camera to scan frame QR codes and barcodes."

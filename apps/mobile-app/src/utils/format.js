@@ -1,3 +1,4 @@
+import { Share } from 'react-native';
 import * as Linking from 'expo-linking';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
@@ -16,6 +17,43 @@ export function formatShortDate(dateStr) {
   const d = new Date(dateStr);
   if (Number.isNaN(d.getTime())) return String(dateStr);
   return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+}
+
+export function getLocalDateStr(dateInput = new Date()) {
+  if (typeof dateInput === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateInput.trim())) {
+    return dateInput.trim();
+  }
+  const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
+  if (Number.isNaN(d.getTime())) return '';
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function matchesPeriod(dateInput, period = 'today') {
+  if (!period || period === 'all') return true;
+  const ds = getLocalDateStr(dateInput);
+  if (!ds) return false;
+  const todayStr = getLocalDateStr(new Date());
+  if (period === 'today') return ds === todayStr;
+
+  const [ty, tm, td] = todayStr.split('-').map(Number);
+  const [dy, dm, dd] = ds.split('-').map(Number);
+  const todayUtc = Date.UTC(ty, tm - 1, td);
+  const rowUtc = Date.UTC(dy, dm - 1, dd);
+  const diffDays = Math.floor((todayUtc - rowUtc) / 86400000);
+  if (diffDays < 0) return diffDays === -1; // tolerate minor TZ skew
+  if (period === 'week') return diffDays <= 6;
+  if (period === 'month') return diffDays <= 29;
+  return true;
+}
+
+export function formatPeriodLabel(period = 'today') {
+  if (period === 'week') return 'Weekly (7D)';
+  if (period === 'month') return 'Monthly (30D)';
+  if (period === 'all') return 'All Time';
+  return 'Today';
 }
 
 export function formatMinutesAgo(isoStr) {
@@ -137,4 +175,52 @@ export async function shareReceiptPdf({ invoiceNo, shopName, customerName, items
     await Sharing.shareAsync(uri, { mimeType: 'application/pdf', dialogTitle: `Receipt ${invoiceNo}` });
   }
   return uri;
+}
+
+/**
+ * Formats low-stock variants (bulk_qty <= 2) / damaged/returned units for Supplier reorder.
+ * Strictly NEVER includes purchase_price, landing_cost, or profit.
+ */
+export async function shareLowStockList({ variants = [], units = [], shopName = 'CyclePro Shop' }) {
+  const lowVars = variants.filter((v) => Number(v.bulk_qty || 0) <= 2);
+  const flaggedUnits = units.filter((u) => ['DAMAGED', 'RETURNED', 'REPAIR'].includes(String(u.status || '').toUpperCase()));
+
+  const lines = [
+    `*${shopName} — Low Stock & Reorder List*`,
+    `Date: ${formatShortDate(new Date().toISOString())}`,
+    '------------------------',
+  ];
+
+  if (lowVars.length > 0) {
+    lines.push('*Low Stock Models (Qty <= 2):*');
+    lowVars.slice(0, 30).forEach((v, idx) => {
+      const title = [v.brand_name, v.model_name].filter(Boolean).join(' ').trim() || v.sku || 'Cycle';
+      const spec = [v.size, v.color].filter(Boolean).join(' / ');
+      lines.push(`${idx + 1}. ${title}${spec ? ` (${spec})` : ''} — Qty: ${Number(v.bulk_qty || 0)}`);
+    });
+  }
+
+  if (flaggedUnits.length > 0) {
+    lines.push('');
+    lines.push('*Damaged / Returned Units:*');
+    flaggedUnits.slice(0, 20).forEach((u, idx) => {
+      const title = [u.brand_name, u.model_name].filter(Boolean).join(' ').trim() || 'Cycle';
+      lines.push(`${idx + 1}. ${title} • ${u.frame_number} (${u.status})`);
+    });
+  }
+
+  if (lowVars.length === 0 && flaggedUnits.length === 0) {
+    lines.push('All models are sufficiently stocked right now.');
+  } else {
+    lines.push('------------------------');
+    lines.push('Please confirm availability & dispatch timeline.');
+  }
+
+  const message = lines.join('\n');
+  try {
+    await Share.share({ message, title: 'Low Stock List' });
+  } catch {
+    await Linking.openURL(`https://wa.me/?text=${encodeURIComponent(message)}`);
+  }
+  return message;
 }

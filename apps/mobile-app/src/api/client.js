@@ -2,6 +2,12 @@ import axios from 'axios';
 import { getAuthSession, getOrCreateDeviceId, getPairingConfig } from '../storage/secure';
 
 let currentBaseUrl = '';
+let onDeviceRevokedHandler = null;
+let lastRevokedNotifyTs = 0;
+
+export function setOnDeviceRevokedHandler(fn) {
+  onDeviceRevokedHandler = typeof fn === 'function' ? fn : null;
+}
 
 export const apiClient = axios.create({
   timeout: 12000,
@@ -66,7 +72,24 @@ apiClient.interceptors.response.use(
       error.friendlyMessage = error.response.data?.error || '403 Forbidden: Owner access required';
     } else if (error.response.status === 401) {
       error.isUnauthorized = true;
-      error.friendlyMessage = error.response.data?.error || 'Session expired. Please log in again.';
+      const errCode = error.response.data?.code || '';
+      if (errCode === 'DEVICE_REVOKED') {
+        error.isDeviceRevoked = true;
+        error.friendlyMessage =
+          error.response.data?.error ||
+          'This device was revoked by the Shop Owner. Please re-pair.';
+        const now = Date.now();
+        if (onDeviceRevokedHandler && now - lastRevokedNotifyTs > 2500) {
+          lastRevokedNotifyTs = now;
+          try {
+            onDeviceRevokedHandler(error.friendlyMessage);
+          } catch {
+            // ignore handler errors
+          }
+        }
+      } else {
+        error.friendlyMessage = error.response.data?.error || 'Session expired. Please log in again.';
+      }
     } else {
       error.friendlyMessage = error.response.data?.error || error.message || 'Request failed';
     }

@@ -5,6 +5,7 @@ const KEYS = {
   SESSION: 'cyclepro_auth_session',
   PIN: 'cyclepro_offline_pin',
   DEVICE_ID: 'cyclepro_device_id',
+  LANGUAGE: 'cyclepro_ui_lang',
 };
 
 export async function getPairingConfig() {
@@ -18,6 +19,14 @@ export async function getPairingConfig() {
 }
 
 export async function savePairingConfig(config) {
+  const existing = await getPairingConfig();
+  const rawRole =
+    config.pairedRole !== undefined
+      ? config.pairedRole
+      : existing?.pairedRole || '';
+  const pairedRole = ['OWNER', 'EMPLOYEE'].includes(String(rawRole || '').toUpperCase())
+    ? String(rawRole).toUpperCase()
+    : '';
   const normalized = {
     mode: config.mode === 'VPS' ? 'VPS' : 'LAN',
     lanUrl: String(config.lanUrl || '').trim().replace(/\/+$/, ''),
@@ -29,10 +38,15 @@ export async function savePairingConfig(config) {
       .replace(/\/+$/, ''),
     pairingToken: config.pairingToken || '',
     shopName: config.shopName || 'CyclePro Shop',
+    pairedRole,
     updatedAt: new Date().toISOString(),
   };
   await SecureStore.setItemAsync(KEYS.PAIRING, JSON.stringify(normalized));
   return normalized;
+}
+
+export async function clearOfflinePin() {
+  await SecureStore.deleteItemAsync(KEYS.PIN);
 }
 
 export async function getAuthSession() {
@@ -74,4 +88,19 @@ export async function getOrCreateDeviceId() {
     await SecureStore.setItemAsync(KEYS.DEVICE_ID, id);
   }
   return id;
+}
+
+export async function getSavedLanguage() {
+  try {
+    const val = await SecureStore.getItemAsync(KEYS.LANGUAGE);
+    return val === 'MR' ? 'MR' : 'EN';
+  } catch {
+    return 'EN';
+  }
+}
+
+export async function saveLanguage(lang) {
+  const clean = lang === 'MR' ? 'MR' : 'EN';
+  await SecureStore.setItemAsync(KEYS.LANGUAGE, clean);
+  return clean;
 }

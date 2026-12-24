@@ -58,12 +58,14 @@ async function getPairingInfo(req, res) {
   const port = Number(process.env.PORT) || 5000;
   try {
     const shopMeta = await withShopRls(shopId, async (client) => {
-      const [sRes, ssRes] = await Promise.all([
-        client.query(`SELECT id, code AS shop_code, name AS shop_name FROM shops WHERE id = $1 LIMIT 1`, [
-          shopId,
-        ]),
-        client.query(`SELECT offline_sync_config_json FROM shop_settings WHERE shop_id = $1 LIMIT 1`, [shopId]),
-      ]);
+      const sRes = await client.query(
+        `SELECT id, code AS shop_code, name AS shop_name FROM shops WHERE id = $1 LIMIT 1`,
+        [shopId]
+      );
+      const ssRes = await client.query(
+        `SELECT offline_sync_config_json FROM shop_settings WHERE shop_id = $1 LIMIT 1`,
+        [shopId]
+      );
       return {
         shop: sRes.rows[0] || { id: shopId, shop_code: '', shop_name: 'CyclePro Shop' },
         mobile_vps_url: String(ssRes.rows[0]?.offline_sync_config_json?.mobile_vps_url || '').trim(),
@@ -117,11 +119,18 @@ async function generateRolePairingQr(req, res) {
 
   try {
     const meta = await withShopRls(shopId, async (client) => {
-      const [uRes, sRes, ssRes] = await Promise.all([
-        client.query(`SELECT id, password_hash FROM users WHERE shop_id = $1 AND id = $2 LIMIT 1`, [shopId, userId]),
-        client.query(`SELECT id, code AS shop_code, name AS shop_name FROM shops WHERE id = $1 LIMIT 1`, [shopId]),
-        client.query(`SELECT offline_sync_config_json FROM shop_settings WHERE shop_id = $1 LIMIT 1`, [shopId]),
-      ]);
+      const uRes = await client.query(
+        `SELECT id, password_hash FROM users WHERE shop_id = $1 AND id = $2 LIMIT 1`,
+        [shopId, userId]
+      );
+      const sRes = await client.query(
+        `SELECT id, code AS shop_code, name AS shop_name FROM shops WHERE id = $1 LIMIT 1`,
+        [shopId]
+      );
+      const ssRes = await client.query(
+        `SELECT offline_sync_config_json FROM shop_settings WHERE shop_id = $1 LIMIT 1`,
+        [shopId]
+      );
       const userRow = uRes.rows[0];
       if (!userRow || !userRow.password_hash) {
         const err = new Error('Owner user account not found');
@@ -171,6 +180,7 @@ async function generateRolePairingQr(req, res) {
         shopId,
         shopName: meta.shop.shop_name || 'CyclePro Shop',
         roleScope,
+        pairedRole: roleScope,
       },
     });
   } catch (err) {
@@ -264,29 +274,41 @@ async function pairingLogin(req, res) {
       );
       const firmRow = fRes.rows[0] || null;
 
+      let deviceId = null;
       const existingDevRes = await client.query(
-        `SELECT id FROM user_devices WHERE shop_id = $1 AND user_id = $2 AND device_name = $3 AND is_active = TRUE LIMIT 1`,
-        [shopId, userRow.id, deviceName]
+        `SELECT id FROM user_devices
+         WHERE shop_id = $1 AND LOWER(COALESCE(device_name, '')) = LOWER($2)
+         ORDER BY is_active DESC, last_login_at DESC
+         LIMIT 1`,
+        [shopId, deviceName]
       );
       if (existingDevRes.rows.length > 0) {
-        await client.query(`UPDATE user_devices SET last_login_at = NOW(), ip_address = $1 WHERE id = $2`, [
-          ipAddress,
-          existingDevRes.rows[0].id,
-        ]);
+        deviceId = existingDevRes.rows[0].id;
+        await client.query(
+          `UPDATE user_devices
+           SET user_id = $1, is_active = TRUE, logged_out_at = NULL, last_login_at = NOW(), ip_address = $2, user_agent = $3
+           WHERE id = $4`,
+          [userRow.id, ipAddress, userAgent, deviceId]
+        );
       } else {
         const activeDevRes = await client.query(
-          `SELECT COUNT(*)::int AS cnt FROM user_devices WHERE shop_id = $1 AND is_active = TRUE`,
+          `SELECT COUNT(*)::int AS cnt
+           FROM user_devices
+           WHERE shop_id = $1
+             AND is_active = TRUE
+             AND LOWER(COALESCE(device_name, '')) NOT LIKE 'desktop%'`,
           [shopId]
         );
         if ((activeDevRes.rows[0]?.cnt || 0) >= shopRow.max_devices) {
-          const err = new Error(`Device limit reached (${shopRow.max_devices} active devices max).`);
+          const err = new Error(`Device limit reached (${shopRow.max_devices} active mobile devices max). Revoke an old device first.`);
           err.statusCode = 403;
           throw err;
         }
+        deviceId = crypto.randomUUID();
         await client.query(
           `INSERT INTO user_devices (id, user_id, shop_id, device_name, user_agent, ip_address, last_login_at)
            VALUES ($1, $2, $3, $4, $5, $6, NOW())`,
-          [crypto.randomUUID(), userRow.id, shopId, deviceName, userAgent, ipAddress]
+          [deviceId, userRow.id, shopId, deviceName, userAgent, ipAddress]
         );
       }
 
@@ -297,6 +319,7 @@ async function pairingLogin(req, res) {
           shop_id: shopId,
           firm_id: firmRow?.id || null,
           role: sessionRole,
+          device_id: deviceId,
         },
         JWT_SECRET,
         { expiresIn: '30d' }
@@ -305,6 +328,7 @@ async function pairingLogin(req, res) {
       return {
         token,
         role: sessionRole,
+        device_id: deviceId,
         user: {
           id: userRow.id,
           full_name: userRow.full_name,
@@ -622,7 +646,30 @@ async function syncPush(req, res) {
             else if (m === 'CARD') sp.card += amt;
             else if (m === 'BANK' || m === 'BANK_TRANSFER') sp.bank += amt;
           }
-          salePayload.split_payments = sp;
+          salePayload.split_payments = {
+            ...sp,
+            cash_amount: sp.cash,
+            upi_amount: sp.upi,
+            bank_amount: sp.bank,
+            card_amount: sp.card,
+          };
+        } else if (salePayload.split_payments && typeof salePayload.split_payments === 'object') {
+          const sp = salePayload.split_payments;
+          const cash = Number(sp.cash_amount ?? sp.cash ?? 0);
+          const upi = Number(sp.upi_amount ?? sp.upi ?? 0);
+          const bank = Number(sp.bank_amount ?? sp.bank ?? 0);
+          const card = Number(sp.card_amount ?? sp.card ?? 0);
+          salePayload.split_payments = {
+            ...sp,
+            cash,
+            upi,
+            bank,
+            card,
+            cash_amount: cash,
+            upi_amount: upi,
+            bank_amount: bank,
+            card_amount: card,
+          };
         }
         const saleOut = await salesService.createSalesInvoice({
           shopId,
@@ -772,10 +819,19 @@ async function syncPull(req, res) {
   try {
     const payload = await withShopRls(shopId, async (client) => {
       const unitsRes = await client.query(
-        `SELECT cu.*,
+        `SELECT cu.id,
+                cu.variant_id,
+                cu.frame_number,
+                cu.qr_payload,
                 COALESCE(cu.battery_no, cu.battery_serial) AS battery_no,
                 COALESCE(cu.charger_no, cu.charger_serial) AS charger_no,
                 COALESCE(cu.motor_no, cu.motor_serial) AS motor_no,
+                cu.mrp,
+                cu.selling_price,
+                cu.purchase_price,
+                cu.landing_cost,
+                cu.status,
+                COALESCE(cu.updated_at, cu.created_at) AS updated_at,
                 COALESCE(v.sku_code, v.sku) AS sku,
                 COALESCE(v.size, v.wheel_size, m.variant_size) AS size,
                 COALESCE(v.color, m.variant_color) AS color,
@@ -790,8 +846,8 @@ async function syncPull(req, res) {
          JOIN cycle_models m ON m.id = v.model_id
          JOIN brands b ON b.id = m.brand_id
          WHERE cu.shop_id = $1
-           AND ($2::timestamptz IS NULL OR cu.updated_at >= $2::timestamptz)
-         ORDER BY cu.updated_at DESC
+           AND ($2::timestamptz IS NULL OR COALESCE(cu.updated_at, cu.created_at) >= $2::timestamptz)
+         ORDER BY COALESCE(cu.updated_at, cu.created_at) DESC
          LIMIT 1000`,
         [shopId, sinceDate]
       );
@@ -806,7 +862,7 @@ async function syncPull(req, res) {
          JOIN cycle_models m ON m.id = v.model_id
          JOIN brands b ON b.id = m.brand_id
          WHERE v.shop_id = $1 AND v.is_active = TRUE
-           AND ($2::timestamptz IS NULL OR v.updated_at >= $2::timestamptz)
+           AND ($2::timestamptz IS NULL OR COALESCE(v.updated_at, v.created_at) >= $2::timestamptz)
          ORDER BY m.name ASC`,
         [shopId, sinceDate]
       );
@@ -838,8 +894,8 @@ async function syncPull(req, res) {
                 ), 0) AS ageing_days
          FROM customers c
          WHERE c.shop_id = $1 AND COALESCE(c.is_active, TRUE) = TRUE
-           AND ($2::timestamptz IS NULL OR c.updated_at >= $2::timestamptz)
-         ORDER BY c.current_balance DESC, c.updated_at DESC
+           AND ($2::timestamptz IS NULL OR COALESCE(c.updated_at, c.created_at) >= $2::timestamptz)
+         ORDER BY c.current_balance DESC, COALESCE(c.updated_at, c.created_at) DESC
          LIMIT 500`,
         [shopId, sinceDate]
       );
@@ -847,56 +903,61 @@ async function syncPull(req, res) {
       const invoicesRes = await client.query(
         `SELECT si.id, si.invoice_no, si.invoice_date, si.invoice_type, si.billing_mode,
                 si.grand_total, si.paid_amount, si.balance_amount, si.payment_status,
-                si.status, si.created_by,
+                si.status, si.created_by, si.customer_id,
                 COALESCE(c.full_name, c.name) AS customer_name,
+                COALESCE(c.mobile, c.phone) AS customer_phone,
                 u.full_name AS staff_name
          FROM sales_invoices si
          LEFT JOIN customers c ON c.id = si.customer_id
          LEFT JOIN users u ON u.id = si.created_by
          WHERE si.shop_id = $1
-           AND ($2::timestamptz IS NULL OR si.updated_at >= $2::timestamptz)
+           AND ($2::timestamptz IS NULL OR COALESCE(si.updated_at, si.created_at) >= $2::timestamptz)
          ORDER BY si.invoice_date DESC
-         LIMIT 150`,
+         LIMIT 300`,
         [shopId, sinceDate]
       );
 
       let conflicts = [];
       let suppliers = [];
-      let todaySplit = { cash: 0, upi: 0 };
+      let todaySplit = { cash: 0, upi: 0, bank: 0 };
+      let ownerExtras = {};
       if (owner) {
-        const [confRes, supRes, splitRes] = await Promise.all([
-          client.query(
-            `SELECT id, client_tx_id, tx_type, frame_number, local_ref_no, reason, status, created_at
-             FROM mobile_conflicts
-             WHERE shop_id = $1 AND status = 'OPEN'
-             ORDER BY created_at DESC
-             LIMIT 100`,
-            [shopId]
-          ),
-          client.query(
-            `SELECT id, COALESCE(supplier_name, name) AS name, state, credit_days
-             FROM suppliers
-             WHERE shop_id = $1 AND COALESCE(is_active, TRUE) = TRUE
-             ORDER BY name ASC
-             LIMIT 200`,
-            [shopId]
-          ),
-          client.query(
-            `SELECT COALESCE(SUM(CASE WHEN payment_mode = 'CASH' THEN amount ELSE 0 END), 0) AS cash,
-                    COALESCE(SUM(CASE WHEN payment_mode = 'UPI' THEN amount ELSE 0 END), 0) AS upi
-             FROM payments
-             WHERE shop_id = $1
-               AND party_type = 'CUSTOMER'
-               AND payment_date = CURRENT_DATE`,
-            [shopId]
-          ),
-        ]);
+        const confRes = await client.query(
+          `SELECT id, client_tx_id, tx_type, frame_number, local_ref_no, reason, status, created_at
+           FROM mobile_conflicts
+           WHERE shop_id = $1 AND status = 'OPEN'
+           ORDER BY created_at DESC
+           LIMIT 100`,
+          [shopId]
+        );
+        const supRes = await client.query(
+          `SELECT id, COALESCE(supplier_name, name) AS name, state, credit_days
+           FROM suppliers
+           WHERE shop_id = $1 AND COALESCE(is_active, TRUE) = TRUE
+           ORDER BY name ASC
+           LIMIT 200`,
+          [shopId]
+        );
+        const splitRes = await client.query(
+          `SELECT COALESCE(SUM(CASE WHEN UPPER(payment_mode) = 'CASH' THEN amount ELSE 0 END), 0) AS cash,
+                  COALESCE(SUM(CASE WHEN UPPER(payment_mode) = 'UPI' THEN amount ELSE 0 END), 0) AS upi,
+                  COALESCE(SUM(CASE WHEN UPPER(payment_mode) IN ('BANK', 'BANK_TRANSFER', 'CARD') THEN amount ELSE 0 END), 0) AS bank
+           FROM payments
+           WHERE shop_id = $1
+             AND COALESCE(is_active, TRUE) = TRUE
+             AND party_type = 'CUSTOMER'
+             AND payment_date = CURRENT_DATE`,
+          [shopId]
+        );
+        const ownerData = await fetchOwnerAccountingData(client, shopId, sinceDate);
         conflicts = confRes.rows;
         suppliers = supRes.rows;
         todaySplit = {
           cash: Number(splitRes.rows[0]?.cash || 0),
           upi: Number(splitRes.rows[0]?.upi || 0),
+          bank: Number(splitRes.rows[0]?.bank || 0),
         };
+        ownerExtras = ownerData;
       }
 
       const units = owner ? unitsRes.rows : unitsRes.rows.map(maskUnitForEmployee);
@@ -913,6 +974,7 @@ async function syncPull(req, res) {
         conflicts,
         suppliers,
         today_split: todaySplit,
+        ...(owner ? ownerExtras : {}),
       };
     });
 
@@ -920,6 +982,150 @@ async function syncPull(req, res) {
   } catch (err) {
     console.error('syncPull error:', err);
     return res.status(500).json({ error: 'Failed to pull mobile sync delta' });
+  }
+}
+
+async function fetchOwnerAccountingData(client, shopId, sinceDate = null) {
+  const salesItemsRes = await client.query(
+    `SELECT si.id,
+            COALESCE(si.invoice_id, si.sales_invoice_id) AS invoice_id,
+            si.cycle_unit_id,
+            si.variant_id,
+            COALESCE(si.frame_number_snapshot, cu.frame_number, '') AS frame_number,
+            COALESCE(si.qty, si.quantity, 1) AS qty,
+            COALESCE(si.selling_price, si.unit_price, 0) AS selling_price,
+            COALESCE(si.item_discount, si.discount_amount, 0) AS discount_amount,
+            COALESCE(si.gst_rate, 0) AS gst_rate,
+            COALESCE(si.gst_amount, 0) AS gst_amount,
+            COALESCE(si.line_total, si.total_amount, 0) AS line_total,
+            COALESCE(cu.landing_cost, cu.purchase_price, 0) AS cost_price,
+            m.name AS model_name,
+            b.name AS brand_name,
+            COALESCE(si.updated_at, si.created_at) AS updated_at
+     FROM sales_items si
+     LEFT JOIN cycle_units cu ON cu.id = si.cycle_unit_id
+     LEFT JOIN cycle_variants v ON v.id = COALESCE(si.variant_id, cu.variant_id)
+     LEFT JOIN cycle_models m ON m.id = v.model_id
+     LEFT JOIN brands b ON b.id = m.brand_id
+     WHERE si.shop_id = $1
+       AND COALESCE(si.is_active, TRUE) = TRUE
+       AND ($2::timestamptz IS NULL OR COALESCE(si.updated_at, si.created_at) >= $2::timestamptz)
+     ORDER BY COALESCE(si.updated_at, si.created_at) DESC
+     LIMIT 600`,
+    [shopId, sinceDate]
+  );
+
+  const accountsRes = await client.query(
+    `SELECT id,
+            COALESCE(account_name, name, 'Account') AS name,
+            UPPER(COALESCE(account_type, 'CASH')) AS account_type,
+            COALESCE(opening_balance, 0) AS opening_balance,
+            COALESCE(current_balance, 0) AS current_balance,
+            bank_name,
+            upi_id,
+            is_default
+     FROM accounts
+     WHERE shop_id = $1 AND COALESCE(is_active, TRUE) = TRUE
+     ORDER BY is_default DESC, name ASC`,
+    [shopId]
+  );
+
+  const paymentsRes = await client.query(
+    `SELECT p.id,
+            p.payment_no,
+            TO_CHAR(p.payment_date, 'YYYY-MM-DD') AS payment_date,
+            UPPER(COALESCE(p.payment_type, 'RECEIPT')) AS payment_type,
+            UPPER(COALESCE(p.payment_mode, 'CASH')) AS payment_mode,
+            UPPER(COALESCE(p.party_type, 'CUSTOMER')) AS party_type,
+            p.customer_id,
+            p.supplier_id,
+            COALESCE(p.sales_invoice_id, p.reference_id) AS sales_invoice_id,
+            p.account_id,
+            COALESCE(p.amount, 0) AS amount,
+            COALESCE(p.notes, p.remarks, '') AS notes,
+            COALESCE(c.full_name, c.name, s.supplier_name, s.name, '') AS party_name,
+            COALESCE(p.updated_at, p.created_at) AS updated_at
+     FROM payments p
+     LEFT JOIN customers c ON c.id = COALESCE(p.customer_id, p.party_id)
+     LEFT JOIN suppliers s ON s.id = p.supplier_id
+     WHERE p.shop_id = $1
+       AND COALESCE(p.is_active, TRUE) = TRUE
+       AND ($2::timestamptz IS NULL OR COALESCE(p.updated_at, p.created_at) >= $2::timestamptz)
+     ORDER BY p.payment_date DESC, p.created_at DESC
+     LIMIT 500`,
+    [shopId, sinceDate]
+  );
+
+  const ledgerRes = await client.query(
+    `SELECT le.id,
+            le.account_id,
+            COALESCE(a.account_name, a.name, '') AS account_name,
+            UPPER(COALESCE(a.account_type, '')) AS account_type,
+            TO_CHAR(le.entry_date, 'YYYY-MM-DD') AS entry_date,
+            COALESCE(le.reference_type, '') AS reference_type,
+            le.reference_id,
+            UPPER(COALESCE(le.party_type, 'ACCOUNT')) AS party_type,
+            le.party_id,
+            COALESCE(c.full_name, c.name, s.supplier_name, s.name, a.account_name, a.name, '') AS party_name,
+            COALESCE(le.debit_amount, 0) AS debit_amount,
+            COALESCE(le.credit_amount, 0) AS credit_amount,
+            COALESCE(le.balance_after, 0) AS balance_after,
+            COALESCE(le.description, le.narration, '') AS description,
+            COALESCE(le.updated_at, le.created_at) AS updated_at
+     FROM ledger_entries le
+     LEFT JOIN accounts a ON a.id = le.account_id
+     LEFT JOIN customers c ON le.party_type = 'CUSTOMER' AND c.id = le.party_id
+     LEFT JOIN suppliers s ON le.party_type = 'SUPPLIER' AND s.id = le.party_id
+     WHERE le.shop_id = $1
+       AND ($2::timestamptz IS NULL OR COALESCE(le.updated_at, le.created_at) >= $2::timestamptz)
+     ORDER BY le.entry_date DESC, le.created_at DESC
+     LIMIT 500`,
+    [shopId, sinceDate]
+  );
+
+  const expensesRes = await client.query(
+    `SELECT e.id,
+            e.account_id,
+            TO_CHAR(e.expense_date, 'YYYY-MM-DD') AS expense_date,
+            COALESCE(ec.category_name, e.category, 'Expense') AS category,
+            UPPER(COALESCE(e.payment_mode, 'CASH')) AS payment_mode,
+            COALESCE(e.total_amount, e.amount, 0) AS amount,
+            COALESCE(e.description, e.remarks, '') AS description,
+            COALESCE(e.invoice_ref, '') AS invoice_ref,
+            COALESCE(e.updated_at, e.created_at) AS updated_at
+     FROM expenses e
+     LEFT JOIN expense_categories ec ON ec.id = e.category_id
+     WHERE e.shop_id = $1
+       AND COALESCE(e.is_active, TRUE) = TRUE
+       AND ($2::timestamptz IS NULL OR COALESCE(e.updated_at, e.created_at) >= $2::timestamptz)
+     ORDER BY e.expense_date DESC, e.created_at DESC
+     LIMIT 300`,
+    [shopId, sinceDate]
+  );
+
+  return {
+    sales_items: salesItemsRes.rows,
+    accounts: accountsRes.rows,
+    payments: paymentsRes.rows,
+    ledger_entries: ledgerRes.rows,
+    expenses: expensesRes.rows,
+  };
+}
+
+async function getOwnerOverview(req, res) {
+  const { shop_id: shopId } = req.user;
+  try {
+    const data = await withShopRls(shopId, async (client) => {
+      return fetchOwnerAccountingData(client, shopId, null);
+    });
+    return res.json({
+      ok: true,
+      server_time: new Date().toISOString(),
+      ...data,
+    });
+  } catch (err) {
+    console.error('getOwnerOverview error:', err);
+    return res.status(500).json({ error: 'Failed to load owner ledger & reports data' });
   }
 }
 
@@ -987,4 +1193,5 @@ module.exports = {
   syncPull,
   listConflicts,
   resolveConflict,
+  getOwnerOverview,
 };

@@ -5,9 +5,10 @@ const { JWT_SECRET } = require('../utils/jwtConfig');
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
- * Verifies the Bearer JWT and attaches decoded tenant/user claims to req.user.
+ * Verifies the Bearer JWT, enforces revocation for mobile device_id tokens,
+ * and attaches decoded tenant/user claims to req.user.
  */
-function authenticateJwt(req, res, next) {
+async function authenticateJwt(req, res, next) {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return res.status(401).json({ error: 'Missing or invalid Authorization header' });
@@ -15,30 +16,62 @@ function authenticateJwt(req, res, next) {
 
   const token = authHeader.slice(7).trim();
 
+  let decoded;
   try {
-    const decoded = jwt.verify(token, JWT_SECRET);
-    const shopId = decoded.shop_id || decoded.shopId;
-    if (!shopId || !UUID_REGEX.test(shopId)) {
-      return res.status(403).json({ error: 'Token missing valid shop_id claim' });
-    }
-    const userId = decoded.user_id || decoded.id || decoded.sub || null;
-    const ownerId = decoded.owner_id || decoded.ownerId || null;
-    const firmId = decoded.firm_id || decoded.firmId || null;
-    req.user = {
-      ...decoded,
-      id: userId,
-      user_id: userId,
-      owner_id: ownerId,
-      shop_id: shopId,
-      shopId,
-      firm_id: firmId,
-      role: decoded.role || 'OWNER',
-      email: decoded.email || null,
-    };
-    return next();
+    decoded = jwt.verify(token, JWT_SECRET);
   } catch (err) {
     return res.status(401).json({ error: 'Invalid or expired token' });
   }
+
+  const shopId = decoded.shop_id || decoded.shopId;
+  if (!shopId || !UUID_REGEX.test(shopId)) {
+    return res.status(403).json({ error: 'Token missing valid shop_id claim' });
+  }
+
+  // Enforce immediate revocation for mobile JWTs carrying device_id
+  const deviceId = decoded.device_id || null;
+  if (deviceId) {
+    if (!UUID_REGEX.test(String(deviceId))) {
+      return res.status(401).json({
+        error: 'This mobile device has been revoked by the Shop Owner. Please re-pair to continue.',
+        code: 'DEVICE_REVOKED',
+      });
+    }
+    try {
+      const devCheck = await withShopRls(shopId, async (client) => {
+        return client.query(
+          `SELECT is_active FROM user_devices WHERE shop_id = $1 AND id = $2 LIMIT 1`,
+          [shopId, deviceId]
+        );
+      });
+      if (devCheck.rows.length === 0 || devCheck.rows[0].is_active === false) {
+        return res.status(401).json({
+          error: 'This mobile device has been revoked by the Shop Owner. Please re-pair to continue.',
+          code: 'DEVICE_REVOKED',
+        });
+      }
+    } catch (err) {
+      console.error('authenticateJwt device revocation check error:', err);
+      return res.status(503).json({ error: 'Could not verify device session status' });
+    }
+  }
+
+  const userId = decoded.user_id || decoded.id || decoded.sub || null;
+  const ownerId = decoded.owner_id || decoded.ownerId || null;
+  const firmId = decoded.firm_id || decoded.firmId || null;
+  req.user = {
+    ...decoded,
+    id: userId,
+    user_id: userId,
+    owner_id: ownerId,
+    shop_id: shopId,
+    shopId,
+    firm_id: firmId,
+    device_id: deviceId,
+    role: decoded.role || 'OWNER',
+    email: decoded.email || null,
+  };
+  return next();
 }
 
 /**

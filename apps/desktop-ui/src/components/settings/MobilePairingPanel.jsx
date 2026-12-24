@@ -83,6 +83,7 @@ export default function MobilePairingPanel({
       shopId: pairingInfo.shop_id || '',
       shopName: pairingInfo.shop_name || 'CyclePro Shop',
       roleScope: unlockedScope || roleScope,
+      pairedRole: unlockedScope || roleScope,
     });
   }, [pairingInfo, selectedLanUrl, vpsUrlInput, signedPairingToken, unlockedScope, roleScope]);
 

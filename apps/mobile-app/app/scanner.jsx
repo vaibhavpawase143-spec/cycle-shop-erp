@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Animated,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
@@ -9,8 +10,12 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
+  useWindowDimensions,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { StatusBar } from 'expo-status-bar';
+import { Ionicons } from '@expo/vector-icons';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -20,12 +25,15 @@ import { getAuthSession } from '../src/storage/secure';
 import { extractFrameNumber } from '../src/utils/format';
 import { emitScannedUnit } from '../src/utils/scanBus';
 import FrameCard from '../src/components/FrameCard';
-import { COLORS } from '../src/theme';
+import { AnimatedPressable, FadeInView, ScanLaser } from '../src/components/AnimatedUI';
+import { COLORS, MAX_FONT_SCALE, RADIUS, SHADOW, SPACING } from '../src/theme';
 
 export default function ScannerScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const { width, height } = useWindowDimensions();
   const params = useLocalSearchParams();
-  const mode = String(params.mode || 'sale'); // 'sale' | 'inspect' | 'return'
+  const mode = String(params.mode || 'sale');
 
   const [permission, requestPermission] = useCameraPermissions();
   const [torch, setTorch] = useState(false);
@@ -33,7 +41,39 @@ export default function ScannerScreen() {
   const [loading, setLoading] = useState(false);
   const [foundUnit, setFoundUnit] = useState(null);
   const [isOwner, setIsOwner] = useState(false);
+  const [scanFeedback, setScanFeedback] = useState('idle'); // 'idle' | 'ok' | 'error'
   const lastScanTs = useRef(0);
+  const shakeX = useRef(new Animated.Value(0)).current;
+  const checkScale = useRef(new Animated.Value(0)).current;
+
+  const cameraHeight = Math.min(280, Math.max(210, Math.round(height * 0.34)));
+  const reticleWidth = Math.min(230, width - 80);
+  const reticleHeight = Math.min(156, cameraHeight - 72);
+
+  const triggerOkFeedback = () => {
+    setScanFeedback('ok');
+    checkScale.setValue(0.4);
+    Animated.spring(checkScale, {
+      toValue: 1,
+      speed: 22,
+      bounciness: 12,
+      useNativeDriver: true,
+    }).start();
+    setTimeout(() => setScanFeedback('idle'), 950);
+  };
+
+  const triggerErrorFeedback = () => {
+    setScanFeedback('error');
+    shakeX.setValue(0);
+    Animated.sequence([
+      Animated.timing(shakeX, { toValue: -10, duration: 55, useNativeDriver: true }),
+      Animated.timing(shakeX, { toValue: 10, duration: 55, useNativeDriver: true }),
+      Animated.timing(shakeX, { toValue: -7, duration: 50, useNativeDriver: true }),
+      Animated.timing(shakeX, { toValue: 7, duration: 50, useNativeDriver: true }),
+      Animated.timing(shakeX, { toValue: 0, duration: 45, useNativeDriver: true }),
+    ]).start();
+    setTimeout(() => setScanFeedback('idle'), 950);
+  };
 
   const lookupFrame = async (rawCode) => {
     const frameNo = extractFrameNumber(rawCode);
@@ -46,19 +86,21 @@ export default function ScannerScreen() {
       setIsOwner(ownerFlag);
 
       let unit = null;
-      try {
-        const res = await apiClient.get(`/api/stock/by-frame/${encodeURIComponent(rawCode)}`);
-        unit = res.data?.unit || null;
-      } catch (err) {
-        // Offline or network error -> SQLite fallback
-        if (err.isOffline || !err.response) {
-          unit = await findUnitByFrameLocal(rawCode, ownerFlag);
-        } else if (err.response?.status === 404) {
-          unit = await findUnitByFrameLocal(rawCode, ownerFlag);
+      if (session?.isDemo) {
+        unit = await findUnitByFrameLocal(rawCode, ownerFlag);
+      } else {
+        try {
+          const res = await apiClient.get(`/api/stock/by-frame/${encodeURIComponent(rawCode)}`);
+          unit = res.data?.unit || null;
+        } catch (err) {
+          if (err.isOffline || !err.response || err.response?.status === 404) {
+            unit = await findUnitByFrameLocal(rawCode, ownerFlag);
+          }
         }
       }
 
       if (!unit) {
+        triggerErrorFeedback();
         await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
         Alert.alert('Not Found', `No cycle found matching frame '${frameNo}'.`);
         setFoundUnit(null);
@@ -70,6 +112,7 @@ export default function ScannerScreen() {
 
       if (mode === 'sale') {
         if (status === 'SOLD' || status === 'SOLD_RETAIL' || status === 'SOLD_WHOLESALE') {
+          triggerErrorFeedback();
           await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
           Alert.alert(
             'Already SOLD (Blocked)',
@@ -80,11 +123,13 @@ export default function ScannerScreen() {
           return;
         }
         if (status === 'RESERVED') {
+          triggerErrorFeedback();
           await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
           Alert.alert('Reserved', `Frame ${unit.frame_number} is reserved in an offline draft.`);
           return;
         }
         if (status === 'DAMAGED' || status === 'RETURNED') {
+          triggerErrorFeedback();
           await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
           if (!ownerFlag) {
             Alert.alert(
@@ -111,6 +156,7 @@ export default function ScannerScreen() {
         }
       }
 
+      triggerOkFeedback();
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     } finally {
       setLoading(false);
@@ -119,7 +165,6 @@ export default function ScannerScreen() {
 
   const handleBarcodeScanned = ({ data }) => {
     const now = Date.now();
-    // Strict 1.2s debounce
     if (now - lastScanTs.current < 1200) return;
     lastScanTs.current = now;
     lookupFrame(data);
@@ -134,12 +179,20 @@ export default function ScannerScreen() {
     }
   };
 
+  const cornerColor =
+    scanFeedback === 'ok'
+      ? COLORS.success
+      : scanFeedback === 'error'
+      ? COLORS.danger
+      : COLORS.tealBright;
+
   return (
     <KeyboardAvoidingView
-      style={{ flex: 1, backgroundColor: COLORS.surface }}
+      style={{ flex: 1, backgroundColor: COLORS.canvas }}
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
     >
-      <View style={styles.cameraBox}>
+      <StatusBar style="light" />
+      <View style={[styles.cameraBox, { height: cameraHeight }]}>
         {permission?.granted ? (
           <>
             <CameraView
@@ -149,45 +202,156 @@ export default function ScannerScreen() {
               onBarcodeScanned={handleBarcodeScanned}
             />
             <View style={styles.reticleWrap} pointerEvents="none">
-              <View style={styles.reticleBox} />
-              <Text style={styles.reticleLabel}>Scan Cycle QR or Frame Barcode</Text>
+              <Animated.View
+                style={[
+                  styles.reticleBox,
+                  {
+                    width: reticleWidth,
+                    height: reticleHeight,
+                    borderColor:
+                      scanFeedback === 'error'
+                        ? COLORS.danger
+                        : scanFeedback === 'ok'
+                        ? COLORS.success
+                        : 'transparent',
+                    backgroundColor:
+                      scanFeedback === 'error'
+                        ? 'rgba(220, 38, 38, 0.16)'
+                        : scanFeedback === 'ok'
+                        ? 'rgba(22, 163, 74, 0.16)'
+                        : 'rgba(13, 148, 136, 0.06)',
+                    transform: [{ translateX: shakeX }],
+                  },
+                ]}
+              >
+                <View style={[styles.corner, styles.cornerTL, { borderColor: cornerColor }]} />
+                <View style={[styles.corner, styles.cornerTR, { borderColor: cornerColor }]} />
+                <View style={[styles.corner, styles.cornerBL, { borderColor: cornerColor }]} />
+                <View style={[styles.corner, styles.cornerBR, { borderColor: cornerColor }]} />
+
+                {scanFeedback === 'idle' ? (
+                  <ScanLaser height={reticleHeight - 14} color={COLORS.tealBright} />
+                ) : null}
+
+                {scanFeedback === 'ok' ? (
+                  <Animated.View
+                    style={[styles.feedbackBadge, { transform: [{ scale: checkScale }] }]}
+                  >
+                    <Ionicons name="checkmark-circle" size={44} color={COLORS.success} />
+                  </Animated.View>
+                ) : null}
+
+                {scanFeedback === 'error' ? (
+                  <View style={styles.feedbackBadge}>
+                    <Ionicons name="close-circle" size={44} color={COLORS.danger} />
+                  </View>
+                ) : null}
+              </Animated.View>
+
+              <View style={styles.reticlePill}>
+                <Ionicons name="qr-code-outline" size={14} color={COLORS.tealLight} />
+                <Text style={styles.reticleLabel} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+                  {scanFeedback === 'ok'
+                    ? 'Frame Matched!'
+                    : scanFeedback === 'error'
+                    ? 'Blocked / Not Found'
+                    : 'QR / Barcode • 1.2s auto-debounce'}
+                </Text>
+              </View>
             </View>
           </>
         ) : (
           <View style={styles.permBox}>
-            <Text style={styles.permText}>Camera permission needed for QR / Barcode scanning</Text>
-            <TouchableOpacity style={styles.permBtn} onPress={requestPermission}>
-              <Text style={styles.permBtnText}>Grant Camera Access</Text>
-            </TouchableOpacity>
+            <View style={styles.permIcon}>
+              <Ionicons name="camera-outline" size={30} color={COLORS.tealLight} />
+            </View>
+            <Text style={styles.permText} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+              Camera permission needed for QR &amp; Barcode scanning
+            </Text>
+            <AnimatedPressable style={styles.permBtn} onPress={requestPermission}>
+              <Text style={styles.permBtnText} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+                Grant Camera Access
+              </Text>
+            </AnimatedPressable>
           </View>
         )}
 
-        <TouchableOpacity style={styles.torchBtn} onPress={() => setTorch((t) => !t)}>
-          <Text style={styles.torchText}>{torch ? '🔦 Torch ON' : '🔦 Torch OFF'}</Text>
+        <TouchableOpacity
+          style={[styles.torchBtn, torch && styles.torchBtnOn]}
+          onPress={() => {
+            Haptics.selectionAsync().catch(() => {});
+            setTorch((t) => !t);
+          }}
+          activeOpacity={0.85}
+        >
+          <Ionicons
+            name={torch ? 'flashlight' : 'flashlight-outline'}
+            size={18}
+            color={torch ? COLORS.navy : COLORS.white}
+          />
+          <Text
+            style={[styles.torchText, torch && { color: COLORS.navy }]}
+            allowFontScaling={false}
+          >
+            {torch ? 'ON' : 'Torch'}
+          </Text>
         </TouchableOpacity>
       </View>
 
-      <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
-        <Text style={styles.label}>Manual Frame Fallback (Full or Last 4-5 Digits)</Text>
-        <View style={styles.searchRow}>
-          <TextInput
-            style={styles.input}
-            value={manualQuery}
-            onChangeText={setManualQuery}
-            placeholder="e.g. 4821 or CYC:FR-4821"
-            autoCapitalize="characters"
-            returnKeyType="search"
-            onSubmitEditing={() => lookupFrame(manualQuery)}
-          />
-          <TouchableOpacity style={styles.searchBtn} onPress={() => lookupFrame(manualQuery)}>
-            <Text style={styles.searchBtnText}>Find</Text>
-          </TouchableOpacity>
+      <ScrollView
+        contentContainerStyle={[
+          styles.body,
+          { paddingBottom: Math.max(insets.bottom + 20, 24) },
+        ]}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={[styles.searchCard, SHADOW]}>
+          <View style={styles.labelRow}>
+            <Ionicons name="keypad-outline" size={16} color={COLORS.teal} />
+            <Text style={styles.label} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+              Manual Frame Lookup (Full or Last 4-5 Digits)
+            </Text>
+          </View>
+          <View style={styles.searchRow}>
+            <View style={styles.inputWrap}>
+              <Ionicons name="barcode-outline" size={18} color={COLORS.textSecondary} />
+              <TextInput
+                style={styles.input}
+                value={manualQuery}
+                onChangeText={setManualQuery}
+                placeholder="e.g. 4821 or CYC:FR-4821"
+                placeholderTextColor={COLORS.textMuted}
+                autoCapitalize="characters"
+                returnKeyType="search"
+                onSubmitEditing={() => lookupFrame(manualQuery)}
+              />
+              {manualQuery.length > 0 ? (
+                <TouchableOpacity onPress={() => setManualQuery('')} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                  <Ionicons name="close-circle" size={18} color={COLORS.textMuted} />
+                </TouchableOpacity>
+              ) : null}
+            </View>
+            <AnimatedPressable style={styles.searchBtn} onPress={() => lookupFrame(manualQuery)}>
+              <Ionicons name="search-outline" size={18} color={COLORS.white} />
+              <Text style={styles.searchBtnText} allowFontScaling={false}>
+                Find
+              </Text>
+            </AnimatedPressable>
+          </View>
         </View>
 
-        {loading ? <ActivityIndicator size="large" color={COLORS.teal} style={{ marginTop: 16 }} /> : null}
+        {loading ? (
+          <View style={styles.loadingWrap}>
+            <ActivityIndicator size="large" color={COLORS.teal} />
+            <Text style={styles.loadingText} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+              Looking up frame…
+            </Text>
+          </View>
+        ) : null}
 
         {foundUnit ? (
-          <View style={{ marginTop: 12 }}>
+          <FadeInView duration={220} distance={10} style={{ marginTop: SPACING.md }}>
             <FrameCard
               unit={foundUnit}
               isOwner={isOwner}
@@ -208,70 +372,141 @@ export default function ScannerScreen() {
                   : undefined
               }
             />
-          </View>
-        ) : null}
+          </FadeInView>
+        ) : (
+          <FadeInView delay={80} style={styles.tipBox}>
+            <Ionicons name="information-circle-outline" size={18} color={COLORS.teal} />
+            <Text style={styles.tipText} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+              Works online (live server) and offline (SQLite cache). E-Cycle scans automatically pull battery, charger &amp; motor serials.
+            </Text>
+          </FadeInView>
+        )}
       </ScrollView>
     </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
-  cameraBox: { height: 260, backgroundColor: '#0f172a', position: 'relative' },
+  cameraBox: { backgroundColor: COLORS.navyDeep, position: 'relative' },
   reticleWrap: {
     ...StyleSheet.absoluteFillObject,
     alignItems: 'center',
     justifyContent: 'center',
   },
   reticleBox: {
-    width: 190,
-    height: 150,
-    borderWidth: 2.5,
-    borderColor: '#5eead4',
+    position: 'relative',
     borderRadius: 14,
-    backgroundColor: 'rgba(13, 148, 136, 0.06)',
-  },
-  reticleLabel: {
-    marginTop: 10,
-    color: '#fff',
-    fontSize: 11,
-    fontWeight: '700',
-    backgroundColor: 'rgba(15, 43, 70, 0.78)',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 10,
-  },
-  permBox: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 20 },
-  permText: { color: '#fff', textAlign: 'center', marginBottom: 12 },
-  permBtn: { backgroundColor: COLORS.teal, paddingHorizontal: 16, paddingVertical: 10, borderRadius: 8 },
-  permBtnText: { color: '#fff', fontWeight: '700' },
-  torchBtn: {
-    position: 'absolute',
-    right: 12,
-    bottom: 12,
-    backgroundColor: 'rgba(15, 43, 70, 0.85)',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 20,
-  },
-  torchText: { color: '#fff', fontWeight: '700', fontSize: 12 },
-  body: { padding: 16 },
-  label: { fontSize: 12, fontWeight: '700', color: COLORS.navy, marginBottom: 6 },
-  searchRow: { flexDirection: 'row', gap: 8 },
-  input: {
-    flex: 1,
-    backgroundColor: '#fff',
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 14,
-  },
-  searchBtn: {
-    backgroundColor: COLORS.navy,
-    paddingHorizontal: 18,
-    borderRadius: 10,
+    borderWidth: 2,
+    alignItems: 'center',
     justifyContent: 'center',
   },
-  searchBtnText: { color: '#fff', fontWeight: '700' },
+  feedbackBadge: {
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+    backgroundColor: 'rgba(255,255,255,0.92)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  corner: { position: 'absolute', width: 24, height: 24 },
+  cornerTL: { top: -2, left: -2, borderTopWidth: 4, borderLeftWidth: 4, borderTopLeftRadius: 12 },
+  cornerTR: { top: -2, right: -2, borderTopWidth: 4, borderRightWidth: 4, borderTopRightRadius: 12 },
+  cornerBL: { bottom: -2, left: -2, borderBottomWidth: 4, borderLeftWidth: 4, borderBottomLeftRadius: 12 },
+  cornerBR: { bottom: -2, right: -2, borderBottomWidth: 4, borderRightWidth: 4, borderBottomRightRadius: 12 },
+  reticlePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: SPACING.md,
+    backgroundColor: 'rgba(15, 43, 70, 0.88)',
+    paddingHorizontal: SPACING.md,
+    paddingVertical: 5,
+    borderRadius: RADIUS.pill,
+  },
+  reticleLabel: { color: COLORS.white, fontSize: 11, fontWeight: '700' },
+  permBox: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: SPACING.lg },
+  permIcon: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    backgroundColor: 'rgba(13, 148, 136, 0.2)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: SPACING.sm,
+  },
+  permText: { color: COLORS.white, textAlign: 'center', marginBottom: SPACING.md, fontSize: 13 },
+  permBtn: {
+    backgroundColor: COLORS.teal,
+    paddingHorizontal: SPACING.lg,
+    minHeight: SPACING.touchMin,
+    borderRadius: RADIUS.md,
+    justifyContent: 'center',
+  },
+  permBtnText: { color: COLORS.white, fontWeight: '800', fontSize: 13.5 },
+  torchBtn: {
+    position: 'absolute',
+    right: SPACING.md,
+    top: SPACING.md,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(15, 43, 70, 0.88)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.22)',
+    paddingHorizontal: SPACING.md,
+    minHeight: 40,
+    borderRadius: RADIUS.pill,
+  },
+  torchBtnOn: { backgroundColor: COLORS.warningBg, borderColor: COLORS.warning },
+  torchText: { color: COLORS.white, fontWeight: '800', fontSize: 12 },
+  body: { paddingHorizontal: SPACING.screenH, paddingTop: SPACING.lg },
+  searchCard: {
+    backgroundColor: COLORS.card,
+    borderRadius: RADIUS.lg,
+    padding: SPACING.md,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  labelRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: SPACING.sm },
+  label: { fontSize: 12, fontWeight: '700', color: COLORS.navy, flexShrink: 1 },
+  searchRow: { flexDirection: 'row', gap: SPACING.sm },
+  inputWrap: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+    backgroundColor: COLORS.surfaceAlt,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: RADIUS.md,
+    paddingHorizontal: SPACING.md,
+    minHeight: SPACING.touchLg,
+  },
+  input: { flex: 1, minWidth: 0, fontSize: 14, color: COLORS.textPrimary },
+  searchBtn: {
+    backgroundColor: COLORS.navy,
+    paddingHorizontal: SPACING.md,
+    minHeight: SPACING.touchLg,
+    borderRadius: RADIUS.md,
+    flexDirection: 'row',
+    gap: 5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  searchBtnText: { color: COLORS.white, fontWeight: '800', fontSize: 13.5 },
+  loadingWrap: { alignItems: 'center', paddingVertical: SPACING.xl, gap: SPACING.sm },
+  loadingText: { fontSize: 12.5, fontWeight: '600', color: COLORS.textSecondary },
+  tipBox: {
+    marginTop: SPACING.md,
+    flexDirection: 'row',
+    gap: SPACING.sm,
+    backgroundColor: COLORS.tealSoft,
+    borderWidth: 1,
+    borderColor: COLORS.tealBorder,
+    borderRadius: RADIUS.md,
+    padding: SPACING.md,
+    alignItems: 'flex-start',
+  },
+  tipText: { flex: 1, fontSize: 12, color: COLORS.navyMid, lineHeight: 17 },
 });

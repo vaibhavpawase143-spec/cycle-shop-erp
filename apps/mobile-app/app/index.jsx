@@ -1,7 +1,7 @@
 import React, { useEffect } from 'react';
 import { ActivityIndicator, View } from 'react-native';
 import { useRouter } from 'expo-router';
-import { getAuthSession, getPairingConfig } from '../src/storage/secure';
+import { getAuthSession, getOfflinePin, getPairingConfig } from '../src/storage/secure';
 import { setApiBaseUrl } from '../src/api/client';
 import { COLORS } from '../src/theme';
 
@@ -16,8 +16,13 @@ export default function IndexGate() {
         return;
       }
       setApiBaseUrl(pairing.activeUrl);
-      const session = await getAuthSession();
+      const [session, pinData] = await Promise.all([getAuthSession(), getOfflinePin()]);
       if (!session?.token) {
+        router.replace('/login');
+        return;
+      }
+      // Returning user with 4-digit PIN set must always unlock via PIN-only screen
+      if (pinData?.pin && (!pinData.userId || pinData.userId === session.user?.id)) {
         router.replace('/login');
         return;
       }

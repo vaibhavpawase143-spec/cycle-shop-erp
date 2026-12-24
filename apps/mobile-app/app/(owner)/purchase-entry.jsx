@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   KeyboardAvoidingView,
   Platform,
@@ -10,6 +11,9 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
+import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
 import { apiClient } from '../../src/api/client';
@@ -17,10 +21,12 @@ import { listCachedSuppliers, listCachedVariants } from '../../src/db/sqlite';
 import { enqueueSyncTx, generateLocalRef } from '../../src/db/syncQueue';
 import { runFullSync } from '../../src/sync/syncEngine';
 import { setScanCallback } from '../../src/utils/scanBus';
-import { COLORS, SHADOW } from '../../src/theme';
+import { AnimatedPressable, FadeInView } from '../../src/components/AnimatedUI';
+import { COLORS, MAX_FONT_SCALE, RADIUS, SHADOW, SPACING } from '../../src/theme';
 
 export default function PurchaseEntryScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const [suppliers, setSuppliers] = useState([]);
   const [selectedSupplierId, setSelectedSupplierId] = useState(null);
   const [supplierName, setSupplierName] = useState('');
@@ -117,20 +123,40 @@ export default function PurchaseEntryScreen() {
         ],
       };
 
-      await enqueueSyncTx({
+      const queued = await enqueueSyncTx({
         txType: 'PURCHASE',
         localRefNo: generateLocalRef('DRAFT-PUR'),
         payload,
       });
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      const syncRes = await runFullSync().catch(() => ({ ok: false }));
-      Alert.alert(
-        'Purchase Inward Saved',
-        syncRes?.ok
-          ? 'Synced to CyclePro Desktop (cycle_units marked AVAILABLE).'
-          : 'Saved offline in PENDING_SYNC queue.',
-        [{ text: 'OK', onPress: () => router.back() }]
-      );
+      const syncRes = await runFullSync().catch((err) => ({ ok: false, error: err?.message || 'Sync error' }));
+      const matchingFail = (syncRes?.failedItems || []).find((f) => f.client_tx_id === queued.client_tx_id);
+
+      if (matchingFail) {
+        Alert.alert(
+          'Purchase Import Failed',
+          `Server rejected ${queued.local_ref_no}:\n\n${matchingFail.error}\n\nFix the issue and retry from Sync Queue.`,
+          [{ text: 'OK' }]
+        );
+      } else if (!syncRes?.ok) {
+        Alert.alert(
+          'Saved Offline (Not Yet Synced)',
+          `Queued as ${queued.local_ref_no}.\n\nReason: ${syncRes?.error || 'Server unreachable'}` ,
+          [{ text: 'OK', onPress: () => router.back() }]
+        );
+      } else if (syncRes?.failedCount > 0) {
+        Alert.alert(
+          'Purchase Saved with Sync Warning',
+          `Queued as ${queued.local_ref_no}. Other queue error: ${syncRes.error || 'Some items failed to sync.'}`,
+          [{ text: 'OK', onPress: () => router.back() }]
+        );
+      } else {
+        Alert.alert(
+          'Purchase Inward Saved',
+          'Synced to CyclePro Desktop (cycle_units marked AVAILABLE).',
+          [{ text: 'OK', onPress: () => router.back() }]
+        );
+      }
     } finally {
       setSaving(false);
     }
@@ -138,204 +164,289 @@ export default function PurchaseEntryScreen() {
 
   return (
     <KeyboardAvoidingView
-      style={{ flex: 1, backgroundColor: COLORS.surface }}
+      style={styles.screen}
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
     >
-      <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
-      <View style={[styles.card, SHADOW]}>
-        <Text style={styles.sectionTitle}>Supplier & Invoice (Owner Only)</Text>
-        {suppliers.length > 0 ? (
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 8 }}>
-            {suppliers.slice(0, 8).map((s) => (
-              <TouchableOpacity
-                key={s.id}
-                style={[styles.chip, selectedSupplierId === s.id && styles.chipActive]}
-                onPress={() => {
-                  setSelectedSupplierId(s.id);
-                  setSupplierName(s.name);
-                }}
-              >
-                <Text style={[styles.chipText, selectedSupplierId === s.id && { color: '#fff' }]}>
-                  {s.name}
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </ScrollView>
-        ) : (
-          <TextInput
-            style={styles.input}
-            value={supplierName}
-            onChangeText={setSupplierName}
-            placeholder="Supplier Name"
-          />
-        )}
-
-        <TextInput
-          style={styles.input}
-          value={invoiceNumber}
-          onChangeText={setInvoiceNumber}
-          placeholder="Supplier Invoice No. (e.g. SUP-2026-01)"
-        />
-      </View>
-
-      <View style={[styles.card, SHADOW]}>
-        <Text style={styles.sectionTitle}>Model / Variant & Serials</Text>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 10 }}>
-          {variants.slice(0, 10).map((v) => (
-            <TouchableOpacity
-              key={v.id}
-              style={[styles.chip, selectedVariant?.id === v.id && styles.chipActive]}
-              onPress={() => setSelectedVariant(v)}
-            >
-              <Text style={[styles.chipText, selectedVariant?.id === v.id && { color: '#fff' }]}>
-                {v.brand_name} {v.model_name} ({v.size || v.color || v.sku})
-              </Text>
-            </TouchableOpacity>
-          ))}
-        </ScrollView>
-
-        <View style={styles.row}>
-          <TextInput
-            style={[styles.input, { flex: 1, marginBottom: 0 }]}
-            value={frameNumber}
-            onChangeText={setFrameNumber}
-            placeholder="Frame Number *"
-            autoCapitalize="characters"
-          />
-          <TouchableOpacity style={styles.scanBtn} onPress={handleScanFrame}>
-            <Text style={styles.scanText}>📷</Text>
-          </TouchableOpacity>
-        </View>
-
-        <TextInput
-          style={[styles.input, { marginTop: 8 }]}
-          value={batteryNo}
-          onChangeText={setBatteryNo}
-          placeholder="E-Cycle Battery No. (optional)"
-        />
-        <TextInput
-          style={styles.input}
-          value={chargerNo}
-          onChangeText={setChargerNo}
-          placeholder="E-Cycle Charger No. (optional)"
-        />
-        <TextInput
-          style={styles.input}
-          value={motorNo}
-          onChangeText={setMotorNo}
-          placeholder="E-Cycle Motor No. (optional)"
-        />
-      </View>
-
-      <View style={[styles.card, SHADOW]}>
-        <Text style={styles.sectionTitle}>Qty, Cost & POD</Text>
-        <View style={styles.row}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.label}>Invoiced Qty</Text>
-            <TextInput
-              style={styles.input}
-              keyboardType="numeric"
-              value={invoicedQty}
-              onChangeText={setInvoicedQty}
-            />
-          </View>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.label}>Received Qty</Text>
-            <TextInput
-              style={styles.input}
-              keyboardType="numeric"
-              value={receivedQty}
-              onChangeText={setReceivedQty}
-            />
-          </View>
-        </View>
-
-        {isShortReceived ? (
-          <View style={styles.shortBanner}>
-            <Text style={styles.shortText}>
-              ⚠ Short Received: {Number(invoicedQty || 0) - Number(receivedQty || 0)} unit(s) short
+      <StatusBar style="light" />
+      <ScrollView
+        contentContainerStyle={[
+          styles.container,
+          { paddingBottom: Math.max(insets.bottom + 24, 32) },
+        ]}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
+        <FadeInView duration={220} style={[styles.card, SHADOW]}>
+          <View style={styles.secHead}>
+            <Ionicons name="business-outline" size={18} color={COLORS.teal} />
+            <Text style={styles.sectionTitle} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+              Supplier &amp; Invoice (Owner Only)
             </Text>
           </View>
-        ) : null}
+          {suppliers.length > 0 ? (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: SPACING.sm + 2 }}>
+              {suppliers.slice(0, 8).map((s) => {
+                const active = selectedSupplierId === s.id;
+                return (
+                  <TouchableOpacity
+                    key={s.id}
+                    style={[styles.chip, active && styles.chipActive]}
+                    onPress={() => {
+                      setSelectedSupplierId(s.id);
+                      setSupplierName(s.name);
+                    }}
+                  >
+                    <Text
+                      style={[styles.chipText, active && { color: COLORS.white }]}
+                      maxFontSizeMultiplier={MAX_FONT_SCALE}
+                    >
+                      {s.name}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          ) : (
+            <TextInput
+              style={styles.input}
+              value={supplierName}
+              onChangeText={setSupplierName}
+              placeholder="Supplier Name"
+              placeholderTextColor={COLORS.textMuted}
+            />
+          )}
 
-        <Text style={styles.label}>Purchase Rate (₹)</Text>
-        <TextInput
-          style={styles.input}
-          keyboardType="numeric"
-          value={unitPrice}
-          onChangeText={setUnitPrice}
-          placeholder="0.00"
-        />
+          <TextInput
+            style={styles.input}
+            value={invoiceNumber}
+            onChangeText={setInvoiceNumber}
+            placeholder="Supplier Invoice No. (e.g. SUP-2026-01)"
+            placeholderTextColor={COLORS.textMuted}
+          />
+        </FadeInView>
 
-        <TextInput
-          style={styles.input}
-          value={landingNotes}
-          onChangeText={setLandingNotes}
-          placeholder="Landing cost notes (freight, fitting, lock/bell)"
-        />
+        <FadeInView delay={50} duration={220} style={[styles.card, SHADOW]}>
+          <View style={styles.secHead}>
+            <Ionicons name="bicycle-outline" size={18} color={COLORS.teal} />
+            <Text style={styles.sectionTitle} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+              Model / Variant &amp; Serials
+            </Text>
+          </View>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: SPACING.sm + 2 }}>
+            {variants.slice(0, 10).map((v) => {
+              const active = selectedVariant?.id === v.id;
+              return (
+                <TouchableOpacity
+                  key={v.id}
+                  style={[styles.chip, active && styles.chipActive]}
+                  onPress={() => setSelectedVariant(v)}
+                >
+                  <Text
+                    style={[styles.chipText, active && { color: COLORS.white }]}
+                    maxFontSizeMultiplier={MAX_FONT_SCALE}
+                  >
+                    {v.brand_name} {v.model_name} ({v.size || v.color || v.sku})
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
 
-        <TextInput
-          style={styles.input}
-          value={podRef}
-          onChangeText={setPodRef}
-          placeholder="POD / LR / Photo reference (optional)"
-        />
+          <View style={styles.row}>
+            <TextInput
+              style={[styles.input, { flex: 1, minWidth: 0, marginBottom: 0 }]}
+              value={frameNumber}
+              onChangeText={setFrameNumber}
+              placeholder="Frame Number *"
+              placeholderTextColor={COLORS.textMuted}
+              autoCapitalize="characters"
+            />
+            <AnimatedPressable style={styles.scanBtn} onPress={handleScanFrame}>
+              <Ionicons name="qr-code-outline" size={20} color={COLORS.white} />
+            </AnimatedPressable>
+          </View>
 
-        <TouchableOpacity
-          style={[styles.saveBtn, saving && { opacity: 0.7 }]}
-          onPress={handleSavePurchase}
-          disabled={saving}
-        >
-          <Text style={styles.saveText}>{saving ? 'Saving...' : 'Save Stock Inward'}</Text>
-        </TouchableOpacity>
-      </View>
+          <TextInput
+            style={[styles.input, { marginTop: SPACING.sm + 2 }]}
+            value={batteryNo}
+            onChangeText={setBatteryNo}
+            placeholder="E-Cycle Battery No. (optional)"
+            placeholderTextColor={COLORS.textMuted}
+          />
+          <TextInput
+            style={styles.input}
+            value={chargerNo}
+            onChangeText={setChargerNo}
+            placeholder="E-Cycle Charger No. (optional)"
+            placeholderTextColor={COLORS.textMuted}
+          />
+          <TextInput
+            style={styles.input}
+            value={motorNo}
+            onChangeText={setMotorNo}
+            placeholder="E-Cycle Motor No. (optional)"
+            placeholderTextColor={COLORS.textMuted}
+          />
+        </FadeInView>
+
+        <FadeInView delay={100} duration={220} style={[styles.card, SHADOW]}>
+          <View style={styles.secHead}>
+            <Ionicons name="calculator-outline" size={18} color={COLORS.teal} />
+            <Text style={styles.sectionTitle} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+              Qty, Cost &amp; POD
+            </Text>
+          </View>
+          <View style={styles.row}>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={styles.label} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+                Invoiced Qty
+              </Text>
+              <TextInput
+                style={[styles.input, styles.tabular]}
+                keyboardType="numeric"
+                value={invoicedQty}
+                onChangeText={setInvoicedQty}
+              />
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={styles.label} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+                Received Qty
+              </Text>
+              <TextInput
+                style={[styles.input, styles.tabular]}
+                keyboardType="numeric"
+                value={receivedQty}
+                onChangeText={setReceivedQty}
+              />
+            </View>
+          </View>
+
+          {isShortReceived ? (
+            <View style={styles.shortBanner}>
+              <Ionicons name="alert-circle-outline" size={18} color={COLORS.warningText} />
+              <Text style={styles.shortText} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+                Short Received: {Number(invoicedQty || 0) - Number(receivedQty || 0)} unit(s) short
+              </Text>
+            </View>
+          ) : null}
+
+          <Text style={styles.label} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+            Purchase Rate (INR)
+          </Text>
+          <TextInput
+            style={[styles.input, styles.tabular]}
+            keyboardType="numeric"
+            value={unitPrice}
+            onChangeText={setUnitPrice}
+            placeholder="0.00"
+            placeholderTextColor={COLORS.textMuted}
+          />
+
+          <TextInput
+            style={styles.input}
+            value={landingNotes}
+            onChangeText={setLandingNotes}
+            placeholder="Landing cost notes (freight, fitting, lock/bell)"
+            placeholderTextColor={COLORS.textMuted}
+          />
+
+          <TextInput
+            style={styles.input}
+            value={podRef}
+            onChangeText={setPodRef}
+            placeholder="POD / LR / Photo reference (optional)"
+            placeholderTextColor={COLORS.textMuted}
+          />
+
+          <AnimatedPressable
+            style={[styles.saveBtn, saving && { opacity: 0.7 }]}
+            onPress={handleSavePurchase}
+            disabled={saving}
+          >
+            {saving ? (
+              <ActivityIndicator color={COLORS.white} />
+            ) : (
+              <>
+                <Ionicons name="add-circle-outline" size={19} color={COLORS.white} />
+                <Text style={styles.saveText} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+                  Save Stock Inward
+                </Text>
+              </>
+            )}
+          </AnimatedPressable>
+        </FadeInView>
       </ScrollView>
     </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { padding: 14, paddingBottom: 32 },
+  screen: { flex: 1, backgroundColor: COLORS.canvas },
+  container: { paddingHorizontal: SPACING.screenH, paddingTop: SPACING.md, gap: SPACING.md },
   card: {
     backgroundColor: COLORS.card,
-    borderRadius: 12,
-    padding: 14,
-    marginBottom: 12,
+    borderRadius: RADIUS.xl,
+    padding: SPACING.lg,
     borderWidth: 1,
     borderColor: COLORS.border,
   },
-  sectionTitle: { fontSize: 14, fontWeight: '800', color: COLORS.navy, marginBottom: 8 },
+  secHead: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm, marginBottom: SPACING.md },
+  sectionTitle: { fontSize: 14.5, fontWeight: '800', color: COLORS.navy },
   input: {
     borderWidth: 1,
     borderColor: COLORS.border,
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 9,
-    marginBottom: 8,
-    backgroundColor: '#fff',
+    borderRadius: RADIUS.md,
+    paddingHorizontal: SPACING.md,
+    minHeight: SPACING.touchMin,
+    marginBottom: SPACING.sm,
+    backgroundColor: COLORS.surfaceAlt,
+    fontSize: 14,
+    color: COLORS.textPrimary,
   },
+  tabular: { fontVariant: ['tabular-nums'], fontWeight: '700' },
   chip: {
-    backgroundColor: COLORS.surface,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 16,
-    marginRight: 8,
+    backgroundColor: COLORS.canvas,
+    paddingHorizontal: SPACING.md,
+    minHeight: 38,
+    justifyContent: 'center',
+    borderRadius: RADIUS.pill,
+    marginRight: SPACING.sm,
     borderWidth: 1,
     borderColor: COLORS.border,
   },
   chipActive: { backgroundColor: COLORS.teal, borderColor: COLORS.teal },
-  chipText: { fontSize: 12, fontWeight: '700', color: COLORS.navy },
-  row: { flexDirection: 'row', gap: 8 },
-  scanBtn: { backgroundColor: COLORS.navy, paddingHorizontal: 16, borderRadius: 8, justifyContent: 'center' },
-  scanText: { color: '#fff', fontSize: 16 },
-  label: { fontSize: 11, fontWeight: '700', color: COLORS.navy, marginBottom: 4 },
-  shortBanner: {
-    backgroundColor: COLORS.warningBg,
-    padding: 8,
-    borderRadius: 8,
-    marginBottom: 8,
+  chipText: { fontSize: 12, fontWeight: '700', color: COLORS.navyMid },
+  row: { flexDirection: 'row', gap: SPACING.sm },
+  scanBtn: {
+    backgroundColor: COLORS.navy,
+    paddingHorizontal: SPACING.md,
+    minHeight: SPACING.touchMin,
+    borderRadius: RADIUS.md,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  shortText: { color: COLORS.warning, fontWeight: '800', fontSize: 12 },
-  saveBtn: { backgroundColor: COLORS.teal, paddingVertical: 14, borderRadius: 10, alignItems: 'center', marginTop: 6 },
-  saveText: { color: '#fff', fontWeight: '800', fontSize: 15 },
+  label: { fontSize: 11.5, fontWeight: '700', color: COLORS.navy, marginBottom: SPACING.xs },
+  shortBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+    backgroundColor: COLORS.warningBg,
+    borderWidth: 1,
+    borderColor: COLORS.warningBorder,
+    padding: SPACING.sm + 2,
+    borderRadius: RADIUS.md,
+    marginBottom: SPACING.sm,
+  },
+  shortText: { flex: 1, color: COLORS.warningText, fontWeight: '700', fontSize: 12 },
+  saveBtn: {
+    flexDirection: 'row',
+    gap: SPACING.sm,
+    backgroundColor: COLORS.teal,
+    minHeight: SPACING.touchLg,
+    borderRadius: RADIUS.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: SPACING.xs,
+  },
+  saveText: { color: COLORS.white, fontWeight: '800', fontSize: 15 },
 });
