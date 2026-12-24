@@ -31,6 +31,8 @@ function SuppliersContent() {
   const [suppliers, setSuppliers] = useState([]);
   const [excelImportOpen, setExcelImportOpen] = useState(false);
   const [search, setSearch] = useState('');
+  const [scopeFilter, setScopeFilter] = useState(''); // '' | 'CYCLE' | 'SPARE_PARTS' | 'BOTH'
+  const [sparePartsEnabled, setSparePartsEnabled] = useState(true);
   const [selectedId, setSelectedId] = useState('');
   const [activeTab, setActiveTab] = useState('profile');
   const [feedback, setFeedback] = useState({ type: '', text: '' });
@@ -57,6 +59,7 @@ function SuppliersContent() {
     name: '',
     branch_name: '',
     supplier_type: 'DISTRIBUTOR',
+    supply_scope: 'CYCLE',
     gstin: '',
     pan: '',
     msme_udyam_no: '',
@@ -71,10 +74,15 @@ function SuppliersContent() {
     setFeedback({ type, text });
   }
 
-  async function loadSuppliers(searchVal = search) {
+  async function loadSuppliers(searchVal = search, scopeVal = scopeFilter) {
     try {
       const [supRes, compRes, brRes] = await Promise.all([
-        apiClient.get('/suppliers', { params: { search: searchVal || undefined } }),
+        apiClient.get('/suppliers', {
+          params: {
+            search: searchVal || undefined,
+            type: scopeVal || undefined,
+          },
+        }),
         apiClient.get('/masters/companies'),
         apiClient.get('/masters/brands'),
       ]);
@@ -104,6 +112,7 @@ function SuppliersContent() {
         name: sup.name || '',
         branch_name: sup.branch_name || '',
         supplier_type: sup.supplier_type || 'DISTRIBUTOR',
+        supply_scope: sup.supply_scope || 'CYCLE',
         gstin: sup.gstin || '',
         pan: sup.pan || '',
         msme_udyam_no: sup.msme_udyam_no || '',
@@ -137,6 +146,15 @@ function SuppliersContent() {
 
   useEffect(() => {
     loadSuppliers();
+    apiClient
+      .get('/spare-parts')
+      .then(() => setSparePartsEnabled(true))
+      .catch((err) => {
+        if (err?.response?.status === 403 && err?.response?.data?.code === 'PLAN_UPGRADE_REQUIRED') {
+          setSparePartsEnabled(false);
+          setScopeFilter((prev) => (prev === 'SPARE_PARTS' || prev === 'BOTH' ? '' : prev));
+        }
+      });
   }, []);
 
   useEffect(() => {
@@ -160,6 +178,7 @@ function SuppliersContent() {
         name: '',
         branch_name: '',
         supplier_type: 'DISTRIBUTOR',
+        supply_scope: 'CYCLE',
         gstin: '',
         pan: '',
         msme_udyam_no: '',
@@ -268,7 +287,7 @@ function SuppliersContent() {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Left Panel: Searchable Supplier List */}
         <div className="lg:col-span-4 bg-white rounded-xl border border-slate-200 overflow-hidden">
-          <div className="p-3 border-b border-slate-200">
+          <div className="p-3 border-b border-slate-200 space-y-2">
             <div className="relative">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
@@ -276,11 +295,39 @@ function SuppliersContent() {
                 value={search}
                 onChange={(e) => {
                   setSearch(e.target.value);
-                  loadSuppliers(e.target.value);
+                  loadSuppliers(e.target.value, scopeFilter);
                 }}
                 placeholder={language === 'mr' ? 'नाव, GSTIN, राज्य किंवा शहराने शोधा...' : s.searchPlaceholder}
                 className="w-full rounded-lg border border-slate-300 pl-9 pr-3 py-2 text-xs"
               />
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {[
+                { key: '', label: tr('All') },
+                { key: 'CYCLE', label: tr('Cycle') },
+                ...(sparePartsEnabled
+                  ? [
+                      { key: 'SPARE_PARTS', label: tr('Spare Parts') },
+                      { key: 'BOTH', label: tr('Both') },
+                    ]
+                  : []),
+              ].map((opt) => (
+                <button
+                  key={opt.key || 'ALL'}
+                  type="button"
+                  onClick={() => {
+                    setScopeFilter(opt.key);
+                    loadSuppliers(search, opt.key);
+                  }}
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold cursor-pointer ${
+                    scopeFilter === opt.key
+                      ? 'bg-[#0F3D91] text-white'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
             </div>
           </div>
 
@@ -312,6 +359,9 @@ function SuppliersContent() {
                   <div className="flex flex-wrap gap-1.5 mt-2">
                     <span className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
                       {s.supplier_type}
+                    </span>
+                    <span className="rounded bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-[#0F3D91]">
+                      {s.supply_scope || 'CYCLE'}
                     </span>
                     {s.msme_udyam_no && (
                       <span className="rounded bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-[#0F3D91]">{tr("MSME")}</span>
@@ -414,6 +464,22 @@ function SuppliersContent() {
                         }
                         className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs uppercase"
                       />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Supply Scope")}</label>
+                      <select
+                        value={profileForm.supply_scope || 'CYCLE'}
+                        onChange={(e) => setProfileForm({ ...profileForm, supply_scope: e.target.value })}
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
+                      >
+                        <option value="CYCLE">{tr("CYCLE")}</option>
+                        {(sparePartsEnabled || profileForm.supply_scope === 'SPARE_PARTS') && (
+                          <option value="SPARE_PARTS">{tr("SPARE_PARTS")}</option>
+                        )}
+                        {(sparePartsEnabled || profileForm.supply_scope === 'BOTH') && (
+                          <option value="BOTH">{tr("BOTH")}</option>
+                        )}
+                      </select>
                     </div>
                     <div>
                       <label className="block text-xs font-medium text-slate-700 mb-1">{language === 'mr' ? 'MSME / उद्यम क्रमांक' : 'MSME / Udyam No'}</label>
@@ -708,6 +774,18 @@ function SuppliersContent() {
                       <option value="WHOLESALER">{tr("WHOLESALER")}</option>
                     </select>
                   </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Supply Scope")}</label>
+                  <select
+                    value={newSup.supply_scope}
+                    onChange={(e) => setNewSup({ ...newSup, supply_scope: e.target.value })}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                  >
+                    <option value="CYCLE">{tr("CYCLE")}</option>
+                    {sparePartsEnabled && <option value="SPARE_PARTS">{tr("SPARE_PARTS")}</option>}
+                    {sparePartsEnabled && <option value="BOTH">{tr("BOTH")}</option>}
+                  </select>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>

@@ -200,3 +200,47 @@ test('Negative: EMPLOYEE gets 403 on create & masked cost fields, bad unit/qty 4
   });
   assert.equal(crossShop.status, 404);
 });
+
+test('Positive & Negative: ST (Set) and UNIT store pack_qty=1, issue without 2-PC split, reject PR mode', async () => {
+  const { ownerToken } = await createTempShopAndTokens('44D');
+
+  const stRes = await reqJson('POST', '/api/spare-parts', ownerToken, {
+    sku: 'SP-CABLE-ST',
+    name: 'Brake Cable Set',
+    unit_code: 'ST',
+    purchase_price: 120,
+    selling_price: 220,
+    stock_qty: 5,
+  });
+  assert.equal(stRes.status, 201);
+  assert.equal(stRes.data.item.unit_code, 'ST');
+  assert.equal(stRes.data.item.pack_qty, 1);
+  assert.equal(stRes.data.item.allow_pair_split, false);
+
+  const unitRes = await reqJson('POST', '/api/spare-parts', ownerToken, {
+    sku: 'SP-PATCH-UNIT',
+    name: 'Puncture Kit Box',
+    unit_code: 'UNIT',
+    purchase_price: 60,
+    selling_price: 110,
+    stock_qty: 8,
+  });
+  assert.equal(unitRes.status, 201);
+  assert.equal(unitRes.data.item.unit_code, 'UNIT');
+  assert.equal(unitRes.data.item.pack_qty, 1);
+
+  const issueSt = await reqJson('POST', `/api/spare-parts/${stRes.data.item.id}/split-pair`, ownerToken, {
+    qty: 2,
+    unit_mode: 'ST',
+    idempotency_key: `st-${crypto.randomUUID()}`,
+  });
+  assert.equal(issueSt.status, 200);
+  assert.equal(issueSt.data.deducted_base_qty, 2);
+  assert.equal(issueSt.data.part.stock_qty, 3);
+
+  const badPrMode = await reqJson('POST', `/api/spare-parts/${unitRes.data.item.id}/split-pair`, ownerToken, {
+    qty: 1,
+    unit_mode: 'PR',
+  });
+  assert.equal(badPrMode.status, 400);
+});

@@ -67,9 +67,23 @@ async function rejectStocktake(req, res) {
   }
 }
 
+async function listStocktakes(req, res) {
+  try {
+    const stocktakes = await stocktakeService.listStocktakes({
+      shopId: req.user.shop_id,
+      status: req.query.status,
+      limit: req.query.limit,
+    });
+    return res.json({ stocktakes });
+  } catch (err) {
+    return handleErr(res, err, 'Failed to load stocktakes');
+  }
+}
+
 module.exports = {
   createStocktake,
   submitStocktake,
   approveStocktake,
   rejectStocktake,
+  listStocktakes,
 };

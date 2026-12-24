@@ -1,7 +1,7 @@
 const crypto = require('crypto');
 const { withShopRls } = require('../middleware/authRls');
 
-const VALID_UNITS = new Set(['PC', 'PR']);
+const VALID_UNITS = new Set(['PC', 'PR', 'ST', 'UNIT']);
 const VALID_GST_MODES = new Set(['REGULAR', 'COMPOSITION', 'NON_GST']);
 
 function makeError(message, statusCode) {
@@ -99,7 +99,7 @@ async function createGrn({ shopId, userId, role, payload }) {
       throw makeError(`Item ${i + 1}: free_qty must be a non-negative integer`, 400);
     }
     if (!VALID_UNITS.has(unitCode)) {
-      throw makeError(`Item ${i + 1}: unit_code must be PC or PR`, 400);
+      throw makeError(`Item ${i + 1}: unit_code must be PC, PR, ST, or UNIT`, 400);
     }
     if (
       !Number.isFinite(purchasePrice) || purchasePrice < 0 ||
