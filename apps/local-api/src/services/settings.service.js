@@ -85,6 +85,7 @@ const DEFAULT_SHOP_SETTINGS = {
     sync_on_exit: true,
     conflict_strategy: 'SERVER_TIMESTAMP_WINS',
     local_cache_retention_days: 90,
+    mobile_vps_url: '',
   },
   approval_rules: {
     require_owner_bill_cancel: true,
@@ -258,6 +259,7 @@ function validateSectionPatch(section, merged) {
       sync_on_startup: Boolean(merged.sync_on_startup),
       sync_on_exit: Boolean(merged.sync_on_exit),
       local_cache_retention_days: Math.max(7, Math.min(3650, parseInt(merged.local_cache_retention_days || 90, 10))),
+      mobile_vps_url: String(merged.mobile_vps_url || '').trim(),
     };
   }
 

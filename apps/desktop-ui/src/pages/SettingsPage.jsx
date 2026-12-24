@@ -14,6 +14,7 @@ import {
   Receipt,
   Settings2,
   Sliders,
+  Smartphone,
   Volume2,
   WifiOff,
 } from 'lucide-react';
@@ -30,6 +31,7 @@ import {
 } from '../components/settings/GeneralAndProfilePanels';
 import TechVisionBrand from '../components/TechVisionBrand';
 import BillingInvoicePanel from '../components/settings/BillingInvoicePanel';
+import MobilePairingPanel from '../components/settings/MobilePairingPanel';
 import {
   LanguageSettingsPanel,
   OfflineSyncPanel,
@@ -50,6 +52,7 @@ const SECTION_ICONS = {
   regional: CalendarClock,
   printer: Printer,
   offline_sync: WifiOff,
+  mobile_pairing: Smartphone,
   notifications: Bell,
   preferences: Sliders,
   experience: Volume2,
@@ -294,6 +297,23 @@ function SettingsContent({ reloadProfile }) {
               canManage={canManage}
               saving={saving}
               onSave={(patch) => runAction(() => updateShopSection('offline_sync', patch))}
+            />
+          )}
+
+          {activeSection === 'mobile_pairing' && (
+            <MobilePairingPanel
+              offlineSync={shopSettings?.offline_sync}
+              isOwner={Boolean(access?.is_owner)}
+              canManage={canManage}
+              saving={saving}
+              onSaveVpsUrl={(mobile_vps_url) =>
+                runAction(() =>
+                  updateShopSection('offline_sync', {
+                    ...shopSettings?.offline_sync,
+                    mobile_vps_url,
+                  })
+                )
+              }
             />
           )}
 

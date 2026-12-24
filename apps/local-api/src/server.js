@@ -43,13 +43,42 @@ const profileRoutes = require('./routes/profile.routes');
 const systemRoutes = require('./routes/system.routes');
 const financialYearsRoutes = require('./routes/financialYears.routes');
 const bulkImportRoutes = require('./routes/bulkImport.routes');
+const mobileRoutes = require('./routes/mobile.routes');
+const sparePartsRoutes = require('./routes/spareParts.routes');
+const plansRoutes = require('./routes/plans.routes');
 const { resolveBundledHelpVideosDir } = require('./controllers/helpResources.controller');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 5000;
 
+const configuredOrigins = new Set(
+  String(process.env.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((o) => o.trim().replace(/\/+$/, ''))
+    .filter(Boolean)
+);
+
+const LOCAL_OR_LAN_ORIGIN_RE =
+  /^(https?:\/\/(localhost|127\.0\.0\.1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})(:\d+)?|file:\/\/|capacitor:\/\/localhost|exp:\/\/.*)$/i;
+
+function isOriginAllowed(origin) {
+  if (!origin) return true;
+  const normalized = String(origin).trim().replace(/\/+$/, '');
+  if (configuredOrigins.has(normalized)) return true;
+  if (LOCAL_OR_LAN_ORIGIN_RE.test(normalized)) return true;
+  return false;
+}
+
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
-app.use(cors());
+app.use(
+  cors({
+    origin(origin, callback) {
+      if (isOriginAllowed(origin)) return callback(null, true);
+      return callback(new Error('Origin not allowed by CORS'));
+    },
+    credentials: true,
+  })
+);
 app.use(express.json({ limit: '15mb' }));
 
 const videoStaticOptions = {
@@ -90,6 +119,8 @@ app.use('/api/sales', authenticateJwt, enforceActiveLicense, enforceWritableFina
 app.use('/api/ledger', authenticateJwt, enforceActiveLicense, enforceWritableFinancialYear, ledgerRoutes);
 app.use('/api/gst', authenticateJwt, enforceActiveLicense, enforceWritableFinancialYear, gstRoutes);
 app.use('/api/settings', authenticateJwt, enforceActiveLicense, enforceWritableFinancialYear, settingsRoutes);
+app.use('/api/spare-parts', authenticateJwt, enforceActiveLicense, enforceWritableFinancialYear, sparePartsRoutes);
+app.use('/api/plans', plansRoutes);
 app.use('/api/security', securityRoutes);
 app.use('/api/sync', syncRoutes);
 app.use('/api/licenses', licensesRoutes);
@@ -98,6 +129,7 @@ app.use('/api/vps-vault', express.raw({ type: 'application/octet-stream', limit:
 app.use('/api/vps-vault', vpsVaultRoutes);
 app.use('/api/profile', profileRoutes);
 app.use('/api/system', systemRoutes);
+app.use('/api/mobile', mobileRoutes);
 
 app.get('/api/system/auto-status', authenticateJwt, async (req, res) => {
   try {
@@ -159,7 +191,7 @@ async function startServer() {
     process.exit(1);
   }
 
-  const HOST = process.env.API_HOST || '127.0.0.1';
+  const HOST = process.env.API_HOST || '0.0.0.0';
   return new Promise((resolve) => {
     const server = app.listen(PORT, HOST, () => {
       console.log(`CyclePro local-api listening on http://${HOST}:${PORT}`);

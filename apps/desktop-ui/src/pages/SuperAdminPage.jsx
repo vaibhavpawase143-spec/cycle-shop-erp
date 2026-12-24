@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
+import ShopDetailModal from '../components/superadmin/ShopDetailModal';
 import {
   AlertCircle,
   Ban,
@@ -78,6 +79,11 @@ export default function SuperAdminPage() {
   const [targetShopId, setTargetShopId] = useState('');
   const [keyNotes, setKeyNotes] = useState('');
   const [busyId, setBusyId] = useState('');
+  const [detailOpen, setDetailOpen] = useState(false);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState('');
+  const [detailData, setDetailData] = useState(null);
+  const [planBusy, setPlanBusy] = useState(false);
   const [feedback, setFeedback] = useState({ type: '', text: '' });
 
   const adminUser = useMemo(() => {
@@ -153,6 +159,34 @@ export default function SuperAdminPage() {
       notify('error', err.response?.data?.error || err.response?.data?.message || tr("Failed to update shop status."));
     } finally {
       setBusyId('');
+    }
+  }
+
+  async function openShopDetail(shopId) {
+    setDetailOpen(true);
+    setDetailLoading(true);
+    setDetailError('');
+    setDetailData(null);
+    try {
+      const { data } = await saClient.get(`/super-admin/shops/${shopId}`);
+      setDetailData(data);
+    } catch (err) {
+      setDetailError(err.response?.data?.error || tr('Failed to load shop detail.'));
+    } finally {
+      setDetailLoading(false);
+    }
+  }
+
+  async function handleUpdateShopPlan(shopId, planCode) {
+    setPlanBusy(true);
+    try {
+      await saClient.put(`/super-admin/shops/${shopId}/plan`, { plan_code: planCode });
+      notify('success', tr('Shop plan updated.'));
+      await openShopDetail(shopId);
+    } catch (err) {
+      notify('error', err.response?.data?.error || tr('Failed to update shop plan.'));
+    } finally {
+      setPlanBusy(false);
     }
   }
 
@@ -427,7 +461,19 @@ export default function SuperAdminPage() {
                         : 0;
                       const vaultInfo = vaultFolders.find((v) => v.shop_code === s.shop_code);
                       return (
-                    <tr key={s.id}>
+                    <tr
+                      key={s.id}
+                      tabIndex={0}
+                      role="button"
+                      onClick={() => openShopDetail(s.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          openShopDetail(s.id);
+                        }
+                      }}
+                      className="hover:bg-slate-50 cursor-pointer focus:outline-none focus:bg-blue-50/50"
+                    >
                       <td className="px-4 py-3">
                         <p className="font-bold text-slate-900">{s.shop_name}</p>
                         <p className="font-mono text-[11px] text-slate-500">{s.shop_code}</p>
@@ -480,7 +526,7 @@ export default function SuperAdminPage() {
                           {tr(s.status)}
                         </span>
                       </td>
-                      <td className="px-4 py-3 text-right space-x-2">
+                      <td className="px-4 py-3 text-right space-x-2" onClick={(e) => e.stopPropagation()}>
                         {s.account_type === 'TRIAL_DEMO' && (
                           <button
                             type="button"
@@ -556,7 +602,7 @@ export default function SuperAdminPage() {
                             {tr(req.status)}
                           </span>
                         </td>
-                        <td className="px-4 py-3 text-right space-x-2">
+                        <td className="px-4 py-3 text-right space-x-2" onClick={(e) => e.stopPropagation()}>
                           {req.status === 'PENDING' ? (
                             <>
                               <button
@@ -610,7 +656,7 @@ export default function SuperAdminPage() {
                         <td className="px-4 py-3">{tr.from_owner_name || '—'}</td>
                         <td className="px-4 py-3">{tr.to_user_name || '—'}</td>
                         <td className="px-4 py-3 font-semibold">{remainingText(s, tr.status)}</td>
-                        <td className="px-4 py-3 text-right space-x-2">
+                        <td className="px-4 py-3 text-right space-x-2" onClick={(e) => e.stopPropagation()}>
                           {tr.status === 'PENDING' ? (
                             <>
                               <button
@@ -1119,6 +1165,15 @@ export default function SuperAdminPage() {
           </div>
         </div>
       )}
+      <ShopDetailModal
+        open={detailOpen}
+        loading={detailLoading}
+        error={detailError}
+        detail={detailData}
+        onClose={() => setDetailOpen(false)}
+        onUpdatePlan={handleUpdateShopPlan}
+        planBusy={planBusy}
+      />
     </div>
   );
 }

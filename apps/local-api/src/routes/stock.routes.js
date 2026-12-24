@@ -3,6 +3,7 @@ const { authenticateJwt } = require('../middleware/authRls');
 const {
   getAvailableStock,
   listUnits,
+  getUnitByFrame,
   updateUnit,
   addOpeningStock,
   bulkAddStock,
@@ -22,6 +23,7 @@ const router = express.Router();
 router.use(authenticateJwt);
 
 router.get('/available', getAvailableStock);
+router.get('/by-frame/:frameNo', getUnitByFrame);
 router.get('/units', listUnits);
 router.patch('/units/:id', updateUnit);
 router.get('/units/:id/replacements', listUnitReplacements);

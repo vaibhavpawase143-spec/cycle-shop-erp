@@ -849,28 +849,31 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
         }
 
         const unitLanding = 0;
-        lockedUnits.push({
-          unit: {
-            id: pickedFrames[0]?.id || null,
-            variant_id: vRow.variant_id,
-            frame_number: pickedFrames.length > 0 ? pickedFrames.map((f) => f.frame_number).join(', ') : 'BULK',
-            landing_cost:
-              pickedFrames.reduce((s, f) => s + Number(f.landing_cost || unitLanding), 0) + bulkTake * unitLanding,
-            selling_price: vRow.default_selling_price || vRow.mrp,
-            mrp: vRow.mrp,
-            warranty_months: vRow.warranty_months,
-            is_electric: vRow.is_electric,
-          },
-          is_wholesale_pool: true,
-          bulk_deducted: bulkTake,
-          picked_units: pickedFrames,
-          allocated_frames: pickedFrames.map((f) => f.frame_number),
-          qty: reqQty,
-          selling_price: item.selling_price !== undefined ? item.selling_price : vRow.default_selling_price || vRow.mrp,
-          item_discount: item.item_discount || 0,
-          gst_rate: item.gst_rate !== undefined ? item.gst_rate : vRow.default_gst_rate,
-          hsn_code: item.hsn_code || vRow.hsn_code || '87120010',
-        });
+      if (item.gst_rate !== undefined && access.isOwner) {
+        // Owner can override GST rate
+      }
+      lockedUnits.push({
+        unit: {
+          id: pickedFrames[0]?.id || null,
+          variant_id: vRow.variant_id,
+          frame_number: pickedFrames.length > 0 ? pickedFrames.map((f) => f.frame_number).join(', ') : 'BULK',
+          landing_cost:
+            pickedFrames.reduce((s, f) => s + Number(f.landing_cost || unitLanding), 0) + bulkTake * unitLanding,
+          selling_price: vRow.default_selling_price || vRow.mrp,
+          mrp: vRow.mrp,
+          warranty_months: vRow.warranty_months,
+          is_electric: vRow.is_electric,
+        },
+        is_wholesale_pool: true,
+        bulk_deducted: bulkTake,
+        picked_units: pickedFrames,
+        allocated_frames: pickedFrames.map((f) => f.frame_number),
+        qty: reqQty,
+        selling_price: item.selling_price !== undefined ? item.selling_price : vRow.default_selling_price || vRow.mrp,
+        item_discount: item.item_discount || 0,
+        gst_rate: access.isOwner && item.gst_rate !== undefined ? item.gst_rate : vRow.default_gst_rate,
+        hsn_code: (access.isOwner && item.hsn_code) || vRow.hsn_code || '87120010',
+      });
         continue;
       }
 
@@ -956,8 +959,8 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
         qty: 1,
         selling_price: item.selling_price !== undefined ? item.selling_price : unit.selling_price || unit.mrp,
         item_discount: item.item_discount || 0,
-        gst_rate: item.gst_rate !== undefined ? item.gst_rate : unit.default_gst_rate,
-        hsn_code: item.hsn_code || unit.hsn_code || '87120010',
+        gst_rate: access.isOwner && item.gst_rate !== undefined ? item.gst_rate : unit.default_gst_rate,
+        hsn_code: (access.isOwner && item.hsn_code) || unit.hsn_code || '87120010',
       });
     }
 
@@ -987,7 +990,7 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
     const maxStaffDiscPct = Number(shopRow.approval_rules_json?.max_staff_discount_percent ?? 10);
     const hasUnlimitedDiscount =
       access.isOwner || access.permissions?.all === true || access.permissions?.sales?.unlimited_discount === true;
-    if (!hasUnlimitedDiscount && calc.effective_discount_percent > maxStaffDiscPct && !payload.owner_override_approved) {
+    if (!hasUnlimitedDiscount && calc.effective_discount_percent > maxStaffDiscPct) {
       const err = new Error(
         `Total discount (${calc.effective_discount_percent.toFixed(1)}%) exceeds staff limit (${maxStaffDiscPct}%). Owner approval required.`
       );
@@ -2002,7 +2005,7 @@ async function createSalesReturn({ shopId, userId, payload, ipAddress, deviceId 
       throw err;
     }
     const unit = unitRes.rows[0];
-    if (unit.status !== 'SOLD') {
+    if (!['SOLD', 'SOLD_RETAIL', 'SOLD_WHOLESALE'].includes(String(unit.status || '').toUpperCase())) {
       const err = new Error(`Cannot process return for ${unit.frame_number}; status is ${unit.status}`);
       err.statusCode = 409;
       throw err;
