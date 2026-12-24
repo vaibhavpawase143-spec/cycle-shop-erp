@@ -199,6 +199,151 @@ async function listShops(req, res) {
   }
 }
 
+async function getShopDetail(req, res) {
+  const { shopId } = req.params;
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(shopId || ''))) {
+    return res.status(400).json({ error: 'Invalid shop ID' });
+  }
+
+  try {
+    const shopRes = await pool.query(
+      `SELECT s.id, s.code AS shop_code, s.name AS shop_name, s.status, s.account_type,
+              s.gst_status, s.address, s.city, s.state, s.state_code, s.pincode,
+              s.phone, s.email, s.created_at, s.updated_at,
+              o.full_name AS owner_full_name, o.email AS owner_email, o.phone AS owner_phone, o.is_active AS owner_is_active
+       FROM shops s
+       LEFT JOIN owners o ON o.id = s.owner_id
+       WHERE s.id = $1
+       LIMIT 1`,
+      [shopId]
+    );
+    if (shopRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Shop not found' });
+    }
+    const row = shopRes.rows[0];
+
+    const ownersRes = await pool.query(
+      `SELECT u.id, u.full_name, u.username, u.email, u.phone, r.name AS role,
+              u.is_active, u.created_at, u.updated_at
+       FROM users u
+       JOIN roles r ON r.id = u.role_id
+       WHERE u.shop_id = $1 AND UPPER(r.name) = 'OWNER'
+       ORDER BY u.created_at ASC`,
+      [shopId]
+    );
+
+    const primaryOwner = ownersRes.rows[0] || {
+      id: null,
+      full_name: row.owner_full_name || null,
+      email: row.owner_email || null,
+      phone: row.owner_phone || null,
+      role: 'OWNER',
+      is_active: row.owner_is_active ?? true,
+      updated_at: row.updated_at || null,
+    };
+
+    const regRes = await pool.query(
+      `SELECT to_regclass('public.shop_plan_entitlements') AS ent_tbl,
+              to_regclass('public.spare_parts') AS sp_tbl,
+              to_regclass('public.user_devices') AS dev_tbl`
+    );
+    const tbls = regRes.rows[0] || {};
+
+    let entitlement = null;
+    if (tbls.ent_tbl) {
+      const entRes = await pool.query(
+        `SELECT plan_code, annual_price_inr, mobile_app_enabled, spare_parts_enabled, expires_at, updated_at
+         FROM shop_plan_entitlements
+         WHERE shop_id = $1
+         LIMIT 1`,
+        [shopId]
+      );
+      entitlement = entRes.rows[0] || null;
+    }
+
+    const licRes = await pool.query(
+      `SELECT plan_type, status, expiry_date, trial_ends_at
+       FROM licenses
+       WHERE shop_id = $1
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      [shopId]
+    );
+    const license = licRes.rows[0] || null;
+
+    const [staffRes, cyclesRes, salesRes] = await Promise.all([
+      pool.query(`SELECT COUNT(*)::int AS cnt FROM users WHERE shop_id = $1`, [shopId]),
+      pool.query(`SELECT COUNT(*)::int AS cnt FROM cycle_units WHERE shop_id = $1`, [shopId]),
+      pool.query(
+        `SELECT COUNT(*)::int AS cnt, MAX(invoice_date) AS last_bill_date
+         FROM sales_invoices
+         WHERE shop_id = $1`,
+        [shopId]
+      ),
+    ]);
+
+    let sparePartsCount = 0;
+    if (tbls.sp_tbl) {
+      const spRes = await pool.query(`SELECT COUNT(*)::int AS cnt FROM spare_parts WHERE shop_id = $1`, [shopId]);
+      sparePartsCount = spRes.rows[0]?.cnt || 0;
+    }
+
+    let pairedDevicesCount = 0;
+    if (tbls.dev_tbl) {
+      const devRes = await pool.query(
+        `SELECT COUNT(*)::int AS cnt FROM user_devices WHERE shop_id = $1 AND is_active = TRUE`,
+        [shopId]
+      );
+      pairedDevicesCount = devRes.rows[0]?.cnt || 0;
+    }
+
+    return res.json({
+      shop: {
+        id: row.id,
+        shop_code: row.shop_code,
+        shop_name: row.shop_name,
+        status: row.status,
+        account_type: row.account_type || 'REGISTERED',
+        gst_status: row.gst_status || null,
+        address: row.address || null,
+        city: row.city || null,
+        state: row.state || null,
+        state_code: row.state_code || null,
+        pincode: row.pincode || null,
+        phone: row.phone || null,
+        email: row.email || null,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+      },
+      owner: primaryOwner,
+      owners: ownersRes.rows.length > 0 ? ownersRes.rows : [primaryOwner],
+      plan: {
+        entitlement,
+        effective: entitlement || {
+          plan_code: 'FULL_SUITE',
+          annual_price_inr: 9000,
+          mobile_app_enabled: true,
+          spare_parts_enabled: true,
+          expires_at: null,
+          is_legacy_default: true,
+        },
+        license,
+      },
+      stats: {
+        staff_count: staffRes.rows[0]?.cnt || 0,
+        cycles_count: cyclesRes.rows[0]?.cnt || 0,
+        spare_parts_count: sparePartsCount,
+        sales_invoices_count: salesRes.rows[0]?.cnt || 0,
+        last_bill_date: salesRes.rows[0]?.last_bill_date || null,
+        paired_devices_count: pairedDevicesCount,
+      },
+    });
+  } catch (err) {
+    console.error('getShopDetail error:', err);
+    return res.status(500).json({ error: 'Failed to load shop detail' });
+  }
+}
+
 async function updateShopStatus(req, res) {
   const { id } = req.params;
   const status = String(req.body?.status || '').trim().toUpperCase();
@@ -696,6 +841,7 @@ module.exports = {
   loginSuperAdmin,
   getOverview,
   listShops,
+  getShopDetail,
   updateShopStatus,
   listApprovals,
   decideApproval,
