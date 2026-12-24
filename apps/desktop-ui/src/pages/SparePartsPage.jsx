@@ -348,6 +348,8 @@ export default function SparePartsPage() {
               <select value={newPart.unit_code} onChange={(e) => setNewPart({ ...newPart, unit_code: e.target.value })} className="w-full border rounded-lg px-2 py-1 text-xs">
                 <option value="PC">PC (1)</option>
                 <option value="PR">PR (2)</option>
+                <option value="ST">ST (Set)</option>
+                <option value="UNIT">UNIT (Unit/Box)</option>
               </select>
             </div>
             <div>
@@ -492,8 +494,14 @@ export default function SparePartsPage() {
                       <div>
                         <label className="block font-medium text-slate-700 mb-0.5">Unit Mode</label>
                         <select value={unitMode} onChange={(e) => setUnitMode(e.target.value)} className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5">
-                          <option value="PC">PC</option>
-                          {selectedPart.unit_code === 'PR' && <option value="PR">PR</option>}
+                          {selectedPart.unit_code === 'PR' ? (
+                            <>
+                              <option value="PC">PC</option>
+                              <option value="PR">PR</option>
+                            </>
+                          ) : (
+                            <option value={selectedPart.unit_code || 'PC'}>{selectedPart.unit_code || 'PC'}</option>
+                          )}
                         </select>
                       </div>
                     </div>

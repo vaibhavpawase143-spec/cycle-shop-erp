@@ -238,6 +238,8 @@ export default function SparePartsGrnPanel({ isOwner, parts = [], onStockChanged
                         <select value={it.unit_code} onChange={(e) => setLineItems((prev) => prev.map((x, i) => (i === idx ? { ...x, unit_code: e.target.value } : x)))} className="border rounded px-1.5 py-1">
                           <option value="PC">PC</option>
                           <option value="PR">PR</option>
+                          <option value="ST">ST</option>
+                          <option value="UNIT">UNIT</option>
                         </select>
                       </td>
                       <td className="p-2 text-right"><input type="number" min="1" value={it.qty} onChange={(e) => setLineItems((prev) => prev.map((x, i) => (i === idx ? { ...x, qty: e.target.value } : x)))} className="w-16 border rounded px-1.5 py-1 text-right" /></td>
