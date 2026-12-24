@@ -5,6 +5,7 @@ const {
   loginSuperAdmin,
   getOverview,
   listShops,
+  getShopDetail,
   updateShopStatus,
   listApprovals,
   decideApproval,
@@ -30,6 +31,7 @@ router.use(authenticateSuperAdmin);
 
 router.get('/overview', getOverview);
 router.get('/shops', listShops);
+router.get('/shops/:shopId', getShopDetail);
 router.patch('/shops/:id/status', updateShopStatus);
 router.put('/shops/:id/plan', updateShopPlan);
 router.get('/approvals', listApprovals);
