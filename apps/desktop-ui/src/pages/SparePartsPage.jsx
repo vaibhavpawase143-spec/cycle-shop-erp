@@ -15,6 +15,7 @@ import {
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
 import { useAuth } from '../context/AuthContext';
+import SparePartsGrnPanel from '../components/spareparts/SparePartsGrnPanel';
 
 const MOBILE_RE = /^[6-9]\d{9}$/;
 
@@ -34,6 +35,9 @@ export default function SparePartsPage() {
   const [loading, setLoading] = useState(true);
   const [planBlocked, setPlanBlocked] = useState(null);
   const [banner, setBanner] = useState(null);
+  const [pageMode, setPageMode] = useState('COUNTER'); // COUNTER | GRN
+  const [pastReturns, setPastReturns] = useState([]);
+  const [rejectReason, setRejectReason] = useState('');
 
   // Add part (Owner only)
   const [newPart, setNewPart] = useState({
@@ -79,8 +83,18 @@ export default function SparePartsPage() {
     }
   }
 
+  async function loadPastReturns() {
+    try {
+      const { data } = await apiClient.get('/spare-parts/returns');
+      setPastReturns(Array.isArray(data?.returns) ? data.returns : []);
+    } catch {
+      // handled cleanly by planBlocked / banner if needed
+    }
+  }
+
   useEffect(() => {
     loadParts('');
+    loadPastReturns();
   }, []);
 
   async function handleCreatePart(e) {
@@ -160,6 +174,7 @@ export default function SparePartsPage() {
           items: [{ spare_part_id: selectedPart.id, qty: Number(qty || 1), disposition }],
         });
         setBanner({ type: 'success', text: `Return recorded (${disposition}).` });
+        await loadPastReturns();
       } else if (actionTab === 'STOCKTAKE') {
         let activeStId = stocktakeId.trim();
         if (!activeStId) {
@@ -195,6 +210,22 @@ export default function SparePartsPage() {
     }
   }
 
+  async function handleRejectStocktake() {
+    if (!stocktakeId.trim()) return;
+    setBanner(null);
+    try {
+      await apiClient.post(`/spare-parts/stocktakes/${stocktakeId.trim()}/reject`, {
+        reason: rejectReason.trim() || undefined,
+      });
+      setBanner({ type: 'success', text: 'Stocktake rejected without changing stock.' });
+      setStocktakeId('');
+      setRejectReason('');
+      await loadParts();
+    } catch (err) {
+      setBanner({ type: 'error', text: err?.response?.data?.error || 'Reject failed' });
+    }
+  }
+
   return (
     <AppShell>
       <div className="p-4 md:p-6 space-y-4 max-w-7xl mx-auto">
@@ -209,27 +240,47 @@ export default function SparePartsPage() {
             </div>
           </div>
 
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              loadParts(search);
-            }}
-            className="flex items-center gap-2"
-          >
-            <div className="relative">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search SKU, name, or alias..."
-                className="pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-lg w-64"
-              />
-            </div>
-            <button type="submit" className="px-3 py-1.5 text-sm font-medium bg-[#0F3D91] text-white rounded-lg">
-              Search
-            </button>
-          </form>
+          <div className="flex items-center gap-2">
+            {!planBlocked && (
+              <div className="flex bg-slate-100 p-1 rounded-lg text-xs font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setPageMode('COUNTER')}
+                  className={`px-3 py-1 rounded-md cursor-pointer ${pageMode === 'COUNTER' ? 'bg-white text-[#0F3D91] shadow-xs' : 'text-slate-600'}`}
+                >
+                  Counter &amp; Stock
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPageMode('GRN')}
+                  className={`px-3 py-1 rounded-md cursor-pointer ${pageMode === 'GRN' ? 'bg-white text-[#0F3D91] shadow-xs' : 'text-slate-600'}`}
+                >
+                  GRN Stock-In
+                </button>
+              </div>
+            )}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                loadParts(search);
+              }}
+              className="flex items-center gap-2"
+            >
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search SKU, name, or alias..."
+                  className="pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-lg w-64"
+                />
+              </div>
+              <button type="submit" className="px-3 py-1.5 text-sm font-medium bg-[#0F3D91] text-white rounded-lg">
+                Search
+              </button>
+            </form>
+          </div>
         </div>
 
         {planBlocked && (
@@ -264,7 +315,11 @@ export default function SparePartsPage() {
           </div>
         )}
 
-        {isOwner && !planBlocked && (
+        {!planBlocked && pageMode === 'GRN' && (
+          <SparePartsGrnPanel isOwner={isOwner} parts={items} onStockChanged={() => loadParts()} />
+        )}
+
+        {isOwner && !planBlocked && pageMode === 'COUNTER' && (
           <form onSubmit={handleCreatePart} className="bg-white border border-slate-200 rounded-xl p-3 grid grid-cols-2 md:grid-cols-8 gap-2 items-end">
             <div>
               <label className="block text-[11px] font-medium text-slate-600">SKU</label>
@@ -299,6 +354,7 @@ export default function SparePartsPage() {
           </form>
         )}
 
+        {!planBlocked && pageMode === 'COUNTER' && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
           <div className="lg:col-span-2 bg-white border border-slate-200 rounded-xl overflow-hidden">
             <table className="w-full text-xs">
@@ -477,14 +533,50 @@ export default function SparePartsPage() {
                 </button>
 
                 {isOwner && actionTab === 'STOCKTAKE' && stocktakeId && (
-                  <button type="button" onClick={handleApproveStocktake} className="w-full py-2 font-semibold bg-emerald-600 text-white rounded-lg">
-                    Approve Stocktake ({stocktakeId.slice(0, 8)})
-                  </button>
+                  <div className="space-y-1.5 pt-1 border-t">
+                    <button type="button" onClick={handleApproveStocktake} className="w-full py-2 font-semibold bg-emerald-600 text-white rounded-lg cursor-pointer">
+                      Approve Stocktake ({stocktakeId.slice(0, 8)})
+                    </button>
+                    <input
+                      value={rejectReason}
+                      onChange={(e) => setRejectReason(e.target.value)}
+                      placeholder="Optional reject reason"
+                      className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5"
+                    />
+                    <button type="button" onClick={handleRejectStocktake} className="w-full py-2 font-semibold bg-red-600 text-white rounded-lg cursor-pointer">
+                      Reject Stocktake ({stocktakeId.slice(0, 8)})
+                    </button>
+                  </div>
                 )}
               </form>
             )}
+
+            {actionTab === 'RETURN' && (
+              <div className="border-t pt-3 space-y-1.5">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Past Spare Part Returns</div>
+                {pastReturns.length === 0 ? (
+                  <p className="text-[11px] text-slate-400">No spare part returns recorded yet.</p>
+                ) : (
+                  <div className="max-h-40 overflow-y-auto divide-y divide-slate-100 border rounded-lg">
+                    {pastReturns.slice(0, 10).map((r) => (
+                      <div key={r.id} className="p-2 text-[11px] flex items-center justify-between gap-2">
+                        <div>
+                          <div className="font-semibold text-slate-800">{r.customer_mobile || '-'}</div>
+                          <div className="text-slate-500 truncate max-w-[160px]">{r.reason}</div>
+                        </div>
+                        <div className="text-right text-slate-500">
+                          <div>{r.return_date ? String(r.return_date).slice(0, 10) : '-'}</div>
+                          {r.override_by_owner && <span className="text-[10px] text-amber-700 font-semibold">Owner Override</span>}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
+        )}
       </div>
     </AppShell>
   );
