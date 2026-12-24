@@ -29,6 +29,8 @@ import { getAuthSession } from '../src/storage/secure';
 import { setScanCallback } from '../src/utils/scanBus';
 import { formatINR, shareReceiptPdf, shareReceiptWhatsApp } from '../src/utils/format';
 import SplitPaymentBox from '../src/components/SplitPaymentBox';
+import ModuleSwitch from '../src/components/ModuleSwitch';
+import SparePartsSalePanel from '../src/components/spareParts/SparePartsSalePanel';
 import { AnimatedPressable, FadeInView } from '../src/components/AnimatedUI';
 import { COLORS, MAX_FONT_SCALE, RADIUS, SHADOW, SHADOW_LG, SPACING } from '../src/theme';
 
@@ -40,6 +42,7 @@ export default function SalesEntryScreen() {
   const params = useLocalSearchParams();
 
   const [session, setSession] = useState(null);
+  const [saleModule, setSaleModule] = useState('CYCLES'); // 'CYCLES' | 'SPARE'
   const [invoiceType, setInvoiceType] = useState('RETAIL');
   const [billingMode, setBillingMode] = useState('GST');
   const [customers, setCustomers] = useState([]);
@@ -347,6 +350,14 @@ export default function SalesEntryScreen() {
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
     >
       <StatusBar style="light" />
+      <View style={{ paddingHorizontal: SPACING.screenH, paddingTop: SPACING.md, paddingBottom: SPACING.xs }}>
+        <ModuleSwitch value={saleModule} onChange={setSaleModule} />
+      </View>
+
+      {saleModule === 'SPARE' ? (
+        <SparePartsSalePanel isOwner={isOwner} shopName={session?.shop?.name || 'CyclePro Shop'} />
+      ) : (
+      <>
       <ScrollView
         contentContainerStyle={[styles.container, { paddingBottom: SPACING.lg }]}
         keyboardShouldPersistTaps="handled"
@@ -602,6 +613,8 @@ export default function SalesEntryScreen() {
           )}
         </AnimatedPressable>
       </View>
+      </>
+      )}
     </KeyboardAvoidingView>
   );
 }

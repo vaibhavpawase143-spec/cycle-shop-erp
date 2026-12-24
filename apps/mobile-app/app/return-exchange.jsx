@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -24,13 +24,23 @@ import { getAuthSession } from '../src/storage/secure';
 import { setScanCallback } from '../src/utils/scanBus';
 import { formatINR } from '../src/utils/format';
 import StatusBadge from '../src/components/StatusBadge';
+import ModuleSwitch from '../src/components/ModuleSwitch';
+import SparePartsReturnPanel from '../src/components/spareParts/SparePartsReturnPanel';
 import { AnimatedPressable, FadeInView } from '../src/components/AnimatedUI';
 import { COLORS, MAX_FONT_SCALE, RADIUS, SHADOW, SPACING } from '../src/theme';
 
 export default function ReturnExchangeScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const [retModule, setRetModule] = useState('CYCLES'); // 'CYCLES' | 'SPARE'
+  const [isOwner, setIsOwner] = useState(false);
   const [frameNo, setFrameNo] = useState('');
+
+  useEffect(() => {
+    getAuthSession().then((sess) => {
+      setIsOwner(String(sess?.role || '').toUpperCase() === 'OWNER');
+    });
+  }, []);
   const [unit, setUnit] = useState(null);
   const [returnType, setReturnType] = useState('EXCHANGE');
   const [condition, setCondition] = useState('GOOD');
@@ -117,6 +127,13 @@ export default function ReturnExchangeScreen() {
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
     >
       <StatusBar style="light" />
+      <View style={{ paddingHorizontal: SPACING.screenH, paddingTop: SPACING.md, paddingBottom: SPACING.xs }}>
+        <ModuleSwitch value={retModule} onChange={setRetModule} />
+      </View>
+
+      {retModule === 'SPARE' ? (
+        <SparePartsReturnPanel isOwner={isOwner} />
+      ) : (
       <ScrollView
         contentContainerStyle={[
           styles.container,
@@ -268,6 +285,7 @@ export default function ReturnExchangeScreen() {
           </AnimatedPressable>
         </FadeInView>
       </ScrollView>
+      )}
     </KeyboardAvoidingView>
   );
 }
