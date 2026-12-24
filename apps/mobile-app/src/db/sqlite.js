@@ -36,7 +36,7 @@ export async function initDatabase() {
       size TEXT,
       color TEXT,
       mrp REAL DEFAULT 0,
-      default_gst_rate REAL DEFAULT 12,
+      default_gst_rate REAL DEFAULT 5,
       bulk_qty INTEGER DEFAULT 0,
       model_name TEXT,
       brand_name TEXT
@@ -61,7 +61,7 @@ export async function initDatabase() {
       color TEXT,
       sku TEXT,
       hsn_code TEXT DEFAULT '87120010',
-      gst_rate REAL DEFAULT 12,
+      gst_rate REAL DEFAULT 5,
       is_e_cycle INTEGER DEFAULT 0,
       sold_invoice_no TEXT,
       updated_at TEXT
@@ -241,6 +241,12 @@ function toSafeNum(val, fallback = 0) {
   return Number.isFinite(n) ? n : fallback;
 }
 
+function toSafeGstRate(val, fallback = 5) {
+  if (val === null || val === undefined || val === '') return fallback;
+  const n = Number(val);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
 function toSafeStr(val, fallback = '') {
   if (val == null) return fallback;
   return String(val);
@@ -334,7 +340,7 @@ export async function upsertSyncPullData(data, isOwner) {
           toSafeStr(v.size),
           toSafeStr(v.color),
           toSafeNum(v.mrp, 0),
-          toSafeNum(v.default_gst_rate, 12),
+          toSafeGstRate(v.default_gst_rate, 5),
           toSafeNum(v.bulk_qty, 0),
           toSafeStr(v.model_name),
           toSafeStr(v.brand_name),
@@ -387,7 +393,7 @@ export async function upsertSyncPullData(data, isOwner) {
           toSafeStr(u.color),
           toSafeStr(u.sku),
           toSafeStr(u.hsn_code, '87120010'),
-          toSafeNum(u.gst_rate, 12),
+          toSafeGstRate(u.gst_rate, 5),
           u.is_e_cycle ? 1 : 0,
           u.updated_at ? toSafeStr(u.updated_at) : new Date().toISOString(),
         ]
@@ -717,6 +723,45 @@ export async function reserveLocalUnit(frameNumber) {
   await db.runAsync(
     `UPDATE cycle_units SET status = 'RESERVED', updated_at = ? WHERE LOWER(frame_number) = LOWER(?)`,
     [new Date().toISOString(), frameNumber]
+  );
+}
+
+export async function releaseLocalUnit(frameNumber) {
+  if (!frameNumber) return;
+  const db = await getDb();
+  await db.runAsync(
+    `UPDATE cycle_units SET status = 'AVAILABLE', updated_at = ?
+     WHERE LOWER(frame_number) = LOWER(?) AND status = 'RESERVED'`,
+    [new Date().toISOString(), frameNumber]
+  );
+}
+
+export async function deleteLocalDraftInvoice(localRefNo) {
+  if (!localRefNo) return;
+  const db = await getDb();
+  await db.runAsync(
+    `DELETE FROM sales_invoices WHERE (local_ref_no = ? OR invoice_no = ?) AND is_offline_draft = 1`,
+    [localRefNo, localRefNo]
+  );
+}
+
+export async function updateLocalDraftInvoiceTotals(localRefNo, { grand_total, paid_amount, balance_amount }) {
+  if (!localRefNo) return;
+  const db = await getDb();
+  const status =
+    Number(balance_amount || 0) <= 0 ? 'PAID' : Number(paid_amount || 0) > 0 ? 'PARTIAL' : 'UNPAID';
+  await db.runAsync(
+    `UPDATE sales_invoices
+     SET grand_total = ?, paid_amount = ?, balance_amount = ?, payment_status = ?
+     WHERE (local_ref_no = ? OR invoice_no = ?) AND is_offline_draft = 1`,
+    [
+      Number(grand_total || 0),
+      Number(paid_amount || 0),
+      Number(balance_amount || 0),
+      status,
+      localRefNo,
+      localRefNo,
+    ]
   );
 }
 

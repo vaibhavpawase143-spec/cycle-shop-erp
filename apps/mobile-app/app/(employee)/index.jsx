@@ -2,6 +2,7 @@ import React, { useCallback, useState } from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   ScrollView,
   StyleSheet,
@@ -26,7 +27,8 @@ import { enqueueSyncTx, generateLocalRef, getPendingSyncCount } from '../../src/
 import { getConnectionStatus, onSyncComplete, runFullSync } from '../../src/sync/syncEngine';
 import { getAuthSession } from '../../src/storage/secure';
 import { setScanCallback } from '../../src/utils/scanBus';
-import { formatINR } from '../../src/utils/format';
+import { formatINR, printReceipt, shareReceiptPdf, shareReceiptWhatsApp } from '../../src/utils/format';
+import { calculateBillTotals, resolveUnitGstRate, toMoney } from '../../src/utils/tax';
 import { showToast } from '../../src/components/Toast';
 import SyncBanner from '../../src/components/SyncBanner';
 import { AnimatedPressable, FadeInView } from '../../src/components/AnimatedUI';
@@ -50,6 +52,7 @@ export default function EmployeeQuickBillScreen() {
   const [payMode, setPayMode] = useState('CASH');
   const [discountPct, setDiscountPct] = useState('0');
   const [session, setSession] = useState(null);
+  const [savedReceipt, setSavedReceipt] = useState(null);
 
   const loadState = useCallback(async () => {
     const [status, pending, custs, sess] = await Promise.all([
@@ -109,12 +112,15 @@ export default function EmployeeQuickBillScreen() {
     setFrameQuery('');
   };
 
-  const subtotal = cart.reduce((s, u) => s + Number(u.selling_price || u.mrp || 0), 0);
   const cappedPct = Math.min(MAX_DISCOUNT_PCT, Math.max(0, Number(discountPct || 0)));
-  const discountAmt = Math.round((subtotal * cappedPct) / 100);
-  const taxable = Math.max(0, subtotal - discountAmt);
-  const gstAmt = Math.round(taxable * 0.12); // Locked 12% GST
-  const grandTotal = taxable + gstAmt;
+  const billTotals = calculateBillTotals({
+    items: cart,
+    billingMode: 'GST',
+    discountType: 'PERCENT',
+    discountValue: cappedPct,
+  });
+  const gstAmt = billTotals.gstAmount;
+  const grandTotal = billTotals.grandTotal;
 
   const handleCreateQuickBill = async () => {
     if (cart.length === 0) {
@@ -140,9 +146,27 @@ export default function EmployeeQuickBillScreen() {
     }
 
     const paidAmount = payMode === 'UDHAARI' || payMode === 'DRAFT' ? 0 : grandTotal;
-    const balanceAmount = grandTotal - paidAmount;
+    const balanceAmount = toMoney(Math.max(0, grandTotal - paidAmount));
     const localRefNo = generateLocalRef('DRAFT');
     const cleanCustName = selectedCustomer?.name || newCustomerName.trim() || `Customer (${typedDigits})`;
+    const cleanCustPhone = selectedCustomer?.whatsapp_no || selectedCustomer?.phone || typedDigits;
+    const receiptItems = [...cart];
+    const receiptSnapshot = {
+      invoiceNo: localRefNo,
+      invoiceDate: new Date().toISOString(),
+      shopName: session?.shop?.name || 'CyclePro Shop',
+      customerName: cleanCustName,
+      phone: cleanCustPhone,
+      items: receiptItems,
+      subtotal: billTotals.subtotal,
+      discountAmount: billTotals.discountAmount,
+      grandTotal,
+      paidAmount,
+      balanceAmount,
+      gstTotal: gstAmt,
+      gstRateLabel: billTotals.gstRateLabel,
+      paymentMode: payMode,
+    };
 
     await enqueueSyncTx({
       txType: 'SALE',
@@ -165,8 +189,8 @@ export default function EmployeeQuickBillScreen() {
           frame_number: u.frame_number,
           variant_id: u.variant_id,
           hsn_code: u.hsn_code || '87120010',
-          selling_price: Number(u.selling_price || u.mrp || 0),
-          gst_rate: Number(u.gst_rate || 12),
+          selling_price: toMoney(u.selling_price || u.mrp || 0),
+          gst_rate: resolveUnitGstRate(u, 'GST'),
         })),
         payments: paidAmount > 0 ? [{ mode: payMode === 'UPI' ? 'UPI' : 'CASH', amount: paidAmount }] : [],
         split_payments: {
@@ -208,7 +232,12 @@ export default function EmployeeQuickBillScreen() {
     setSelectedCustomer(null);
     const syncRes = await runFullSync().catch((err) => ({ ok: false, error: err?.message }));
     await loadState();
-    if (syncRes?.ok && !(syncRes.failedCount > 0) && !(syncRes.conflictCount > 0)) {
+    const syncClean = syncRes?.ok && !(syncRes.failedCount > 0) && !(syncRes.conflictCount > 0);
+    setSavedReceipt({
+      ...receiptSnapshot,
+      invoiceNo: syncClean ? `${localRefNo} (Synced)` : localRefNo,
+    });
+    if (syncClean) {
       showToast('Bill saved & synced with desktop', 'success');
     } else if (syncRes?.failedCount > 0 || syncRes?.conflictCount > 0) {
       Alert.alert(
@@ -457,7 +486,7 @@ export default function EmployeeQuickBillScreen() {
             <View style={styles.gstLockStrip}>
               <Ionicons name="lock-closed-outline" size={14} color={COLORS.navyMid} />
               <Text style={styles.gstLockText} maxFontSizeMultiplier={MAX_FONT_SCALE}>
-                GST 12% locked ({formatINR(gstAmt)}) • HSN non-editable
+                {billTotals.gstRateLabel} locked ({formatINR(gstAmt)}) • HSN non-editable
               </Text>
             </View>
 
@@ -501,6 +530,84 @@ export default function EmployeeQuickBillScreen() {
           </AnimatedPressable>
         </View>
       </KeyboardAvoidingView>
+
+      <Modal
+        visible={Boolean(savedReceipt)}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setSavedReceipt(null)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalCard, SHADOW_LG, { paddingBottom: Math.max(insets.bottom + 16, 22) }]}>
+            <View style={styles.modalBadge}>
+              <Ionicons name="checkmark-outline" size={28} color={COLORS.white} />
+            </View>
+            <Text style={styles.modalTitle} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+              Bill Saved!
+            </Text>
+            <Text style={styles.modalSub} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+              {savedReceipt?.invoiceNo} • {formatINR(savedReceipt?.grandTotal)}
+            </Text>
+            <Text style={styles.modalMeta} numberOfLines={1}>
+              {savedReceipt?.customerName} ({savedReceipt?.paymentMode})
+            </Text>
+
+            <AnimatedPressable
+              containerStyle={{ width: '100%', marginTop: SPACING.md }}
+              style={[styles.modalBtn, { backgroundColor: COLORS.teal }]}
+              onPress={async () => {
+                try {
+                  await printReceipt(savedReceipt);
+                } catch (err) {
+                  Alert.alert('Print Error', err?.message || 'Could not open Print preview.');
+                }
+              }}
+            >
+              <Ionicons name="print-outline" size={18} color={COLORS.white} />
+              <Text style={styles.modalBtnText}>Print Invoice</Text>
+            </AnimatedPressable>
+
+            <View style={styles.modalShareRow}>
+              <AnimatedPressable
+                containerStyle={{ flex: 1 }}
+                style={[styles.modalBtn, { backgroundColor: COLORS.whatsapp }]}
+                onPress={async () => {
+                  try {
+                    await shareReceiptWhatsApp(savedReceipt);
+                  } catch (err) {
+                    Alert.alert('WhatsApp Error', err?.message || 'Could not open WhatsApp.');
+                  }
+                }}
+              >
+                <Ionicons name="logo-whatsapp" size={18} color={COLORS.white} />
+                <Text style={styles.modalBtnText}>WhatsApp</Text>
+              </AnimatedPressable>
+              <AnimatedPressable
+                containerStyle={{ flex: 1 }}
+                style={[styles.modalBtn, { backgroundColor: COLORS.navy }]}
+                onPress={async () => {
+                  try {
+                    await shareReceiptPdf(savedReceipt);
+                  } catch (err) {
+                    Alert.alert('PDF Error', err?.message || 'Could not generate PDF.');
+                  }
+                }}
+              >
+                <Ionicons name="document-text-outline" size={18} color={COLORS.white} />
+                <Text style={styles.modalBtnText}>Share PDF</Text>
+              </AnimatedPressable>
+            </View>
+
+            <AnimatedPressable
+              containerStyle={{ width: '100%', marginTop: SPACING.sm }}
+              style={styles.modalOutlineBtn}
+              onPress={() => setSavedReceipt(null)}
+            >
+              <Text style={styles.modalOutlineText}>Done</Text>
+            </AnimatedPressable>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -705,4 +812,49 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   checkoutText: { color: COLORS.white, fontSize: 14.5, fontWeight: '800' },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(9, 28, 47, 0.58)',
+    justifyContent: 'flex-end',
+  },
+  modalCard: {
+    backgroundColor: COLORS.card,
+    borderTopLeftRadius: RADIUS.xxl,
+    borderTopRightRadius: RADIUS.xxl,
+    paddingHorizontal: SPACING.xl,
+    paddingTop: SPACING.xl,
+    alignItems: 'center',
+  },
+  modalBadge: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: COLORS.success,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: SPACING.sm,
+  },
+  modalTitle: { fontSize: 20, fontWeight: '800', color: COLORS.navy },
+  modalSub: { fontSize: 15, fontWeight: '800', color: COLORS.tealDark, marginTop: 2, fontVariant: ['tabular-nums'] },
+  modalMeta: { fontSize: 12.5, color: COLORS.textSecondary, marginTop: 2 },
+  modalShareRow: { flexDirection: 'row', gap: SPACING.sm, width: '100%', marginTop: SPACING.sm },
+  modalBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    minHeight: SPACING.touchMin,
+    borderRadius: RADIUS.md,
+  },
+  modalBtnText: { color: COLORS.white, fontSize: 14, fontWeight: '800' },
+  modalOutlineBtn: {
+    width: '100%',
+    minHeight: SPACING.touchMin,
+    borderRadius: RADIUS.md,
+    borderWidth: 1.5,
+    borderColor: COLORS.navy,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalOutlineText: { color: COLORS.navy, fontSize: 14, fontWeight: '800' },
 });

@@ -835,7 +835,8 @@ async function syncPull(req, res) {
                 COALESCE(v.sku_code, v.sku) AS sku,
                 COALESCE(v.size, v.wheel_size, m.variant_size) AS size,
                 COALESCE(v.color, m.variant_color) AS color,
-                v.default_gst_rate AS gst_rate,
+                COALESCE(m.gst_rate, v.default_gst_rate, 5.00) AS gst_rate,
+                FALSE AS tax_inclusive,
                 m.id AS model_id,
                 m.name AS model_name,
                 COALESCE(m.is_e_cycle, m.is_electric, FALSE) AS is_e_cycle,
@@ -856,7 +857,7 @@ async function syncPull(req, res) {
         `SELECT v.id, v.model_id, COALESCE(v.sku_code, v.sku) AS sku,
                 COALESCE(v.size, v.wheel_size, m.variant_size) AS size,
                 COALESCE(v.color, m.variant_color) AS color,
-                v.mrp, v.default_gst_rate, v.bulk_qty,
+                v.mrp, COALESCE(m.gst_rate, v.default_gst_rate, 5.00) AS default_gst_rate, v.bulk_qty,
                 m.name AS model_name, b.name AS brand_name
          FROM cycle_variants v
          JOIN cycle_models m ON m.id = v.model_id

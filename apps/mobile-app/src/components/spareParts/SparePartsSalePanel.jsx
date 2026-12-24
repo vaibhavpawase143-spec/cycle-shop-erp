@@ -20,7 +20,7 @@ import {
   listSpareParts,
   makeIdempotencyKey,
 } from '../../api/spareParts';
-import { formatINR, shareReceiptWhatsApp } from '../../utils/format';
+import { formatINR, printReceipt, shareReceiptPdf, shareReceiptWhatsApp } from '../../utils/format';
 import SparePartsLockedCard from '../SparePartsLockedCard';
 import { showToast } from '../Toast';
 import { AnimatedPressable, FadeInView } from '../AnimatedUI';
@@ -182,6 +182,35 @@ export default function SparePartsSalePanel({ isOwner = false, shopName = 'Cycle
             ))}
           </View>
 
+          <AnimatedPressable
+            style={[styles.btn, { backgroundColor: COLORS.teal, marginBottom: SPACING.sm, width: '100%' }]}
+            onPress={async () => {
+              try {
+                await printReceipt({
+                  phone: receipt.phone,
+                  invoiceNo: receipt.invoice?.invoice_no,
+                  shopName,
+                  customerName: receipt.customerName,
+                  items: receipt.items.map((it) => ({
+                    model_name: it.name,
+                    sku: `${it.sku} (${it.unit_mode})`,
+                    qty: it.qty,
+                    line_total: it.line_total,
+                  })),
+                  grandTotal: receipt.invoice?.grand_total,
+                  paidAmount: receipt.invoice?.grand_total,
+                  balanceAmount: 0,
+                  paymentMode: 'CASH/COUNTER',
+                });
+              } catch (err) {
+                Alert.alert('Print Error', err?.message || 'Could not open Print preview.');
+              }
+            }}
+          >
+            <Ionicons name="print-outline" size={17} color={COLORS.white} />
+            <Text style={styles.btnText}>Print Invoice</Text>
+          </AnimatedPressable>
+
           <View style={styles.shareRow}>
             <AnimatedPressable
               containerStyle={{ flex: 1 }}
@@ -209,13 +238,41 @@ export default function SparePartsSalePanel({ isOwner = false, shopName = 'Cycle
             </AnimatedPressable>
             <AnimatedPressable
               containerStyle={{ flex: 1 }}
-              style={[styles.btn, { backgroundColor: COLORS.navy }]}
-              onPress={() => setReceipt(null)}
+              style={[styles.btn, { backgroundColor: COLORS.indigo }]}
+              onPress={async () => {
+                try {
+                  await shareReceiptPdf({
+                    phone: receipt.phone,
+                    invoiceNo: receipt.invoice?.invoice_no,
+                    shopName,
+                    customerName: receipt.customerName,
+                    items: receipt.items.map((it) => ({
+                      model_name: it.name,
+                      sku: `${it.sku} (${it.unit_mode})`,
+                      qty: it.qty,
+                      line_total: it.line_total,
+                    })),
+                    grandTotal: receipt.invoice?.grand_total,
+                    paidAmount: receipt.invoice?.grand_total,
+                    balanceAmount: 0,
+                    paymentMode: 'CASH/COUNTER',
+                  });
+                } catch (err) {
+                  Alert.alert('PDF Error', err?.message || 'Could not generate PDF.');
+                }
+              }}
             >
-              <Ionicons name="add-outline" size={18} color={COLORS.white} />
-              <Text style={styles.btnText}>New Bill</Text>
+              <Ionicons name="document-text-outline" size={17} color={COLORS.white} />
+              <Text style={styles.btnText}>Share PDF</Text>
             </AnimatedPressable>
           </View>
+          <AnimatedPressable
+            style={[styles.btn, { backgroundColor: COLORS.navy, marginTop: SPACING.sm, width: '100%' }]}
+            onPress={() => setReceipt(null)}
+          >
+            <Ionicons name="add-outline" size={18} color={COLORS.white} />
+            <Text style={styles.btnText}>New Bill</Text>
+          </AnimatedPressable>
         </FadeInView>
       </ScrollView>
     );

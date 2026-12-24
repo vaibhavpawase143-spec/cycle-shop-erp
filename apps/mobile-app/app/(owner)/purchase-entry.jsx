@@ -113,7 +113,7 @@ export default function PurchaseEntryScreen() {
             purchase_rate: price,
             list_price: price,
             unit_price: price,
-            gst_rate: Number(selectedVariant.default_gst_rate || 12),
+            gst_rate: Number(selectedVariant.default_gst_rate ?? 5),
             units: [
               {
                 frame_number: frameNumber.trim(),

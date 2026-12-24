@@ -27,7 +27,8 @@ import { enqueueSyncTx, generateLocalRef } from '../src/db/syncQueue';
 import { runFullSync } from '../src/sync/syncEngine';
 import { getAuthSession } from '../src/storage/secure';
 import { setScanCallback } from '../src/utils/scanBus';
-import { formatINR, shareReceiptPdf, shareReceiptWhatsApp } from '../src/utils/format';
+import { formatINR, printReceipt, shareReceiptPdf, shareReceiptWhatsApp } from '../src/utils/format';
+import { calculateBillTotals, resolveUnitGstRate, toMoney } from '../src/utils/tax';
 import SplitPaymentBox from '../src/components/SplitPaymentBox';
 import ModuleSwitch from '../src/components/ModuleSwitch';
 import SparePartsSalePanel from '../src/components/spareParts/SparePartsSalePanel';
@@ -69,7 +70,8 @@ export default function SalesEntryScreen() {
         const u = await findUnitByFrameLocal(String(params.frame), String(sess?.role || '').toUpperCase() === 'OWNER');
         if (u && ['AVAILABLE', 'IN_STOCK'].includes(String(u.status || '').toUpperCase())) {
           setCart([u]);
-          setPay({ cash: String(u.selling_price || u.mrp || 0), upi: '0', bank: '0' });
+          const initTotals = calculateBillTotals({ items: [u], billingMode: 'GST', discountType: 'PERCENT', discountValue: 0 });
+          setPay({ cash: String(initTotals.grandTotal), upi: '0', bank: '0' });
         }
       }
     })();
@@ -83,8 +85,14 @@ export default function SalesEntryScreen() {
         return prev;
       }
       const next = [...prev, unit];
-      const nextTotal = next.reduce((s, it) => s + Number(it.selling_price || it.mrp || 0), 0);
-      setPay({ cash: String(Math.round(nextTotal)), upi: '0', bank: '0' });
+      const nextPct = !isOwner ? Math.min(MAX_EMPLOYEE_DISCOUNT_PCT, Math.max(0, Number(discountPct || 0))) : Math.max(0, Number(discountPct || 0));
+      const nextTotals = calculateBillTotals({
+        items: next,
+        billingMode,
+        discountType: 'PERCENT',
+        discountValue: nextPct,
+      });
+      setPay({ cash: String(nextTotals.grandTotal), upi: '0', bank: '0' });
       return next;
     });
   };
@@ -113,18 +121,27 @@ export default function SalesEntryScreen() {
   };
 
   const totals = useMemo(() => {
-    const subtotal = cart.reduce((s, it) => s + Number(it.selling_price || it.mrp || 0), 0);
     let pct = Math.max(0, Number(discountPct || 0));
     if (!isOwner && pct > MAX_EMPLOYEE_DISCOUNT_PCT) {
       pct = MAX_EMPLOYEE_DISCOUNT_PCT;
     }
-    const discountAmount = Math.round((subtotal * pct) / 100);
-    const taxable = Math.max(0, subtotal - discountAmount);
-    const gstAmount = billingMode === 'GST' ? Math.round(taxable * 0.12) : 0;
-    const grandTotal = taxable + gstAmount;
-    const paidAmount = Number(pay.cash || 0) + Number(pay.upi || 0) + Number(pay.bank || 0);
-    const balanceAmount = Math.max(0, grandTotal - paidAmount);
-    return { subtotal, discountAmount, gstAmount, grandTotal, paidAmount, balanceAmount };
+    const calc = calculateBillTotals({
+      items: cart,
+      billingMode,
+      discountType: 'PERCENT',
+      discountValue: pct,
+    });
+    const paidAmount = toMoney(Number(pay.cash || 0) + Number(pay.upi || 0) + Number(pay.bank || 0));
+    const balanceAmount = toMoney(Math.max(0, calc.grandTotal - paidAmount));
+    return {
+      subtotal: calc.subtotal,
+      discountAmount: calc.discountAmount,
+      gstAmount: calc.gstAmount,
+      gstRateLabel: calc.gstRateLabel,
+      grandTotal: calc.grandTotal,
+      paidAmount,
+      balanceAmount,
+    };
   }, [cart, discountPct, billingMode, pay, isOwner]);
 
   const handleDiscountChange = (val) => {
@@ -190,8 +207,8 @@ export default function SalesEntryScreen() {
           frame_number: u.frame_number,
           variant_id: u.variant_id,
           hsn_code: u.hsn_code || '87120010',
-          selling_price: Number(u.selling_price || u.mrp || 0),
-          gst_rate: billingMode === 'GST' ? Number(u.gst_rate || 12) : 0,
+          selling_price: toMoney(u.selling_price || u.mrp || 0),
+          gst_rate: resolveUnitGstRate(u, billingMode),
         })),
         payments,
         split_payments: {
@@ -228,19 +245,31 @@ export default function SalesEntryScreen() {
       }
 
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      const syncRes = await runFullSync().catch(() => ({ ok: false }));
-      const finalNo = syncRes?.ok ? 'Synced (INV assigned)' : localRefNo;
+      const syncRes = await runFullSync().catch((err) => ({ ok: false, error: err?.message }));
+      const syncSucceededCleanly =
+        syncRes?.ok && !(syncRes.failedCount > 0) && !(syncRes.conflictCount > 0);
+      if (syncRes?.failedCount > 0 || syncRes?.conflictCount > 0) {
+        Alert.alert(
+          'Bill Sync Issue',
+          `Saved locally as ${localRefNo}.\n\n${syncRes.error || 'Check Sync Queue for details.'}`
+        );
+      }
+      const finalNo = syncSucceededCleanly ? 'Synced (INV assigned)' : localRefNo;
 
       setSavedReceipt({
         invoiceNo: finalNo,
+        invoiceDate: new Date().toISOString(),
         shopName: session?.shop?.name || 'CyclePro Shop',
         customerName: cleanCustName,
         phone: cleanCustPhone,
         items: cart,
+        subtotal: totals.subtotal,
+        discountAmount: totals.discountAmount,
         grandTotal: totals.grandTotal,
         paidAmount: totals.paidAmount,
         balanceAmount: totals.balanceAmount,
         gstTotal: totals.gstAmount,
+        gstRateLabel: billingMode === 'GST' ? totals.gstRateLabel : 'GST (0%)',
         paymentMode: payments.map((p) => p.mode).join('+') || 'DUE',
       });
     } finally {
@@ -297,6 +326,23 @@ export default function SalesEntryScreen() {
 
             <AnimatedPressable
               containerStyle={{ width: '100%' }}
+              style={[styles.primaryBtn, { backgroundColor: COLORS.teal }]}
+              onPress={async () => {
+                try {
+                  await printReceipt(savedReceipt);
+                } catch (err) {
+                  Alert.alert('Print Error', err?.message || 'Could not open Print preview.');
+                }
+              }}
+            >
+              <Ionicons name="print-outline" size={19} color={COLORS.white} />
+              <Text style={styles.primaryBtnText} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+                Print Invoice
+              </Text>
+            </AnimatedPressable>
+
+            <AnimatedPressable
+              containerStyle={{ width: '100%', marginTop: SPACING.sm + 2 }}
               style={[styles.primaryBtn, { backgroundColor: COLORS.whatsapp }]}
               onPress={() => shareReceiptWhatsApp(savedReceipt)}
             >
@@ -403,7 +449,7 @@ export default function SalesEntryScreen() {
                     style={[styles.tabText, active && styles.tabTextActive]}
                     allowFontScaling={false}
                   >
-                    {m === 'GST' ? 'GST (Locked 12%)' : 'Non-GST'}
+                    {m === 'GST' ? `${totals.gstRateLabel} (Locked)` : 'Non-GST'}
                   </Text>
                 </TouchableOpacity>
               );
@@ -570,7 +616,7 @@ export default function SalesEntryScreen() {
             <Text style={[styles.metaVal, styles.tabular]}>-{formatINR(totals.discountAmount)}</Text>
           </View>
           <View style={styles.rowBetween}>
-            <Text style={styles.metaText}>GST</Text>
+            <Text style={styles.metaText}>{billingMode === 'GST' ? totals.gstRateLabel : 'GST (0%)'}</Text>
             <Text style={[styles.metaVal, styles.tabular]}>{formatINR(totals.gstAmount)}</Text>
           </View>
         </FadeInView>
