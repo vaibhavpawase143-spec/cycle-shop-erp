@@ -999,6 +999,40 @@ async function startFreeTrial(req, res) {
       [crypto.randomUUID(), shopId]
     );
 
+    const spSupId = crypto.randomUUID();
+    await client.query(
+      `INSERT INTO suppliers (id, shop_id, supplier_name, name, phone, city, state, state_code, supplier_type, supply_scope, is_active)
+       VALUES ($1, $2, 'Pune Spares & Accessories (Demo)', 'Pune Spares & Accessories (Demo)', '9820011224', 'Pune', 'Maharashtra', '27', 'Wholesaler', 'SPARE_PARTS', TRUE)`,
+      [spSupId, shopId]
+    );
+
+    const sp1Id = crypto.randomUUID();
+    const sp2Id = crypto.randomUUID();
+    const sp3Id = crypto.randomUUID();
+    await client.query(
+      `INSERT INTO spare_parts (id, shop_id, sku, name, alias, unit_code, pack_qty, allow_pair_split, purchase_price, selling_price, stock_qty)
+       VALUES
+         ($1, $4, 'DEMO-SP-BELL', 'Brass Cycle Bell', 'Ghanti', 'PC', 1, FALSE, 45, 85, 20),
+         ($2, $4, 'DEMO-SP-PEDAL', 'Alloy Pedal Pair', 'Pedal', 'PR', 2, TRUE, 180, 320, 12),
+         ($3, $4, 'DEMO-SP-TUBE', '26T Butyl Tube', 'Tube', 'PC', 1, FALSE, 95, 165, 15)
+       ON CONFLICT (shop_id, sku) DO NOTHING`,
+      [sp1Id, sp2Id, sp3Id, shopId]
+    );
+
+    const demoGrnId = crypto.randomUUID();
+    await client.query(
+      `INSERT INTO spare_part_grns (
+         id, shop_id, supplier_id, grn_no, invoice_number, gst_mode, subtotal, gst_total, total_amount, payment_status, status, idempotency_key, created_by
+       ) VALUES ($1,$2,$3,$4,'DEMO-SP-INV-01','REGULAR',3060,550.80,3610.80,'UNPAID','POSTED',$5,$6)
+       ON CONFLICT (shop_id, idempotency_key) DO NOTHING`,
+      [demoGrnId, shopId, spSupId, `SPGRN-DEMO-${randSuffix}`, `demo-grn-${shopId}`, userId]
+    );
+    await client.query(
+      `INSERT INTO spare_part_grn_items (id, shop_id, grn_id, spare_part_id, unit_code, qty, purchase_price, gst_rate, gst_amount, line_total)
+       VALUES ($1,$2,$3,$4,'PC',20,45,18,162,1062)`,
+      [crypto.randomUUID(), shopId, demoGrnId, sp1Id]
+    );
+
     await client.query(
       `INSERT INTO customers (id, shop_id, name, full_name, phone, mobile, city, state, is_active)
        VALUES ($1, $2, 'Aarav Kulkarni (Demo)', 'Aarav Kulkarni (Demo)', '9822011223', '9822011223', 'Pune', 'Maharashtra', TRUE)`,
