@@ -16,6 +16,7 @@ import {
   QrCode,
   Search,
   Trash2,
+  Wrench,
   Zap,
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
@@ -111,6 +112,15 @@ function PosBillingContent({ activeShop, profile }) {
     gstin: '',
   });
   const [customFieldValues, setCustomFieldValues] = useState({});
+
+  // Cycle vs Spare Parts POS Mode
+  const [posItemTab, setPosItemTab] = useState('CYCLE'); // 'CYCLE' | 'SPARE_PARTS'
+  const [spareSearch, setSpareSearch] = useState('');
+  const [spareResults, setSpareResults] = useState([]);
+  const [spareLoading, setSpareLoading] = useState(false);
+  const [spareCart, setSpareCart] = useState([]);
+  const [sparePlanBlocked, setSparePlanBlocked] = useState('');
+  const [spareSaving, setSpareSaving] = useState(false);
 
   // Inline Cart + Stock & Master Catalog Autocomplete
   const [showStockPicker, setShowStockPicker] = useState(false);
@@ -705,6 +715,25 @@ function PosBillingContent({ activeShop, profile }) {
         message: `${exact.brand_name || ''} ${exact.model_name || ''} (${exact.frame_number})`.trim(),
       });
     } else {
+      try {
+        const spRes = await apiClient.get('/spare-parts', { params: { search: trimmed } });
+        const spList = Array.isArray(spRes.data?.items) ? spRes.data.items : [];
+        if (spList.length > 0) {
+          setSpareResults(spList);
+          setSpareSearch(trimmed);
+          setPosItemTab('SPARE_PARTS');
+          setFrameQuery('');
+          setError('');
+          pushToast({
+            type: 'info',
+            title: 'Switched to Spare Parts',
+            message: `Found ${spList[0].name} (${spList[0].sku}) in Spare Parts.`,
+          });
+          return;
+        }
+      } catch {
+        // ignore if spare parts disabled or unavailable
+      }
       let msg = `Frame number "${q}" is already SOLD, not available, or belongs to another shop.`;
       try {
         const { data } = await apiClient.get('/stock/units', { params: { search: q } });
@@ -724,6 +753,97 @@ function PosBillingContent({ activeShop, profile }) {
     if (e.key !== 'Enter') return;
     e.preventDefault();
     await resolveScannedQrOrFrame(frameQuery);
+  }
+
+  async function searchSpareParts(q = spareSearch) {
+    setSpareLoading(true);
+    setSparePlanBlocked('');
+    try {
+      const { data } = await apiClient.get('/spare-parts', { params: q ? { search: q } : {} });
+      setSpareResults(Array.isArray(data?.items) ? data.items : []);
+    } catch (err) {
+      if (err?.response?.status === 403 && err?.response?.data?.code === 'PLAN_UPGRADE_REQUIRED') {
+        setSparePlanBlocked(err.response.data.error || 'Upgrade to Full Suite to bill Spare Parts.');
+      } else {
+        setError(err?.response?.data?.error || 'Failed to search spare parts');
+      }
+    } finally {
+      setSpareLoading(false);
+    }
+  }
+
+  function addSparePartToCart(part) {
+    setError('');
+    setSpareCart((prev) => {
+      const idx = prev.findIndex((x) => x.spare_part_id === part.id);
+      if (idx >= 0) {
+        return prev.map((x, i) => (i === idx ? { ...x, qty: Number(x.qty) + 1 } : x));
+      }
+      return [
+        ...prev,
+        {
+          spare_part_id: part.id,
+          sku: part.sku,
+          name: part.name,
+          unit_code: part.unit_code || 'PC',
+          unit_mode: part.unit_code || 'PC',
+          qty: 1,
+          selling_price: Number(part.selling_price || 0),
+          stock_qty: Number(part.stock_qty || 0),
+        },
+      ];
+    });
+  }
+
+  async function handleSaveSparePartsSale() {
+    setError('');
+    if (spareCart.length === 0) {
+      setError('Add at least one spare part to the cart.');
+      return;
+    }
+    const mobileVal = String(
+      customerMode === 'existing'
+        ? selectedCustomer?.mobile || selectedCustomer?.phone || ''
+        : newCustomer.mobile || editCustomerDetails.customer_mobile || ''
+    ).trim();
+    if (!/^[6-9]\d{9}$/.test(mobileVal) || mobileVal === '0000000000') {
+      setError('Valid 10-digit Indian customer mobile number is compulsory for saving a bill.');
+      return;
+    }
+    const custName =
+      customerMode === 'existing'
+        ? selectedCustomer?.full_name || selectedCustomer?.name || ''
+        : newCustomer.full_name || editCustomerDetails.customer_name || '';
+
+    setSpareSaving(true);
+    try {
+      const idempKey =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? `pos-sp-${crypto.randomUUID()}`
+          : `pos-sp-${Date.now()}`;
+      const { data } = await apiClient.post('/spare-parts/sales', {
+        customer_mobile: mobileVal,
+        customer_name: custName || undefined,
+        idempotency_key: idempKey,
+        items: spareCart.map((it) => ({
+          spare_part_id: it.spare_part_id,
+          qty: Number(it.qty || 1),
+          unit_mode: it.unit_mode,
+          selling_price: Number(it.selling_price || 0),
+        })),
+      });
+      pushToast({
+        type: 'success',
+        title: 'Spare Parts Bill Saved',
+        message: `Invoice ${data?.invoice?.invoice_no || ''} created.`,
+      });
+      setSpareCart([]);
+      await searchSpareParts(spareSearch);
+    } catch (err) {
+      setError(err?.response?.data?.error || 'Failed to save spare parts bill');
+    } finally {
+      setSpareSaving(false);
+    }
   }
 
   function addManualRow() {
@@ -1722,17 +1842,39 @@ function PosBillingContent({ activeShop, profile }) {
           <div className="bg-white rounded-xl border border-slate-200 overflow-visible min-h-[360px] flex flex-col">
             <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2 font-bold text-slate-800">
-                <Bike className="w-4 h-4 text-[#0F3D91]" />
-                <span>
-                  {t.billingCart} ({totalCartPcs} {totalCartPcs === 1 ? 'Cycle' : 'Cycles'} &bull; PCS)
-                </span>
-                {invoiceType === 'WHOLESALE' && (
+                <div className="flex bg-slate-100 p-0.5 rounded-lg text-xs font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setPosItemTab('CYCLE')}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md cursor-pointer ${
+                      posItemTab === 'CYCLE' ? 'bg-white text-[#0F3D91] shadow-xs' : 'text-slate-600'
+                    }`}
+                  >
+                    <Bike className="w-3.5 h-3.5" />
+                    Cycle ({totalCartPcs})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPosItemTab('SPARE_PARTS');
+                      if (spareResults.length === 0) searchSpareParts('');
+                    }}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md cursor-pointer ${
+                      posItemTab === 'SPARE_PARTS' ? 'bg-white text-[#0F3D91] shadow-xs' : 'text-slate-600'
+                    }`}
+                  >
+                    <Wrench className="w-3.5 h-3.5" />
+                    Spare Parts ({spareCart.length})
+                  </button>
+                </div>
+                {posItemTab === 'CYCLE' && invoiceType === 'WHOLESALE' && (
                   <span className="rounded-full bg-indigo-50 border border-indigo-200 px-2 py-0.5 text-[10px] font-bold text-indigo-700">
                     Wholesale Qty Enabled
                   </span>
                 )}
               </div>
 
+              {posItemTab === 'CYCLE' && (
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
@@ -1757,7 +1899,155 @@ function PosBillingContent({ activeShop, profile }) {
                   {t.addCycle}
                 </button>
               </div>
+              )}
             </div>
+
+            {posItemTab === 'SPARE_PARTS' && (
+              <div className="p-4 space-y-3">
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                    <input
+                      type="text"
+                      value={spareSearch}
+                      onChange={(e) => setSpareSearch(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          searchSpareParts(spareSearch);
+                        }
+                      }}
+                      placeholder="Search spare parts by SKU, name, or alias..."
+                      className="w-full rounded-lg border border-slate-300 pl-9 pr-3 py-1.5 text-xs"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => searchSpareParts(spareSearch)}
+                    className="rounded-lg bg-[#0F3D91] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                  >
+                    Search
+                  </button>
+                </div>
+
+                {sparePlanBlocked && (
+                  <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
+                    {sparePlanBlocked}
+                  </div>
+                )}
+
+                {!sparePlanBlocked && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-44 overflow-y-auto">
+                    {spareLoading ? (
+                      <p className="text-xs text-slate-400 col-span-2 py-2 text-center">Loading spare parts...</p>
+                    ) : spareResults.length === 0 ? (
+                      <p className="text-xs text-slate-400 col-span-2 py-2 text-center">No matching spare parts found.</p>
+                    ) : (
+                      spareResults.slice(0, 10).map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => addSparePartToCart(p)}
+                          className="text-left rounded-lg border border-slate-200 bg-slate-50 p-2 hover:border-[#0F3D91] hover:bg-blue-50/40 flex items-center justify-between cursor-pointer"
+                        >
+                          <div>
+                            <div className="font-semibold text-slate-900 text-xs">{p.name}</div>
+                            <div className="text-[11px] text-slate-500">
+                              {p.sku} · <span className="font-semibold">{p.unit_code}</span> · Stock: {p.stock_qty}
+                            </div>
+                          </div>
+                          <div className="text-right">
+                            <div className="font-bold text-slate-900 text-xs">{formatINR(p.selling_price)}</div>
+                            <span className="text-[10px] font-semibold text-emerald-700">+ Add</span>
+                          </div>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                )}
+
+                {spareCart.length > 0 && (
+                  <div className="border rounded-lg overflow-hidden">
+                    <table className="w-full text-xs">
+                      <thead className="bg-slate-50 border-b text-slate-600">
+                        <tr>
+                          <th className="text-left p-2">Spare Part</th>
+                          <th className="text-left p-2">Unit</th>
+                          <th className="text-right p-2">Qty</th>
+                          <th className="text-right p-2">Rate ₹</th>
+                          <th className="text-right p-2">Total</th>
+                          <th className="p-2"></th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {spareCart.map((it, idx) => (
+                          <tr key={it.spare_part_id} className="border-b last:border-0">
+                            <td className="p-2 font-medium">{it.name} <span className="text-slate-400">({it.sku})</span></td>
+                            <td className="p-2">
+                              <select
+                                value={it.unit_mode}
+                                onChange={(e) => setSpareCart((prev) => prev.map((x, i) => (i === idx ? { ...x, unit_mode: e.target.value } : x)))}
+                                className="border rounded px-1.5 py-1"
+                              >
+                                {it.unit_code === 'PR' ? (
+                                  <>
+                                    <option value="PC">PC</option>
+                                    <option value="PR">PR</option>
+                                  </>
+                                ) : (
+                                  <option value={it.unit_code}>{it.unit_code}</option>
+                                )}
+                              </select>
+                            </td>
+                            <td className="p-2 text-right">
+                              <input
+                                type="number"
+                                min="1"
+                                value={it.qty}
+                                onChange={(e) => setSpareCart((prev) => prev.map((x, i) => (i === idx ? { ...x, qty: Math.max(1, Number(e.target.value) || 1) } : x)))}
+                                className="w-16 border rounded px-1.5 py-1 text-right"
+                              />
+                            </td>
+                            <td className="p-2 text-right">
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                value={it.selling_price}
+                                onChange={(e) => setSpareCart((prev) => prev.map((x, i) => (i === idx ? { ...x, selling_price: Math.max(0, Number(e.target.value) || 0) } : x)))}
+                                className="w-20 border rounded px-1.5 py-1 text-right"
+                              />
+                            </td>
+                            <td className="p-2 text-right font-semibold">{formatINR(Number(it.qty) * Number(it.selling_price))}</td>
+                            <td className="p-2 text-right">
+                              <button type="button" onClick={() => setSpareCart((prev) => prev.filter((_, i) => i !== idx))} className="text-red-500 cursor-pointer">
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    <div className="p-2.5 bg-slate-50 border-t flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-800">
+                        Total: {formatINR(spareCart.reduce((s, it) => s + Number(it.qty) * Number(it.selling_price), 0))}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={spareSaving}
+                        onClick={handleSaveSparePartsSale}
+                        className="rounded-lg bg-[#0F3D91] px-4 py-1.5 text-xs font-semibold text-white disabled:opacity-50 cursor-pointer"
+                      >
+                        {spareSaving ? 'Saving...' : 'Save Spare Parts Bill'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {posItemTab === 'CYCLE' && (
+            <>
 
             {/* Instant QR / Barcode Scan Bar */}
             <div className="px-4 py-2.5 bg-blue-50/60 border-b border-slate-200 flex flex-wrap items-center gap-2">
@@ -2406,6 +2696,8 @@ function PosBillingContent({ activeShop, profile }) {
                 {language === 'mr' ? 'Enter = पुढचा रकाना • ↑/↓ = निवड' : 'Enter = Next Field • ↑/↓ = Select • F4 = Save & Print'}
               </span>
             </div>
+            </>
+            )}
           </div>
         </div>
 
