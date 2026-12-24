@@ -144,6 +144,24 @@ test('Positive: SPARE_PARTS & BOTH supplier filter, GRN increments stock once, i
   assert.equal(cycList.data.suppliers.length, 1);
   assert.equal(cycList.data.suppliers[0].supply_scope, 'BOTH');
 
+  // PUT /api/suppliers/:id updates supply_scope, preserves when omitted, rejects invalid
+  const updScope = await reqJson('PUT', `/api/suppliers/${supSp.data.supplier.id}`, shop.ownerToken, {
+    supply_scope: 'BOTH',
+  });
+  assert.equal(updScope.status, 200);
+  assert.equal(updScope.data.supplier.supply_scope, 'BOTH');
+
+  const updOmit = await reqJson('PUT', `/api/suppliers/${supSp.data.supplier.id}`, shop.ownerToken, {
+    city: 'Nashik',
+  });
+  assert.equal(updOmit.status, 200);
+  assert.equal(updOmit.data.supplier.supply_scope, 'BOTH');
+
+  const updBad = await reqJson('PUT', `/api/suppliers/${supSp.data.supplier.id}`, shop.ownerToken, {
+    supply_scope: 'INVALID_SCOPE',
+  });
+  assert.equal(updBad.status, 400);
+
   const partRes = await reqJson('POST', '/api/spare-parts', shop.ownerToken, {
     sku: 'GRN-PAD-01',
     name: 'Brake Pad',

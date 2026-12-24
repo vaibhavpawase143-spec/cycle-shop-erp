@@ -140,8 +140,12 @@ async function createSupplier(req, res) {
   const cleanName = norm.supplier_name;
   const cleanGstin = norm.gstin;
   const normalizedType = normalizeSupplierType(supplier_type);
+  const hasScope = body.supply_scope !== undefined && body.supply_scope !== null && String(body.supply_scope).trim() !== '';
   const rawScope = String(body.supply_scope || '').trim().toUpperCase();
-  const supplyScope = ['CYCLE', 'SPARE_PARTS', 'BOTH'].includes(rawScope) ? rawScope : 'CYCLE';
+  if (hasScope && !['CYCLE', 'SPARE_PARTS', 'BOTH'].includes(rawScope)) {
+    return res.status(400).json({ error: 'supply_scope must be CYCLE, SPARE_PARTS, or BOTH' });
+  }
+  const supplyScope = hasScope ? rawScope : 'CYCLE';
   const cleanPhone = norm.mobile || null;
   const cleanBank = {
     bank_name: norm.bank_name,
@@ -279,6 +283,14 @@ async function updateSupplier(req, res) {
       const cleanName = norm.supplier_name;
       const cleanPhone = norm.mobile || null;
       const normalizedType = normalizeSupplierType(body.supplier_type || curr.supplier_type);
+      const hasScope = body.supply_scope !== undefined && body.supply_scope !== null && String(body.supply_scope).trim() !== '';
+      const rawScope = String(body.supply_scope || '').trim().toUpperCase();
+      if (hasScope && !['CYCLE', 'SPARE_PARTS', 'BOTH'].includes(rawScope)) {
+        const err = new Error('supply_scope must be CYCLE, SPARE_PARTS, or BOTH');
+        err.statusCode = 400;
+        throw err;
+      }
+      const nextSupplyScope = hasScope ? rawScope : curr.supply_scope || 'CYCLE';
 
       const r = await client.query(
         `UPDATE suppliers
@@ -287,6 +299,7 @@ async function updateSupplier(req, res) {
              supplier_name = $2,
              branch_name = $3,
              supplier_type = $4,
+             supply_scope = $20,
              gstin = $5,
              pan = $6,
              msme_udyam_no = $7,
@@ -324,6 +337,7 @@ async function updateSupplier(req, res) {
           norm.upi_id,
           id,
           shopId,
+          nextSupplyScope,
         ]
       );
       await enqueueSync(client, shopId, 'suppliers', id, 'UPDATE', r.rows[0]);

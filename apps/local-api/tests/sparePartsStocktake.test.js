@@ -85,6 +85,7 @@ test.before(async () => {
 
 test.after(async () => {
   for (const sid of createdShopIds) {
+    await pool.query('DELETE FROM shop_plan_entitlements WHERE shop_id = $1', [sid]);
     await pool.query('DELETE FROM spare_part_stocktake_items WHERE shop_id = $1', [sid]);
     await pool.query('DELETE FROM spare_part_stocktakes WHERE shop_id = $1', [sid]);
     await pool.query('DELETE FROM spare_part_movements WHERE shop_id = $1', [sid]);
@@ -197,4 +198,38 @@ test('Negative: EMPLOYEE approve 403, missing reason/negative count 400, already
 
   const partsUnchanged = await reqJson('GET', '/api/spare-parts', shopA.ownerToken);
   assert.equal(partsUnchanged.data.items[0].stock_qty, 5);
+});
+
+test('GET /api/spare-parts/stocktakes: RLS isolation, ?status= filter, plan gating, and EMPLOYEE safe response', async () => {
+  const shopA = await createTempShop('44D');
+  const shopB = await createTempShop('55E');
+
+  const stA = (await reqJson('POST', '/api/spare-parts/stocktakes', shopA.empToken)).data.stocktake.id;
+  await reqJson('POST', '/api/spare-parts/stocktakes', shopB.empToken);
+
+  const listAll = await reqJson('GET', '/api/spare-parts/stocktakes', shopA.empToken);
+  assert.equal(listAll.status, 200);
+  assert.equal(listAll.data.stocktakes.length, 1);
+  assert.equal(listAll.data.stocktakes[0].id, stA);
+  assert.equal('purchase_price' in listAll.data.stocktakes[0], false);
+
+  const listOpen = await reqJson('GET', '/api/spare-parts/stocktakes?status=OPEN', shopA.ownerToken);
+  assert.equal(listOpen.status, 200);
+  assert.equal(listOpen.data.stocktakes.length, 1);
+
+  const listPending = await reqJson('GET', '/api/spare-parts/stocktakes?status=PENDING_APPROVAL', shopA.ownerToken);
+  assert.equal(listPending.status, 200);
+  assert.equal(listPending.data.stocktakes.length, 0);
+
+  const badStatus = await reqJson('GET', '/api/spare-parts/stocktakes?status=BOGUS', shopA.ownerToken);
+  assert.equal(badStatus.status, 400);
+
+  await pool.query(
+    `INSERT INTO shop_plan_entitlements (shop_id, plan_code, annual_price_inr, mobile_app_enabled, spare_parts_enabled)
+     VALUES ($1, 'CYCLE_ONLY', 3000, FALSE, FALSE)`,
+    [shopA.shopId]
+  );
+  const gated = await reqJson('GET', '/api/spare-parts/stocktakes', shopA.ownerToken);
+  assert.equal(gated.status, 403);
+  assert.equal(gated.data.code, 'PLAN_UPGRADE_REQUIRED');
 });

@@ -7,6 +7,7 @@ const {
   submitStocktake,
   approveStocktake,
   rejectStocktake,
+  listStocktakes,
 } = require('../controllers/sparePartsStocktake.controller');
 const { createReturn, listReturns } = require('../controllers/sparePartsReturns.controller');
 const { createGrn, listGrns, getGrnById } = require('../controllers/sparePartsGrn.controller');
@@ -20,6 +21,7 @@ router.post('/', requireOwner, createSparePart);
 router.post('/:id/split-pair', splitPair);
 router.post('/sales', createSale);
 
+router.get('/stocktakes', listStocktakes);
 router.post('/stocktakes', createStocktake);
 router.post('/stocktakes/:id/submit', submitStocktake);
 router.post('/stocktakes/:id/approve', requireOwner, approveStocktake);

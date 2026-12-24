@@ -112,6 +112,7 @@ function SuppliersContent() {
         name: sup.name || '',
         branch_name: sup.branch_name || '',
         supplier_type: sup.supplier_type || 'DISTRIBUTOR',
+        supply_scope: sup.supply_scope || 'CYCLE',
         gstin: sup.gstin || '',
         pan: sup.pan || '',
         msme_udyam_no: sup.msme_udyam_no || '',
@@ -463,6 +464,22 @@ function SuppliersContent() {
                         }
                         className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs uppercase"
                       />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Supply Scope")}</label>
+                      <select
+                        value={profileForm.supply_scope || 'CYCLE'}
+                        onChange={(e) => setProfileForm({ ...profileForm, supply_scope: e.target.value })}
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
+                      >
+                        <option value="CYCLE">{tr("CYCLE")}</option>
+                        {(sparePartsEnabled || profileForm.supply_scope === 'SPARE_PARTS') && (
+                          <option value="SPARE_PARTS">{tr("SPARE_PARTS")}</option>
+                        )}
+                        {(sparePartsEnabled || profileForm.supply_scope === 'BOTH') && (
+                          <option value="BOTH">{tr("BOTH")}</option>
+                        )}
+                      </select>
                     </div>
                     <div>
                       <label className="block text-xs font-medium text-slate-700 mb-1">{language === 'mr' ? 'MSME / उद्यम क्रमांक' : 'MSME / Udyam No'}</label>

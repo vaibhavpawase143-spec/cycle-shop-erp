@@ -1,6 +1,8 @@
 const crypto = require('crypto');
 const { withShopRls } = require('../middleware/authRls');
 
+const VALID_STOCKTAKE_STATUSES = new Set(['OPEN', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED']);
+
 function makeError(message, statusCode) {
   const err = new Error(message);
   err.statusCode = statusCode;
@@ -232,9 +234,35 @@ async function rejectStocktake({ shopId, userId, stocktakeId }) {
   });
 }
 
+async function listStocktakes({ shopId, status, limit = 50 }) {
+  const statusFilter = String(status || '').trim().toUpperCase();
+  if (statusFilter && !VALID_STOCKTAKE_STATUSES.has(statusFilter)) {
+    throw makeError('status must be OPEN, PENDING_APPROVAL, APPROVED, or REJECTED', 400);
+  }
+  const safeLimit = Math.min(100, Math.max(1, Number.parseInt(limit, 10) || 50));
+
+  return withShopRls(shopId, async (client) => {
+    const stRes = await client.query(
+      `SELECT st.id, st.shop_id, st.status, st.created_by, st.approved_by, st.approved_at, st.created_at,
+              COUNT(sti.id)::int AS items_count,
+              COUNT(sti.id) FILTER (WHERE sti.variance_qty <> 0)::int AS variance_items_count
+       FROM spare_part_stocktakes st
+       LEFT JOIN spare_part_stocktake_items sti ON sti.stocktake_id = st.id AND sti.shop_id = st.shop_id
+       WHERE st.shop_id = $1
+         AND ($2 = '' OR st.status = $2)
+       GROUP BY st.id
+       ORDER BY st.created_at DESC
+       LIMIT $3`,
+      [shopId, statusFilter, safeLimit]
+    );
+    return stRes.rows;
+  });
+}
+
 module.exports = {
   createStocktake,
   submitStocktakeCounts,
   approveStocktake,
   rejectStocktake,
+  listStocktakes,
 };

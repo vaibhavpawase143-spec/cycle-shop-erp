@@ -37,6 +37,7 @@ export default function SparePartsPage() {
   const [banner, setBanner] = useState(null);
   const [pageMode, setPageMode] = useState('COUNTER'); // COUNTER | GRN
   const [pastReturns, setPastReturns] = useState([]);
+  const [stocktakes, setStocktakes] = useState([]);
   const [rejectReason, setRejectReason] = useState('');
 
   // Add part (Owner only)
@@ -92,9 +93,19 @@ export default function SparePartsPage() {
     }
   }
 
+  async function loadStocktakes() {
+    try {
+      const { data } = await apiClient.get('/spare-parts/stocktakes', { params: { limit: 20 } });
+      setStocktakes(Array.isArray(data?.stocktakes) ? data.stocktakes : []);
+    } catch {
+      // handled cleanly by planBlocked / banner if needed
+    }
+  }
+
   useEffect(() => {
     loadParts('');
     loadPastReturns();
+    loadStocktakes();
   }, []);
 
   async function handleCreatePart(e) {
@@ -186,6 +197,7 @@ export default function SparePartsPage() {
           items: [{ spare_part_id: selectedPart.id, first_count_qty: Number(countQty || 0), reason: reason.trim() }],
         });
         setBanner({ type: 'success', text: `Stocktake ${activeStId.slice(0, 8)} submitted for Owner approval.` });
+        await loadStocktakes();
       }
       await loadParts();
     } catch (err) {
@@ -195,32 +207,34 @@ export default function SparePartsPage() {
     }
   }
 
-  async function handleApproveStocktake() {
-    if (!stocktakeId.trim()) return;
+  async function handleApproveStocktake(targetId = stocktakeId) {
+    const cleanId = String(targetId || '').trim();
+    if (!cleanId) return;
     setBanner(null);
     try {
-      await apiClient.post(`/spare-parts/stocktakes/${stocktakeId.trim()}/approve`, {
+      await apiClient.post(`/spare-parts/stocktakes/${cleanId}/approve`, {
         idempotency_key: makeIdempKey('st-app'),
       });
       setBanner({ type: 'success', text: 'Stocktake approved and stock updated.' });
-      setStocktakeId('');
-      await loadParts();
+      if (cleanId === stocktakeId) setStocktakeId('');
+      await Promise.all([loadParts(), loadStocktakes()]);
     } catch (err) {
       setBanner({ type: 'error', text: err?.response?.data?.error || 'Approval failed' });
     }
   }
 
-  async function handleRejectStocktake() {
-    if (!stocktakeId.trim()) return;
+  async function handleRejectStocktake(targetId = stocktakeId) {
+    const cleanId = String(targetId || '').trim();
+    if (!cleanId) return;
     setBanner(null);
     try {
-      await apiClient.post(`/spare-parts/stocktakes/${stocktakeId.trim()}/reject`, {
+      await apiClient.post(`/spare-parts/stocktakes/${cleanId}/reject`, {
         reason: rejectReason.trim() || undefined,
       });
       setBanner({ type: 'success', text: 'Stocktake rejected without changing stock.' });
-      setStocktakeId('');
+      if (cleanId === stocktakeId) setStocktakeId('');
       setRejectReason('');
-      await loadParts();
+      await Promise.all([loadParts(), loadStocktakes()]);
     } catch (err) {
       setBanner({ type: 'error', text: err?.response?.data?.error || 'Reject failed' });
     }
@@ -534,7 +548,7 @@ export default function SparePartsPage() {
 
                 {isOwner && actionTab === 'STOCKTAKE' && stocktakeId && (
                   <div className="space-y-1.5 pt-1 border-t">
-                    <button type="button" onClick={handleApproveStocktake} className="w-full py-2 font-semibold bg-emerald-600 text-white rounded-lg cursor-pointer">
+                    <button type="button" onClick={() => handleApproveStocktake(stocktakeId)} className="w-full py-2 font-semibold bg-emerald-600 text-white rounded-lg cursor-pointer">
                       Approve Stocktake ({stocktakeId.slice(0, 8)})
                     </button>
                     <input
@@ -543,12 +557,51 @@ export default function SparePartsPage() {
                       placeholder="Optional reject reason"
                       className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5"
                     />
-                    <button type="button" onClick={handleRejectStocktake} className="w-full py-2 font-semibold bg-red-600 text-white rounded-lg cursor-pointer">
+                    <button type="button" onClick={() => handleRejectStocktake(stocktakeId)} className="w-full py-2 font-semibold bg-red-600 text-white rounded-lg cursor-pointer">
                       Reject Stocktake ({stocktakeId.slice(0, 8)})
                     </button>
                   </div>
                 )}
               </form>
+            )}
+
+            {actionTab === 'STOCKTAKE' && (
+              <div className="border-t pt-3 space-y-1.5">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Recent / Pending Stocktakes</div>
+                {stocktakes.length === 0 ? (
+                  <p className="text-[11px] text-slate-400">No stocktakes recorded yet.</p>
+                ) : (
+                  <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 border rounded-lg">
+                    {stocktakes.map((st) => (
+                      <div key={st.id} className="p-2 text-[11px] space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono font-semibold text-slate-800">{st.id.slice(0, 8)}</span>
+                          <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                            st.status === 'PENDING_APPROVAL' ? 'bg-amber-100 text-amber-800'
+                              : st.status === 'APPROVED' ? 'bg-emerald-100 text-emerald-700'
+                              : st.status === 'REJECTED' ? 'bg-red-100 text-red-700'
+                              : 'bg-slate-100 text-slate-600'
+                          }`}>{st.status}</span>
+                        </div>
+                        <div className="text-slate-500 flex items-center justify-between">
+                          <span>Items: {st.items_count ?? 0} (Var: {st.variance_items_count ?? 0})</span>
+                          <span>{st.created_at ? String(st.created_at).slice(0, 10) : '-'}</span>
+                        </div>
+                        {isOwner && st.status === 'PENDING_APPROVAL' && (
+                          <div className="flex gap-1.5 pt-0.5">
+                            <button type="button" onClick={() => handleApproveStocktake(st.id)} className="flex-1 py-1 rounded bg-emerald-600 text-white font-semibold cursor-pointer">
+                              Approve
+                            </button>
+                            <button type="button" onClick={() => handleRejectStocktake(st.id)} className="flex-1 py-1 rounded bg-red-600 text-white font-semibold cursor-pointer">
+                              Reject
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             )}
 
             {actionTab === 'RETURN' && (
