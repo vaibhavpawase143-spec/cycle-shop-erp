@@ -763,6 +763,17 @@ async function syncPush(req, res) {
         serverEntityId = ret?.id || null;
         serverRefNo = ret?.return_no || `RET-${String(serverEntityId || '').slice(0, 6).toUpperCase()}`;
         extra = { sales_return: ret };
+      } else if (txType === 'ESTIMATION') {
+        const estOut = await salesService.createEstimation({
+          shopId,
+          userId,
+          firmId,
+          payload,
+        });
+        const est = estOut?.estimation || estOut;
+        serverEntityId = est?.id || null;
+        serverRefNo = est?.estimate_no || null;
+        extra = { estimation: est };
       } else {
         throw new Error(`Unsupported tx_type '${txType}'`);
       }
@@ -961,12 +972,50 @@ async function syncPull(req, res) {
         ownerExtras = ownerData;
       }
 
+      const shopProfileRes = await client.query(
+        `SELECT s.id, s.name, s.legal_name, s.phone, s.whatsapp_no, s.email, s.address,
+                s.city, s.state, s.state_code, s.pincode, s.gst_status, s.gstin,
+                s.pan_number, s.logo_url,
+                f.id AS firm_id, f.legal_name AS firm_legal_name, f.trade_name AS firm_trade_name,
+                f.gst_registration_type AS firm_gst_type, f.gstin AS firm_gstin, f.pan AS firm_pan,
+                f.state AS firm_state, f.state_code AS firm_state_code, f.address AS firm_address,
+                f.bank_name AS firm_bank_name, f.account_no AS firm_account_no,
+                f.ifsc_code AS firm_ifsc_code, f.upi_id AS firm_upi_id,
+                f.jurisdiction_city AS firm_jurisdiction_city
+         FROM shops s
+         LEFT JOIN LATERAL (
+           SELECT * FROM firms f
+           WHERE f.owner_id = s.owner_id AND COALESCE(f.is_active, TRUE) = TRUE
+           ORDER BY f.is_default DESC, f.created_at ASC
+           LIMIT 1
+         ) f ON TRUE
+         WHERE s.id = $1
+         LIMIT 1`,
+        [shopId]
+      );
+
+      const paymentAccountsRes = await client.query(
+        `SELECT id,
+                COALESCE(account_name, name, 'Account') AS name,
+                UPPER(COALESCE(account_type, 'CASH')) AS account_type,
+                upi_id,
+                is_default
+         FROM accounts
+         WHERE shop_id = $1
+           AND COALESCE(is_active, TRUE) = TRUE
+           AND UPPER(COALESCE(account_type, '')) IN ('CASH', 'UPI', 'BANK')
+         ORDER BY is_default DESC, name ASC`,
+        [shopId]
+      );
+
       const units = owner ? unitsRes.rows : unitsRes.rows.map(maskUnitForEmployee);
 
       return {
         server_time: new Date().toISOString(),
         role: req.user.role,
         can_view_cost: owner,
+        shop_profile: shopProfileRes.rows[0] || null,
+        payment_accounts: paymentAccountsRes.rows || [],
         cycle_units: units,
         cycle_variants: variantsRes.rows,
         cycle_models: modelsRes.rows,

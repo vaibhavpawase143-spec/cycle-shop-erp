@@ -28,6 +28,7 @@ export function calculateBillTotals({
   discountValue = 0,
   additionalCharges = 0,
   roundOff = 0,
+  autoRoundOff = false,
 }) {
   const cleanMode = ['GST', 'COMPOSITION', 'NON_GST'].includes(String(billingMode || 'GST').toUpperCase())
     ? String(billingMode || 'GST').toUpperCase()
@@ -85,8 +86,11 @@ export function calculateBillTotals({
   const cgstAmount = cleanMode === 'GST' ? toMoney(effectiveGst / 2) : 0;
   const sgstAmount = cleanMode === 'GST' ? toMoney(effectiveGst - cgstAmount) : 0;
   const totalTax = toMoney(cgstAmount + sgstAmount);
-  const roundOffVal = toMoney(roundOff || 0);
-  const grandTotal = toMoney(Math.max(0, taxableAmount + totalTax + roundOffVal));
+  const preRoundTotal = toMoney(Math.max(0, taxableAmount + totalTax));
+  const roundOffVal = autoRoundOff
+    ? toMoney(Math.round(preRoundTotal) - preRoundTotal)
+    : toMoney(roundOff || 0);
+  const grandTotal = toMoney(Math.max(0, preRoundTotal + roundOffVal));
 
   const rateList = Array.from(rates);
   const gstLabel =
@@ -110,6 +114,8 @@ export function calculateBillTotals({
     gstAmount: totalTax,
     gstRateLabel: gstLabel,
     gstRates: rateList,
+    preRoundTotal,
+    roundOff: roundOffVal,
     grandTotal,
   };
 }

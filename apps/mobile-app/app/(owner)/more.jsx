@@ -25,6 +25,7 @@ import {
 import { onSyncComplete, runFullSync } from '../../src/sync/syncEngine';
 import { clearAuthSession, getAuthSession, saveOfflinePin } from '../../src/storage/secure';
 import StatusBadge from '../../src/components/StatusBadge';
+import PrinterSettingsCard from '../../src/printing/PrinterSettingsCard';
 import { showToast } from '../../src/components/Toast';
 import { useI18n } from '../../src/i18n/labels';
 import { AnimatedPressable, FadeInView, SpinIcon } from '../../src/components/AnimatedUI';
@@ -644,6 +645,10 @@ export default function OwnerMoreScreen() {
               Logout
             </Text>
           </AnimatedPressable>
+        </FadeInView>
+
+        <FadeInView delay={190} duration={220}>
+          <PrinterSettingsCard />
         </FadeInView>
       </ScrollView>
     </View>

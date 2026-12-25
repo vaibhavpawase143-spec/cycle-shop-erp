@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, AppState, View } from 'react-native';
+import { ActivityIndicator, Alert, AppState, Platform, View } from 'react-native';
 import { Stack, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -81,7 +81,7 @@ export default function RootLayout() {
     );
   }
 
-  return (
+  const content = (
     <SafeAreaProvider>
       <I18nProvider>
         <StatusBar style="light" />
@@ -102,11 +102,39 @@ export default function RootLayout() {
           <Stack.Screen name="(owner)" options={{ headerShown: false }} />
           <Stack.Screen name="(employee)" options={{ headerShown: false }} />
           <Stack.Screen name="scanner" options={{ title: 'Scan Cycle QR / Barcode' }} />
-          <Stack.Screen name="sales-entry" options={{ title: 'Sales Bill Entry' }} />
+          <Stack.Screen name="sales-entry" options={{ title: 'POS Billing', headerShown: false }} />
           <Stack.Screen name="return-exchange" options={{ title: 'Return / Exchange' }} />
         </Stack>
         <ToastHost />
       </I18nProvider>
     </SafeAreaProvider>
   );
+
+  if (Platform.OS === 'web') {
+    return (
+      <View
+        style={{
+          flex: 1,
+          backgroundColor: '#e2e8f0',
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+      >
+        <View
+          style={{
+            flex: 1,
+            width: '100%',
+            maxWidth: 430,
+            backgroundColor: COLORS.canvas,
+            boxShadow: '0 8px 30px rgba(15, 43, 70, 0.16)',
+            overflow: 'hidden',
+          }}
+        >
+          {content}
+        </View>
+      </View>
+    );
+  }
+
+  return content;
 }

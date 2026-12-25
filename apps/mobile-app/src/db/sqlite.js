@@ -503,6 +503,22 @@ export async function upsertSyncPullData(data, isOwner) {
       }
     }
 
+    if (data.shop_profile && typeof data.shop_profile === 'object') {
+      await db.runAsync(
+        `INSERT INTO sync_meta (key, value) VALUES ('shop_profile_json', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+        [JSON.stringify(data.shop_profile)]
+      );
+    }
+
+    if (Array.isArray(data.payment_accounts)) {
+      await db.runAsync(
+        `INSERT INTO sync_meta (key, value) VALUES ('payment_accounts_json', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+        [JSON.stringify(data.payment_accounts)]
+      );
+    }
+
     if (isOwner && data.today_split) {
       await db.runAsync(
         `INSERT INTO sync_meta (key, value) VALUES ('today_cash', ?), ('today_upi', ?), ('today_bank', ?)
@@ -816,6 +832,29 @@ export async function listCachedSalesItems(invoiceId = null) {
 export async function listCachedAccounts() {
   const db = await getDb();
   return db.getAllAsync(`SELECT * FROM accounts_cache ORDER BY is_default DESC, name ASC`);
+}
+
+export async function getCachedShopProfile() {
+  const raw = await getMeta('shop_profile_json');
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+export async function getCachedPaymentAccounts() {
+  const raw = await getMeta('payment_accounts_json');
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    } catch {
+      // fall through
+    }
+  }
+  return listCachedAccounts();
 }
 
 export async function listCachedPayments(limit = 500) {

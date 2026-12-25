@@ -4,7 +4,8 @@ import { useFocusEffect, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { listCachedInvoices, listCachedSalesItems } from '../../src/db/sqlite';
+import { getCachedShopProfile, listCachedInvoices, listCachedSalesItems } from '../../src/db/sqlite';
+import BillPreviewModal from '../../src/printing/BillPreviewModal';
 import {
   getPendingSyncCount,
   getPendingSyncItems,
@@ -40,10 +41,12 @@ export default function EmployeeMyTodayScreen() {
   const [pullRefreshing, setPullRefreshing] = useState(false);
   const [busyTxId, setBusyTxId] = useState(null);
   const [selectedBillModal, setSelectedBillModal] = useState(null);
+  const [shopProfile, setShopProfile] = useState(null);
 
   const loadData = useCallback(async () => {
-    const [sess, status] = await Promise.all([getAuthSession(), getConnectionStatus()]);
+    const [sess, status, sp] = await Promise.all([getAuthSession(), getConnectionStatus(), getCachedShopProfile()]);
     setConn(status);
+    setShopProfile(sp);
     const userId = sess?.user?.id || '';
     setStaffInfo({
       name: sess?.user?.full_name || 'Employee',
@@ -141,7 +144,10 @@ export default function EmployeeMyTodayScreen() {
     setSelectedBillModal({
       invoiceNo: bill.invoice_no,
       invoiceDate: bill.invoice_date,
-      shopName: staffInfo.shop,
+      invoiceType: bill.invoice_type,
+      billingMode: bill.billing_mode,
+      isOfflineDraft: Boolean(bill.is_offline_draft),
+      shopName: shopProfile?.name || staffInfo.shop,
       customerName: bill.customer_name || 'Walk-in',
       phone,
       items,
@@ -411,77 +417,12 @@ export default function EmployeeMyTodayScreen() {
         </FadeInView>
       </ScrollView>
 
-      <Modal
+      <BillPreviewModal
         visible={Boolean(selectedBillModal)}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setSelectedBillModal(null)}
-      >
-        <View style={styles.modalOverlay}>
-          <View style={[styles.modalCard, SHADOW_LG, { paddingBottom: Math.max(insets.bottom + 16, 22) }]}>
-            <View style={styles.modalHead}>
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <Text style={styles.modalTitle} numberOfLines={1}>
-                  {selectedBillModal?.invoiceNo}
-                </Text>
-                <Text style={styles.muted} numberOfLines={1}>
-                  {selectedBillModal?.customerName} • {formatShortDate(selectedBillModal?.invoiceDate)}
-                </Text>
-              </View>
-              <TouchableOpacity onPress={() => setSelectedBillModal(null)} style={styles.closeBtn}>
-                <Ionicons name="close-outline" size={22} color={COLORS.textSecondary} />
-              </TouchableOpacity>
-            </View>
-            <View style={styles.modalAmtRow}>
-              <Text style={styles.muted}>Grand Total</Text>
-              <Text style={styles.modalAmt}>{formatINR(selectedBillModal?.grandTotal)}</Text>
-            </View>
-            <AnimatedPressable
-              style={[styles.actionBtn, { backgroundColor: COLORS.teal, marginTop: SPACING.md }]}
-              onPress={async () => {
-                try {
-                  await printReceipt(selectedBillModal);
-                } catch (err) {
-                  Alert.alert('Print Error', err?.message || 'Could not open Print preview.');
-                }
-              }}
-            >
-              <Ionicons name="print-outline" size={18} color={COLORS.white} />
-              <Text style={styles.actionText}>Print Invoice</Text>
-            </AnimatedPressable>
-            <View style={{ flexDirection: 'row', gap: SPACING.sm, marginTop: SPACING.sm }}>
-              <AnimatedPressable
-                containerStyle={{ flex: 1 }}
-                style={[styles.actionBtn, { backgroundColor: COLORS.whatsapp }]}
-                onPress={async () => {
-                  try {
-                    await shareReceiptWhatsApp(selectedBillModal);
-                  } catch (err) {
-                    Alert.alert('WhatsApp Error', err?.message || 'Could not open WhatsApp.');
-                  }
-                }}
-              >
-                <Ionicons name="logo-whatsapp" size={18} color={COLORS.white} />
-                <Text style={styles.actionText}>WhatsApp</Text>
-              </AnimatedPressable>
-              <AnimatedPressable
-                containerStyle={{ flex: 1 }}
-                style={[styles.actionBtn, { backgroundColor: COLORS.navy }]}
-                onPress={async () => {
-                  try {
-                    await shareReceiptPdf(selectedBillModal);
-                  } catch (err) {
-                    Alert.alert('PDF Error', err?.message || 'Could not generate PDF.');
-                  }
-                }}
-              >
-                <Ionicons name="document-text-outline" size={18} color={COLORS.white} />
-                <Text style={styles.actionText}>Share PDF</Text>
-              </AnimatedPressable>
-            </View>
-          </View>
-        </View>
-      </Modal>
+        onClose={() => setSelectedBillModal(null)}
+        billData={selectedBillModal}
+        shopProfile={shopProfile}
+      />
     </View>
   );
 }
