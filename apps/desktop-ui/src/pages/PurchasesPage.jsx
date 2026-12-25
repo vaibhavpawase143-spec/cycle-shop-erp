@@ -75,6 +75,21 @@ function PurchasesContent({ activeFirm }) {
     credit_days: 45,
   });
 
+  // Inline Custom Variant Modal
+  const [customVarOpen, setCustomVarOpen] = useState(false);
+  const [customVarModels, setCustomVarModels] = useState([]);
+  const [customVarSaving, setCustomVarSaving] = useState(false);
+  const [customVarLineIdx, setCustomVarLineIdx] = useState(0);
+  const [customVarForm, setCustomVarForm] = useState({
+    model_id: '',
+    size: '26T',
+    color: 'Black',
+    sku_code: '',
+    mrp: '',
+    default_selling_price: '',
+    min_stock_alert: '2',
+  });
+
   // New Purchase Form
   const [saving, setSaving] = useState(false);
   const [header, setHeader] = useState({
@@ -247,6 +262,78 @@ function PurchasesContent({ activeFirm }) {
       notify('success', tr('Supplier "{{name}}" added.', { name: data.supplier.name }));
     } catch (err) {
       notify('error', err.response?.data?.error || tr("Failed to add supplier"));
+    }
+  }
+
+  async function openCustomVariantModal(lineIdx = 0) {
+    setCustomVarLineIdx(lineIdx);
+    setCustomVarOpen(true);
+    try {
+      const { data } = await apiClient.get('/masters/models');
+      const modelsList = Array.isArray(data?.models) ? data.models : [];
+      setCustomVarModels(modelsList);
+      setCustomVarForm((prev) => ({
+        ...prev,
+        model_id: prev.model_id || modelsList[0]?.id || '',
+      }));
+    } catch {
+      setCustomVarModels([]);
+    }
+  }
+
+  async function handleSaveCustomVariant(e) {
+    e.preventDefault();
+    if (!customVarForm.model_id || !customVarForm.size.trim() || !customVarForm.color.trim()) {
+      notify('error', 'Model, size, and color are required.');
+      return;
+    }
+    setCustomVarSaving(true);
+    try {
+      const { data } = await apiClient.post('/masters/variants', {
+        model_id: customVarForm.model_id,
+        size: customVarForm.size.trim(),
+        color: customVarForm.color.trim(),
+        sku_code: customVarForm.sku_code.trim() || undefined,
+        mrp: Number(customVarForm.mrp || 0),
+        default_selling_price: Number(customVarForm.default_selling_price || customVarForm.mrp || 0),
+        min_stock_alert: Number(customVarForm.min_stock_alert || 2),
+      });
+      const createdVariant = data?.variant;
+      setCustomVarOpen(false);
+      setCustomVarForm({
+        model_id: customVarForm.model_id,
+        size: '26T',
+        color: 'Black',
+        sku_code: '',
+        mrp: '',
+        default_selling_price: '',
+        min_stock_alert: '2',
+      });
+      emitDataUpdated('masters');
+      await loadAll();
+      if (createdVariant?.id) {
+        setLines((prev) => {
+          if (prev.length === 0) {
+            return [{ ...createEmptyLine([createdVariant]), variant_id: createdVariant.id }];
+          }
+          const targetIdx = Math.min(customVarLineIdx, prev.length - 1);
+          return prev.map((line, i) =>
+            i === targetIdx
+              ? {
+                  ...line,
+                  variant_id: createdVariant.id,
+                  hsn_code: createdVariant.is_electric ? '87116010' : '87120010',
+                  gst_rate: Number(createdVariant.gst_rate ?? line.gst_rate ?? 12),
+                }
+              : line
+          );
+        });
+      }
+      notify('success', `Custom variant "${createdVariant?.sku_code || createdVariant?.size || ''}" created and selected.`);
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Failed to create custom variant');
+    } finally {
+      setCustomVarSaving(false);
     }
   }
 
@@ -496,14 +583,22 @@ function PurchasesContent({ activeFirm }) {
 
           {/* Line Items & Frame Numbers */}
           <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-bold text-slate-900">{tr("Cycle Line Items & Frame / E-Cycle Serials (Unit: PCS)")}</h3>
-              <button
-                type="button"
-                onClick={() => setLines([...lines, createEmptyLine(meta.variants)])}
-                className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-200 cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />{tr("Add Cycle Variant")}</button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => openCustomVariantModal(lines.length ? lines.length - 1 : 0)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#0F3D91] bg-blue-50 px-3 py-1.5 text-xs font-semibold text-[#0F3D91] hover:bg-blue-100 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />{tr("Add Custom Variant")}</button>
+                <button
+                  type="button"
+                  onClick={() => setLines([...lines, createEmptyLine(meta.variants)])}
+                  className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-200 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />{tr("Add Cycle Variant")}</button>
+              </div>
             </div>
 
             {lines.map((line, lIdx) => {
@@ -657,20 +752,9 @@ function PurchasesContent({ activeFirm }) {
                       </div>
                     </div>
                     {line.frame_entry_mode === 'auto' ? (
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                        <div>
-                          <label className="block text-[11px] text-slate-500 mb-0.5">Frame Prefix</label>
-                          <input
-                            type="text"
-                            required
-                            value={line.frame_prefix}
-                            onChange={(e) => updateLine(lIdx, { frame_prefix: e.target.value.toUpperCase() })}
-                            placeholder="HERO-26T-"
-                            className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white font-mono uppercase"
-                          />
-                        </div>
-                        <p className="self-end rounded-lg bg-white px-3 py-2 text-xs text-slate-600 border border-slate-200">
-                          {line.frame_prefix.replace(/-+$/g, '') || 'PREFIX'}-001 ... {line.frame_prefix.replace(/-+$/g, '') || 'PREFIX'}-{String(Number(line.received_qty) || 0).padStart(3, '0')}
+                      <div className="rounded-lg bg-white px-3 py-2 text-xs text-slate-600 border border-slate-200">
+                        <p>
+                          Blank frame numbers receive unique shop-scoped QR serials automatically.
                         </p>
                       </div>
                     ) : line.units.length > 0 && (
@@ -685,12 +769,11 @@ function PurchasesContent({ activeFirm }) {
                         <div key={uIdx} className="grid grid-cols-1 md:grid-cols-4 gap-2">
                           <input
                             type="text"
-                            required
                             value={u.frame_number}
                             onChange={(e) =>
                               updateUnitField(lIdx, uIdx, 'frame_number', e.target.value.toUpperCase())
                             }
-                            placeholder={tr('Frame No #{{number}} *', { number: uIdx + 1 })}
+                            placeholder={tr('Frame No #{{number}} (optional)', { number: uIdx + 1 })}
                             className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white uppercase font-mono"
                           />
                           {variant?.is_electric && (
@@ -1220,6 +1303,111 @@ function PurchasesContent({ activeFirm }) {
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {customVarOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4" onClick={() => setCustomVarOpen(false)}>
+          <form
+            onSubmit={handleSaveCustomVariant}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-xl border border-slate-200 max-w-md w-full p-5 space-y-3 shadow-xl"
+          >
+            <div className="flex items-center justify-between border-b pb-2">
+              <h3 className="text-sm font-bold text-slate-900">Add Custom Cycle Variant</h3>
+              <button type="button" onClick={() => setCustomVarOpen(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5 text-xs">
+              <div className="col-span-2">
+                <label className="block font-medium text-slate-600 mb-1">Cycle Model *</label>
+                <select
+                  required
+                  value={customVarForm.model_id}
+                  onChange={(e) => setCustomVarForm({ ...customVarForm, model_id: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white"
+                >
+                  {customVarModels.length === 0 ? (
+                    <option value="">No models found — create a model in Masters first</option>
+                  ) : (
+                    customVarModels.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.brand_name ? `${m.brand_name} ` : ''}{m.name}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600 mb-1">Size *</label>
+                <input
+                  required
+                  value={customVarForm.size}
+                  onChange={(e) => setCustomVarForm({ ...customVarForm, size: e.target.value })}
+                  placeholder="26T"
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600 mb-1">Color *</label>
+                <input
+                  required
+                  value={customVarForm.color}
+                  onChange={(e) => setCustomVarForm({ ...customVarForm, color: e.target.value })}
+                  placeholder="Matte Black"
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600 mb-1">SKU Code (optional)</label>
+                <input
+                  value={customVarForm.sku_code}
+                  onChange={(e) => setCustomVarForm({ ...customVarForm, sku_code: e.target.value.toUpperCase() })}
+                  placeholder="Auto-generated if blank"
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 uppercase"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600 mb-1">MRP ₹</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={customVarForm.mrp}
+                  onChange={(e) => setCustomVarForm({ ...customVarForm, mrp: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600 mb-1">Selling Price ₹</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={customVarForm.default_selling_price}
+                  onChange={(e) => setCustomVarForm({ ...customVarForm, default_selling_price: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600 mb-1">Min Stock Alert</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={customVarForm.min_stock_alert}
+                  onChange={(e) => setCustomVarForm({ ...customVarForm, min_stock_alert: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t">
+              <button type="button" onClick={() => setCustomVarOpen(false)} className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 cursor-pointer">
+                Cancel
+              </button>
+              <button type="submit" disabled={customVarSaving || !customVarForm.model_id} className="px-4 py-1.5 text-xs font-semibold rounded-lg bg-[#0F3D91] text-white disabled:opacity-50 cursor-pointer">
+                {customVarSaving ? 'Saving...' : 'Create & Select Variant'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

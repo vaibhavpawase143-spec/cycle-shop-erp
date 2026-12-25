@@ -172,7 +172,8 @@ function extractFrameFromQrOrRaw(raw) {
 }
 
 async function listUnits(req, res) {
-  const { shop_id: shopId } = req.user;
+  const { shop_id: shopId, firm_id: tokenFirmId } = req.user;
+  const firmId = req.query.firm_id || tokenFirmId || null;
   const search = extractFrameFromQrOrRaw(req.query.search || '');
   const status = String(req.query.status || '').trim();
   const variantId = String(req.query.variant_id || '').trim() || null;
@@ -212,6 +213,7 @@ async function listUnits(req, res) {
          JOIN brands b ON b.id = m.brand_id
          LEFT JOIN purchases p ON p.id = cu.purchase_id
          WHERE cu.shop_id = $1
+           AND ($5::uuid IS NULL OR cu.firm_id = $5::uuid)
            AND ($2::uuid IS NULL OR cu.variant_id = $2::uuid)
            AND ($3::text[] IS NULL OR cu.status = ANY($3::text[]))
            AND (
@@ -224,7 +226,7 @@ async function listUnits(req, res) {
            )
            ${ageingClause}
          ORDER BY cu.created_at DESC`,
-        [shopId, variantId, statusList, search]
+        [shopId, variantId, statusList, search, firmId]
       );
 
       const units = showCost ? r.rows : r.rows.map(maskUnitCosts);

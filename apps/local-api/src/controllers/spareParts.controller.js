@@ -35,6 +35,24 @@ async function createSparePart(req, res) {
   }
 }
 
+async function updateSparePart(req, res) {
+  const { id } = req.params;
+  if (!UUID_REGEX.test(String(id || ''))) {
+    return res.status(400).json({ error: 'Invalid spare part id' });
+  }
+  try {
+    const item = await sparePartsService.updateSparePart({
+      shopId: req.user.shop_id,
+      role: req.user.role,
+      sparePartId: id,
+      payload: req.body,
+    });
+    return res.json({ item });
+  } catch (err) {
+    return handleErr(res, err, 'Failed to update spare part');
+  }
+}
+
 async function splitPair(req, res) {
   const { id } = req.params;
   if (!UUID_REGEX.test(String(id || ''))) {
@@ -71,6 +89,7 @@ async function createSale(req, res) {
 module.exports = {
   listSpareParts,
   createSparePart,
+  updateSparePart,
   splitPair,
   createSale,
 };

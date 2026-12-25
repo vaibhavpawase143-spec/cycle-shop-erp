@@ -160,9 +160,11 @@ export function buildSmsInvoiceUrl(invoice, shopNameFallback = 'CyclePro Showroo
 /**
  * Builds the canonical CyclePro QR code payload for a physical cycle unit.
  */
-export function buildUnitQrPayload(shopCode, frameNumber) {
+export function buildUnitQrPayload(shopCode, frameNumber, unitId) {
   const cleanShop = String(shopCode || 'SHOP').trim().toUpperCase();
-  const cleanFrame = String(frameNumber || '').trim().toUpperCase();
+  const cleanFrame =
+    String(frameNumber || '').trim().toUpperCase() ||
+    `AUTO-${String(unitId || 'UNKNOWN').trim().toUpperCase()}`;
   return `CP|${cleanShop}|${cleanFrame}`;
 }
 

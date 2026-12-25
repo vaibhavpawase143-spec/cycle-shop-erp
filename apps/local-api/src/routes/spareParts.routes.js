@@ -1,7 +1,7 @@
 const express = require('express');
 const { requireOwner } = require('../middleware/roleGuard');
 const { requireFeatureEntitlement } = require('../middleware/planEntitlementGuard');
-const { listSpareParts, createSparePart, splitPair, createSale } = require('../controllers/spareParts.controller');
+const { listSpareParts, createSparePart, updateSparePart, splitPair, createSale } = require('../controllers/spareParts.controller');
 const {
   createStocktake,
   submitStocktake,
@@ -18,6 +18,7 @@ router.use(requireFeatureEntitlement('spare_parts_enabled'));
 
 router.get('/', listSpareParts);
 router.post('/', requireOwner, createSparePart);
+router.patch('/:id', requireOwner, updateSparePart);
 router.post('/:id/split-pair', splitPair);
 router.post('/sales', createSale);
 
