@@ -3,6 +3,9 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
+const QRCode = require(require.resolve('qrcode', {
+  paths: [path.resolve(__dirname, '../../desktop-ui')],
+}));
 
 const { loadAppEnv, getBackupsDir } = require(path.resolve(__dirname, '../src/config/paths'));
 loadAppEnv();
@@ -779,6 +782,61 @@ async function main() {
         e2eCycle1UnitId = u1.id;
         e2eCycle2UnitId = u2.id;
         return `Supplier=${qaSupplierId.slice(0, 8)}, Purchase=${pur.data.purchase.internal_pur_no}`;
+      }
+    );
+
+    await recordCase(
+      'TC-M08-O',
+      'M8: Suppliers & Purchases',
+      'Integration',
+      'Save a received cycle with a blank frame number and verify its generated serial and stock QR payload',
+      'Purchase succeeds with an auto serial and a non-empty CP shop QR payload',
+      async () => {
+        const purMeta = await apiReq('GET', '/purchases/meta', { token: ownerAToken });
+        const variantId = purMeta.data.variants[0].id;
+        const pur = await apiReq('POST', '/purchases', {
+          token: ownerAToken,
+          body: {
+            supplier_id: qaSupplierId,
+            firm_id: shopAFirmId,
+            invoice_number: `SUP-INV-QR-${qaSuffix}`,
+            invoice_date: new Date().toISOString().slice(0, 10),
+            items: [
+              {
+                variant_id: variantId,
+                invoiced_qty: 1,
+                received_qty: 1,
+                unit_price: 10000,
+                gst_rate: 0,
+                units: [{ frame_number: '' }],
+              },
+            ],
+          },
+        });
+        assert.strictEqual(pur.status, 201, `Purchase failed: ${JSON.stringify(pur.data)}`);
+        const createdUnit = pur.data.cycle_units[0];
+        assert.ok(createdUnit, 'Expected the purchase to create a tracked cycle unit');
+        assert.match(createdUnit.frame_number, /^CP-QR-[A-Z0-9-]+-\d{3}$/);
+        assert.strictEqual(createdUnit.is_auto_serial, true);
+        assert.strictEqual(
+          createdUnit.qr_payload,
+          `CP|${shopA.shop_code}|${createdUnit.frame_number}`
+        );
+
+        const stock = await apiReq(
+          'GET',
+          `/stock/units?search=${encodeURIComponent(createdUnit.frame_number)}`,
+          { token: ownerAToken }
+        );
+        const storedUnit = stock.data.units.find((unit) => unit.id === createdUnit.id);
+        assert.ok(storedUnit, 'Generated unit should be visible in stock');
+        assert.strictEqual(storedUnit.is_auto_serial, true);
+        assert.ok(storedUnit.qr_payload, 'Stored cycle unit should have a non-empty QR payload');
+        assert.strictEqual(storedUnit.qr_payload, createdUnit.qr_payload);
+        const qrImage = await QRCode.toDataURL(storedUnit.qr_payload);
+        assert.match(qrImage, /^data:image\/png;base64,/);
+        assert.ok(qrImage.length > 100, 'Generated QR image should not be empty');
+        return `${createdUnit.frame_number} -> QR image (${qrImage.length} chars)`;
       }
     );
 
