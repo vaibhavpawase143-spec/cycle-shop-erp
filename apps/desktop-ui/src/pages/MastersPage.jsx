@@ -18,6 +18,7 @@ import AppShell from '../components/AppShell';
 import BulkImportWizardModal from '../components/BulkImportWizardModal';
 import CreatableSelectField from '../components/masters/CreatableSelectField';
 import apiClient from '../api/client';
+import { useAutoRefresh } from '../utils/dataSync';
 import { sanitizeNumericInput } from '../utils/numericInput';
 import { useLanguage } from '../i18n/LanguageContext';
 import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
@@ -121,6 +122,8 @@ function MastersContent() {
   useEffect(() => {
     loadAllMasters();
   }, []);
+
+  useAutoRefresh('masters', () => loadAllMasters());
 
   function attrOptions(type) {
     return attributes.filter((a) => a.attribute_type === type && a.is_active);

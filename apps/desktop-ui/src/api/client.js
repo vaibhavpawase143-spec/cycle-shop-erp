@@ -10,6 +10,20 @@ export const API_BASE_URL =
 
 export const API_ORIGIN = API_BASE_URL.replace(/\/api\/?$/, '');
 
+let activeScopeEpoch = 0;
+let activeScopeController = new AbortController();
+
+export function bumpApiScopeEpoch() {
+  activeScopeEpoch += 1;
+  try {
+    activeScopeController.abort();
+  } catch {
+    // ignore abort errors
+  }
+  activeScopeController = new AbortController();
+  return activeScopeEpoch;
+}
+
 const apiClient = axios.create({
   baseURL: API_BASE_URL,
   timeout: 20000,
@@ -20,6 +34,10 @@ const apiClient = axios.create({
 
 apiClient.interceptors.request.use(
   (config) => {
+    config.__scopeEpoch = activeScopeEpoch;
+    if (!config.signal) {
+      config.signal = activeScopeController.signal;
+    }
     const token = getStoredToken();
     if (token) {
       config.headers = config.headers || {};
@@ -40,7 +58,15 @@ apiClient.interceptors.request.use(
 );
 
 apiClient.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    if (
+      response.config?.__scopeEpoch !== undefined &&
+      response.config.__scopeEpoch !== activeScopeEpoch
+    ) {
+      return Promise.reject(new axios.CanceledError('Stale response ignored after firm/shop switch'));
+    }
+    return response;
+  },
   (error) => {
     if (!error.response && (error.code === 'ERR_NETWORK' || error.message === 'Network Error')) {
       error.friendlyMessage = `Cannot reach CyclePro local API (${API_ORIGIN}). Please ensure the backend server is running.`;

@@ -180,13 +180,25 @@ async function createGrn({ shopId, userId, role, payload }) {
             ? (qty + freeQty) * 2
             : qty + freeQty;
 
+      // Normalize purchase_price to the master part's unit_code so receiving a PR item in PC
+      // (or vice versa) never halves or doubles the stored unit purchase_price.
+      const packQty = Number(part.pack_qty || 2);
+      const normalizedPurchasePrice =
+        purchasePrice <= 0
+          ? 0
+          : part.unit_code === 'PR' && unitCode !== 'PR'
+            ? Number((purchasePrice * packQty).toFixed(2))
+            : part.unit_code !== 'PR' && unitCode === 'PR'
+              ? Number((purchasePrice / 2).toFixed(2))
+              : purchasePrice;
+
       await client.query(
         `UPDATE spare_parts
          SET stock_qty = stock_qty + $1,
              purchase_price = CASE WHEN $2 > 0 THEN $2 ELSE purchase_price END,
              updated_at = NOW()
          WHERE id = $3 AND shop_id = $4`,
-        [addBaseQty, purchasePrice, part.id, shopId]
+        [addBaseQty, normalizedPurchasePrice, part.id, shopId]
       );
 
       await client.query(

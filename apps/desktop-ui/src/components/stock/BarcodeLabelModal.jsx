@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { Printer, ShoppingBag, X } from 'lucide-react';
 import { buildCode39Bars } from '../../utils/barcodeAndWhatsapp';
@@ -22,16 +23,25 @@ export default function BarcodeLabelModal({ open, onClose, unit, shopName = 'Cyc
   const priceVal = Number(unit.selling_price || unit.mrp || 0);
   const mrpVal = Number(unit.mrp || unit.selling_price || 0);
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+      id="barcode-label-print-root"
+      className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 print:static print:block print:bg-white print:p-0"
       onClick={onClose}
     >
+      <style>{`
+        @page { size: ${labelSize === '38X25' ? '38mm 25mm' : '50mm 30mm'}; margin: 0; }
+        @media print {
+          body > *:not(#barcode-label-print-root) { display: none !important; }
+          #barcode-label-print-root { position: static !important; background: #fff !important; padding: 0 !important; }
+          #barcode-label-print-root .print\\:hidden { display: none !important; }
+        }
+      `}</style>
       <div
-        className="bg-white rounded-2xl border border-slate-200 max-w-xl w-full overflow-hidden shadow-2xl"
+        className="bg-white rounded-2xl border border-slate-200 max-w-xl w-full overflow-hidden shadow-2xl print:border-0 print:shadow-none print:rounded-none"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+        <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50 print:hidden">
           <div>
             <h3 className="text-sm font-bold text-slate-900">
               {mr ? 'बारकोड / थर्मल लेबल छाप' : 'Barcode / Thermal Label Print'} — {unit.frame_number}
@@ -49,8 +59,8 @@ export default function BarcodeLabelModal({ open, onClose, unit, shopName = 'Cyc
           </button>
         </div>
 
-        <div className="p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div className="p-5 space-y-4 print:p-0">
+          <div className="flex flex-wrap items-center justify-between gap-3 text-xs print:hidden">
             <div className="flex items-center gap-2">
               <label className="font-semibold text-slate-600">{mr ? 'स्टिकर आकार:' : 'Sticker Size:'}</label>
               <select
@@ -122,7 +132,7 @@ export default function BarcodeLabelModal({ open, onClose, unit, shopName = 'Cyc
             ))}
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 print:hidden">
             <button
               type="button"
               onClick={() => {
@@ -155,6 +165,7 @@ export default function BarcodeLabelModal({ open, onClose, unit, shopName = 'Cyc
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
