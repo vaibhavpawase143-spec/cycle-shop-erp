@@ -6,7 +6,7 @@ const { GSTIN_REGEX, GST_STATE_CODE_MAP, getStateNameByCode } = require('../util
 const { validateStrictSupplier, cleanIndianMobile, MOBILE_10_REGEX } = require('../utils/supplierValidator');
 const { resolveActiveFinancialYear } = require('./financialYears.service');
 
-const VALID_MODULES = ['SUPPLIERS', 'MASTERS', 'STOCK', 'CUSTOMERS'];
+const VALID_MODULES = ['SUPPLIERS', 'MASTERS', 'STOCK', 'CUSTOMERS', 'SPARE_PARTS'];
 const GST_SLABS = ['0', '5', '12', '18', '28'];
 const ENTRY_TYPES = ['FRAME', 'BULK'];
 const CUSTOMER_TYPES = ['Retail', 'Wholesale'];
@@ -156,6 +156,29 @@ const HEADER_ALIASES = {
   customer_type: 'customer_type',
   opening_due: 'opening_balance',
   notes: 'notes',
+  // Spare Parts
+  sku: 'sku',
+  part_sku: 'sku',
+  name: 'name',
+  part_name: 'name',
+  unit: 'unit_code',
+  unit_code: 'unit_code',
+  qty: 'qty',
+  opening_qty: 'qty',
+  stock_qty: 'qty',
+  rate: 'selling_price',
+  sale_rate: 'selling_price',
+  selling_price: 'selling_price',
+  purchase_rate: 'purchase_price',
+  purchase_price: 'purchase_price',
+  gst: 'gst_rate',
+  gst_rate: 'gst_rate',
+  hsn: 'hsn_code',
+  hsn_code: 'hsn_code',
+  mrp: 'mrp',
+  alias: 'alias',
+  reorder_level: 'reorder_level',
+  min_stock: 'reorder_level',
 };
 
 function mapRawRow(rawObj) {
@@ -378,6 +401,21 @@ function getModuleColumns(moduleName, templateVariant = '') {
         { key: 'gstin', header: 'GSTIN', required: false, width: 20 },
         { key: 'opening_balance', header: 'Opening Due (₹)', required: false, width: 16 },
       ];
+    case 'SPARE_PARTS':
+      return [
+        { key: 'sku', header: 'SKU *', required: true, width: 20 },
+        { key: 'name', header: 'Part Name *', required: true, width: 28 },
+        { key: 'category', header: 'Category', required: false, width: 18 },
+        { key: 'unit_code', header: 'Unit (PC/PR/ST/UNIT) *', required: true, width: 20 },
+        { key: 'qty', header: 'Opening Qty *', required: true, width: 14 },
+        { key: 'purchase_price', header: 'Purchase Rate (₹)', required: false, width: 16 },
+        { key: 'selling_price', header: 'Selling Rate (₹) *', required: true, width: 16 },
+        { key: 'gst_rate', header: 'GST %', required: false, width: 10 },
+        { key: 'hsn_code', header: 'HSN Code', required: false, width: 14 },
+        { key: 'mrp', header: 'MRP (₹)', required: false, width: 14 },
+        { key: 'alias', header: 'Alias / Search Tags', required: false, width: 22 },
+        { key: 'reorder_level', header: 'Reorder Level', required: false, width: 14 },
+      ];
     default:
       throw Object.assign(new Error(`Unsupported bulk import module: ${moduleName}`), { statusCode: 400 });
   }
@@ -459,6 +497,21 @@ async function generateTemplateWorkbook(shopId, firmId, moduleName, { variant = 
       city: 'Pune',
       opening_balance: 0,
     });
+  } else if (upper === 'SPARE_PARTS') {
+    wsData.addRow({
+      sku: '[SAMPLE] SP-CHAIN-01',
+      name: 'Shimano 7-Speed Chain',
+      category: 'Drivetrain',
+      unit_code: 'PC',
+      qty: 10,
+      purchase_price: 220,
+      selling_price: 320,
+      gst_rate: 18,
+      hsn_code: '87149990',
+      mrp: 350,
+      alias: 'chain 7spd',
+      reorder_level: 3,
+    });
   } else if (upper === 'MASTERS') {
     wsData.addRow({
       brand: snap.brands[0]?.name || 'Hero',
@@ -512,6 +565,21 @@ async function generateTemplateWorkbook(shopId, firmId, moduleName, { variant = 
       state: 'Maharashtra',
       gstin: '',
       opening_balance: 0,
+    });
+  } else if (upper === 'SPARE_PARTS') {
+    wsData.addRow({
+      sku: '[SAMPLE] SP-CHAIN-01',
+      name: 'Shimano 7-Speed Chain',
+      category: 'Drivetrain',
+      unit_code: 'PC',
+      qty: 10,
+      purchase_price: 220,
+      selling_price: 320,
+      gst_rate: 18,
+      hsn_code: '87149990',
+      mrp: 350,
+      alias: 'chain 7spd',
+      reorder_level: 3,
     });
   }
 
@@ -1165,6 +1233,82 @@ async function validateRowsForModule(client, shopId, snap, moduleName, mappedRow
     return results;
   }
 
+  if (moduleName === 'SPARE_PARTS') {
+    const spRes = await client.query(
+      `SELECT id, sku FROM spare_parts WHERE shop_id = $1`,
+      [shopId]
+    );
+    const dbSkuMap = new Map(spRes.rows.map((r) => [String(r.sku || '').trim().toUpperCase(), r.id]));
+    const seenSkus = new Set();
+    const VALID_SP_UNITS = new Set(['PC', 'PR', 'ST', 'UNIT']);
+
+    for (let i = 0; i < mappedRows.length; i += 1) {
+      const row = mappedRows[i];
+      const errors = [];
+      const sku = String(row.sku || '').trim();
+      const name = String(row.name || '').trim();
+      const unitCode = String(row.unit_code || 'PC').trim().toUpperCase();
+      const qtyRaw = row.qty !== undefined && row.qty !== '' ? Number(String(row.qty).replace(/[,\s]/g, '')) : 0;
+      const purchasePrice = row.purchase_price !== undefined && row.purchase_price !== ''
+        ? Number(String(row.purchase_price).replace(/[₹,\s]/g, ''))
+        : 0;
+      const sellingPrice = row.selling_price !== undefined && row.selling_price !== ''
+        ? Number(String(row.selling_price).replace(/[₹,\s]/g, ''))
+        : 0;
+      const gstRate = row.gst_rate !== undefined && row.gst_rate !== ''
+        ? Number(String(row.gst_rate).replace(/[%\s]/g, ''))
+        : 0;
+      const mrp = row.mrp !== undefined && row.mrp !== ''
+        ? Number(String(row.mrp).replace(/[₹,\s]/g, ''))
+        : sellingPrice;
+      const reorderLevel = row.reorder_level !== undefined && row.reorder_level !== ''
+        ? Number(String(row.reorder_level).replace(/[,\s]/g, ''))
+        : 0;
+
+      if (!sku) errors.push('SKU is required');
+      if (!name) errors.push('Part Name is required');
+      if (!VALID_SP_UNITS.has(unitCode)) errors.push('Unit must be PC, PR, ST, or UNIT');
+      if (!Number.isInteger(qtyRaw) || qtyRaw < 0) errors.push('Qty must be a non-negative integer');
+      if (!Number.isFinite(purchasePrice) || purchasePrice < 0) errors.push('Purchase Rate must be >= 0');
+      if (!Number.isFinite(sellingPrice) || sellingPrice < 0) errors.push('Selling Rate must be >= 0');
+      if (!Number.isFinite(gstRate) || gstRate < 0) errors.push('GST % must be >= 0');
+      if (!Number.isFinite(mrp) || mrp < 0) errors.push('MRP must be >= 0');
+      if (!Number.isInteger(reorderLevel) || reorderLevel < 0) errors.push('Reorder Level must be a non-negative integer');
+
+      const skuKey = sku.toUpperCase();
+      if (sku && seenSkus.has(skuKey)) errors.push(`Duplicate SKU '${sku}' in file`);
+      if (sku) seenSkus.add(skuKey);
+
+      const existingId = sku ? dbSkuMap.get(skuKey) || null : null;
+      const status = errors.length > 0 ? 'ERROR' : existingId ? 'DUPLICATE' : 'VALID';
+
+      results.push({
+        row_index: i + 1,
+        raw: row,
+        normalized: {
+          sku,
+          name,
+          category: String(row.category || '').trim() || null,
+          unit_code: unitCode,
+          pack_qty: unitCode === 'PR' ? 2 : 1,
+          allow_pair_split: unitCode === 'PR',
+          qty: Number.isInteger(qtyRaw) ? qtyRaw : 0,
+          purchase_price: Number.isFinite(purchasePrice) ? Number(purchasePrice.toFixed(2)) : 0,
+          selling_price: Number.isFinite(sellingPrice) ? Number(sellingPrice.toFixed(2)) : 0,
+          gst_rate: Number.isFinite(gstRate) ? Number(gstRate.toFixed(2)) : 0,
+          hsn_code: String(row.hsn_code || '').trim() || null,
+          mrp: Number.isFinite(mrp) ? Number(mrp.toFixed(2)) : 0,
+          alias: String(row.alias || '').trim() || null,
+          reorder_level: Number.isInteger(reorderLevel) ? reorderLevel : 0,
+        },
+        status,
+        existing_id: existingId,
+        errors,
+      });
+    }
+    return results;
+  }
+
   if (moduleName === 'CUSTOMERS') {
     const custRes = await client.query(
       `SELECT id, mobile FROM customers WHERE shop_id = $1`,
@@ -1369,6 +1513,56 @@ async function commitBulkImport(shopId, firmId, userId, moduleName, { rows = [],
           updatedCount += 1;
           continue;
         }
+        if (upper === 'SPARE_PARTS' && item.existing_id) {
+          const n = item.normalized;
+          await client.query(
+            `UPDATE spare_parts
+             SET name = ${duplicateStrategy === 'OVERWRITE' ? '$1' : 'COALESCE(NULLIF(name, \'\'), $1)'},
+                 category = ${duplicateStrategy === 'OVERWRITE' ? '$2' : 'COALESCE(category, $2)'},
+                 hsn_code = ${duplicateStrategy === 'OVERWRITE' ? '$3' : 'COALESCE(hsn_code, $3)'},
+                 gst_rate = ${duplicateStrategy === 'OVERWRITE' ? '$4' : 'COALESCE(gst_rate, $4)'},
+                 mrp = ${duplicateStrategy === 'OVERWRITE' ? '$5' : 'COALESCE(NULLIF(mrp, 0), $5)'},
+                 purchase_price = ${duplicateStrategy === 'OVERWRITE' ? '$6' : 'COALESCE(NULLIF(purchase_price, 0), $6)'},
+                 selling_price = ${duplicateStrategy === 'OVERWRITE' ? '$7' : 'COALESCE(NULLIF(selling_price, 0), $7)'},
+                 alias = ${duplicateStrategy === 'OVERWRITE' ? '$8' : 'COALESCE(alias, $8)'},
+                 reorder_level = ${duplicateStrategy === 'OVERWRITE' ? '$9' : 'COALESCE(reorder_level, $9)'},
+                 stock_qty = stock_qty + $10,
+                 updated_at = NOW()
+             WHERE id = $11 AND shop_id = $12`,
+            [
+              n.name,
+              n.category,
+              n.hsn_code,
+              n.gst_rate,
+              n.mrp,
+              n.purchase_price,
+              n.selling_price,
+              n.alias,
+              n.reorder_level,
+              n.qty,
+              item.existing_id,
+              shopId,
+            ]
+          );
+          if (n.qty > 0) {
+            await client.query(
+              `INSERT INTO spare_part_movements (
+                 id, movement_uuid, shop_id, spare_part_id, delta_qty, movement_type, reason, actor_role
+               ) VALUES ($1,$2,$3,$4,$5,'PURCHASE_IN','Bulk Excel import stock-in',$6)
+               ON CONFLICT (movement_uuid) DO NOTHING`,
+              [
+                crypto.randomUUID(),
+                `bulk:${upper}:${item.existing_id}:${item.row_index}:${Date.now()}`,
+                shopId,
+                item.existing_id,
+                n.qty,
+                'OWNER',
+              ]
+            );
+          }
+          updatedCount += 1;
+          continue;
+        }
         skippedCount += 1;
         continue;
       }
@@ -1509,6 +1703,50 @@ async function commitBulkImport(shopId, firmId, userId, moduleName, { rows = [],
           ]
         );
         createdIds.push({ table: 'customers', id: custId });
+        insertedCount += 1;
+      } else if (upper === 'SPARE_PARTS') {
+        const partId = crypto.randomUUID();
+        await client.query(
+          `INSERT INTO spare_parts (
+             id, shop_id, sku, name, alias, unit_code, pack_qty, allow_pair_split,
+             category, hsn_code, gst_rate, mrp, purchase_price, selling_price, reorder_level, stock_qty
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+          [
+            partId,
+            shopId,
+            n.sku,
+            n.name,
+            n.alias,
+            n.unit_code,
+            n.pack_qty,
+            n.allow_pair_split,
+            n.category,
+            n.hsn_code,
+            n.gst_rate,
+            n.mrp,
+            n.purchase_price,
+            n.selling_price,
+            n.reorder_level,
+            n.qty,
+          ]
+        );
+        if (n.qty > 0) {
+          await client.query(
+            `INSERT INTO spare_part_movements (
+               id, movement_uuid, shop_id, spare_part_id, delta_qty, movement_type, reason, actor_role
+             ) VALUES ($1,$2,$3,$4,$5,'PURCHASE_IN','Bulk Excel import opening stock',$6)
+             ON CONFLICT (movement_uuid) DO NOTHING`,
+            [
+              crypto.randomUUID(),
+              `bulk:${upper}:${partId}:${item.row_index}`,
+              shopId,
+              partId,
+              n.qty,
+              'OWNER',
+            ]
+          );
+        }
+        createdIds.push({ table: 'spare_parts', id: partId });
         insertedCount += 1;
       }
     }
@@ -1659,7 +1897,7 @@ async function undoImportBatch(shopId, userId, batchId) {
 
     // Delete created records in safe order
     for (const item of createdIds) {
-      if (['cycle_units', 'cycle_variants', 'cycle_models', 'suppliers', 'customers'].includes(item.table)) {
+      if (['cycle_units', 'cycle_variants', 'cycle_models', 'suppliers', 'customers', 'spare_parts'].includes(item.table)) {
         await client.query(`DELETE FROM ${item.table} WHERE id = $1 AND shop_id = $2`, [item.id, shopId]);
       }
     }

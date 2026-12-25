@@ -29,6 +29,11 @@ function sanitizeSparePart(row, role) {
     has_warranty: Boolean(row.has_warranty),
     warranty_months: Number(row.warranty_months || 0),
     selling_price: selling,
+    mrp: Number(row.mrp || 0),
+    gst_rate: Number(row.gst_rate || 0),
+    hsn_code: row.hsn_code || null,
+    category: row.category || null,
+    reorder_level: Number(row.reorder_level || 0),
     stock_qty: Number(row.stock_qty || 0),
     active: Boolean(row.active),
     created_at: row.created_at,
@@ -68,9 +73,21 @@ async function createSparePart({ shopId, role, payload }) {
   const allowPairSplit = unitCode === 'PR' ? Boolean(payload?.allow_pair_split) : false;
   const purchasePrice = Number(payload?.purchase_price ?? 0);
   const sellingPrice = Number(payload?.selling_price ?? 0);
+  const mrp = Number(payload?.mrp ?? 0);
+  const gstRate = Number(payload?.gst_rate ?? 0);
+  const reorderLevel = Number(payload?.reorder_level ?? 0);
   const stockQty = Number(payload?.stock_qty ?? 0);
-  if (purchasePrice < 0 || sellingPrice < 0 || stockQty < 0 || !Number.isInteger(stockQty)) {
-    throw makeError('Prices and integer stock_qty must be non-negative', 400);
+  if (
+    purchasePrice < 0 ||
+    sellingPrice < 0 ||
+    mrp < 0 ||
+    gstRate < 0 ||
+    reorderLevel < 0 ||
+    !Number.isInteger(reorderLevel) ||
+    stockQty < 0 ||
+    !Number.isInteger(stockQty)
+  ) {
+    throw makeError('Prices, gst_rate, reorder_level, and integer stock_qty must be non-negative', 400);
   }
 
   return withShopRls(shopId, async (client) => {
@@ -79,8 +96,8 @@ async function createSparePart({ shopId, role, payload }) {
       `INSERT INTO spare_parts (
          id, shop_id, sku, name, alias, unit_code, pack_qty, allow_pair_split,
          pair_split_mode, track_serial, has_warranty, warranty_months,
-         purchase_price, selling_price, stock_qty
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+         purchase_price, selling_price, mrp, gst_rate, hsn_code, category, reorder_level, stock_qty
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
        RETURNING *`,
       [
         id,
@@ -97,10 +114,110 @@ async function createSparePart({ shopId, role, payload }) {
         Math.max(0, Number.parseInt(payload?.warranty_months || 0, 10) || 0),
         purchasePrice,
         sellingPrice,
+        mrp,
+        gstRate,
+        payload?.hsn_code ? String(payload.hsn_code).trim() : null,
+        payload?.category ? String(payload.category).trim() : null,
+        reorderLevel,
         stockQty,
       ]
     );
     return sanitizeSparePart(res.rows[0], role);
+  });
+}
+
+async function updateSparePart({ shopId, role, sparePartId, payload }) {
+  return withShopRls(shopId, async (client) => {
+    const existingRes = await client.query(
+      `SELECT * FROM spare_parts WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
+      [sparePartId, shopId]
+    );
+    if (existingRes.rows.length === 0) throw makeError('Spare part not found', 404);
+    const prev = existingRes.rows[0];
+
+    const name = payload?.name !== undefined ? String(payload.name || '').trim() : prev.name;
+    if (!name) throw makeError('name cannot be empty', 400);
+
+    const unitCode =
+      payload?.unit_code !== undefined
+        ? String(payload.unit_code || '').trim().toUpperCase()
+        : prev.unit_code;
+    if (!VALID_UNITS.has(unitCode)) {
+      throw makeError('unit_code must be PC, PR, ST, or UNIT', 400);
+    }
+
+    const packQty = unitCode === 'PR' ? 2 : 1;
+    const allowPairSplit =
+      unitCode === 'PR'
+        ? payload?.allow_pair_split !== undefined
+          ? Boolean(payload.allow_pair_split)
+          : Boolean(prev.allow_pair_split)
+        : false;
+
+    const purchasePrice =
+      payload?.purchase_price !== undefined ? Number(payload.purchase_price) : Number(prev.purchase_price || 0);
+    const sellingPrice =
+      payload?.selling_price !== undefined ? Number(payload.selling_price) : Number(prev.selling_price || 0);
+    const mrp = payload?.mrp !== undefined ? Number(payload.mrp) : Number(prev.mrp || 0);
+    const gstRate = payload?.gst_rate !== undefined ? Number(payload.gst_rate) : Number(prev.gst_rate || 0);
+    const reorderLevel =
+      payload?.reorder_level !== undefined ? Number(payload.reorder_level) : Number(prev.reorder_level || 0);
+
+    if (
+      !Number.isFinite(purchasePrice) || purchasePrice < 0 ||
+      !Number.isFinite(sellingPrice) || sellingPrice < 0 ||
+      !Number.isFinite(mrp) || mrp < 0 ||
+      !Number.isFinite(gstRate) || gstRate < 0 ||
+      !Number.isInteger(reorderLevel) || reorderLevel < 0
+    ) {
+      throw makeError('Prices, gst_rate, and integer reorder_level must be non-negative', 400);
+    }
+
+    const alias =
+      payload?.alias !== undefined ? (payload.alias ? String(payload.alias).trim() : null) : prev.alias;
+    const hsnCode =
+      payload?.hsn_code !== undefined ? (payload.hsn_code ? String(payload.hsn_code).trim() : null) : prev.hsn_code;
+    const category =
+      payload?.category !== undefined ? (payload.category ? String(payload.category).trim() : null) : prev.category;
+    const active = payload?.active !== undefined ? Boolean(payload.active) : Boolean(prev.active);
+
+    const updRes = await client.query(
+      `UPDATE spare_parts
+       SET name = $1,
+           alias = $2,
+           unit_code = $3,
+           pack_qty = $4,
+           allow_pair_split = $5,
+           category = $6,
+           hsn_code = $7,
+           gst_rate = $8,
+           mrp = $9,
+           purchase_price = $10,
+           selling_price = $11,
+           reorder_level = $12,
+           active = $13,
+           updated_at = NOW()
+       WHERE id = $14 AND shop_id = $15
+       RETURNING *`,
+      [
+        name,
+        alias,
+        unitCode,
+        packQty,
+        allowPairSplit,
+        category,
+        hsnCode,
+        gstRate,
+        mrp,
+        purchasePrice,
+        sellingPrice,
+        reorderLevel,
+        active,
+        sparePartId,
+        shopId,
+      ]
+    );
+    return sanitizeSparePart(updRes.rows[0], role);
   });
 }
 
@@ -195,6 +312,7 @@ async function splitPairOrIssue({ shopId, role, sparePartId, payload }) {
 module.exports = {
   listSpareParts,
   createSparePart,
+  updateSparePart,
   splitPairOrIssue,
   sanitizeSparePart,
 };

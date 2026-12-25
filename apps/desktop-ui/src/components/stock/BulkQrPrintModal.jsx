@@ -24,6 +24,8 @@ const PX_PER_MM = 96 / 25.4;
 const FORMAT_PRESETS = [
   { id: 'a4-grid', label: 'A4 Sticker Sheet (64×34mm)', labelMr: 'A4 स्टिकर शीट (64×34mm)', isThermal: false, widthMm: 64, heightMm: 34 },
   { id: 'a4-24', label: 'A4 24-Label (3×8)', labelMr: 'A4 24-लेबल (3×8)', isThermal: false, widthMm: 64, heightMm: 33.8 },
+  { id: 'thermal-80x40', label: 'Thermal 80 × 40 mm', labelMr: 'थर्मल 80 × 40 mm', isThermal: true, widthMm: 80, heightMm: 40 },
+  { id: 'thermal-58x30', label: 'Thermal 58 × 30 mm', labelMr: 'थर्मल 58 × 30 mm', isThermal: true, widthMm: 58, heightMm: 30 },
   { id: 'thermal-50x30', label: 'Thermal 50 × 30 mm', labelMr: 'थर्मल 50 × 30 mm', isThermal: true, widthMm: 50, heightMm: 30 },
   { id: 'thermal-50x25', label: 'Thermal 50 × 25 mm', labelMr: 'थर्मल 50 × 25 mm', isThermal: true, widthMm: 50, heightMm: 25 },
   { id: 'thermal-40x25', label: 'Thermal 40 × 25 mm', labelMr: 'थर्मल 40 × 25 mm', isThermal: true, widthMm: 40, heightMm: 25 },
@@ -172,20 +174,42 @@ export default function BulkQrPrintModal({
     let cancelled = false;
     async function generateAll() {
       const next = {};
+      const failures = [];
       for (const unit of units) {
-        const key = unit.id || unit.frame_number;
-        const payload = buildUnitQrPayload(unit.shop_code || shopCode, unit.frame_number);
+        const key = unit.id || unit.frame_number || unit.sku;
+        const hasFrameNumber = Boolean(String(unit.frame_number || '').trim());
+        const payload = hasFrameNumber || !unit.sku
+          ? buildUnitQrPayload(unit.shop_code || shopCode, unit.frame_number, unit.id)
+          : JSON.stringify({
+              type: 'SPARE_PART',
+              shop: unit.shop_code || shopCode,
+              sku: unit.sku || key,
+              unit: unit.unit_code || 'PC',
+            });
         try {
           next[key] = await QRCode.toDataURL(payload, {
             margin: Number(settings.qrMargin ?? 1),
             width: 240,
             errorCorrectionLevel: 'M',
           });
-        } catch {
+        } catch (error) {
+          console.error(`Failed to generate QR code for ${key || 'unit'}`, error);
+          failures.push(key || 'unit');
           next[key] = '';
         }
       }
-      if (!cancelled) setQrMap(next);
+      if (!cancelled) {
+        setQrMap(next);
+        if (failures.length > 0) {
+          pushToast({
+            type: 'error',
+            title: mr ? 'QR कोड तयार करता आला नाही' : 'QR code generation failed',
+            message: failures.length === 1
+              ? `${failures[0]} could not be encoded.`
+              : `${failures.length} labels could not be encoded.`,
+          });
+        }
+      }
     }
     if (units.length > 0 && (labelMode === 'qr' || labelMode === 'both')) {
       generateAll();
@@ -193,7 +217,7 @@ export default function BulkQrPrintModal({
     return () => {
       cancelled = true;
     };
-  }, [units, shopCode, labelMode, settings.qrMargin]);
+  }, [units, shopCode, labelMode, settings.qrMargin, pushToast, mr]);
 
   if (!units || units.length === 0) return null;
 
@@ -273,15 +297,17 @@ export default function BulkQrPrintModal({
   }
 
   function renderSticker(unit, idx, isInteractive = false) {
-    const key = unit.id || unit.frame_number;
+    const codeValue = unit.frame_number || unit.sku || unit.id || '';
+    const key = unit.id || unit.frame_number || unit.sku;
     const renderKey = isInteractive ? `sample-${key}` : `${key}-${unit._copyIndex || 0}-${idx}`;
-    const qrPayload = buildUnitQrPayload(unit.shop_code || shopCode, unit.frame_number);
     const sellingPrice = Number(unit.selling_price || unit.mrp || 0);
     const mrpPrice = Number(unit.mrp || unit.selling_price || 0);
-    const modelVariant = [
-      unit.brand_name ? `${unit.brand_name} ${unit.model_name || ''}`.trim() : unit.model_name,
-      [unit.size, unit.color].filter(Boolean).join(' / '),
-    ].filter(Boolean).join(' • ');
+    const modelVariant = unit.frame_number
+      ? [
+          unit.brand_name ? `${unit.brand_name} ${unit.model_name || ''}`.trim() : unit.model_name,
+          [unit.size, unit.color].filter(Boolean).join(' / '),
+        ].filter(Boolean).join(' • ')
+      : [unit.name, unit.unit_code, unit.category].filter(Boolean).join(' • ');
 
     const baseScale = (isThermal ? 0.82 : 1) * (Number(settings.fontScale) || 1);
     const shopFontPx = Math.round(8.5 * baseScale * 10) / 10;
@@ -309,7 +335,7 @@ export default function BulkQrPrintModal({
         {qrMap[key] ? (
           <img
             src={qrMap[key]}
-            alt={`QR ${unit.frame_number}`}
+            alt={`QR ${codeValue}`}
             style={{
               width: '100%',
               height: '100%',
@@ -392,7 +418,7 @@ export default function BulkQrPrintModal({
             className="font-mono font-extrabold truncate m-0 leading-tight mt-0.5"
             style={{ fontSize: `${frameFontPx}px`, color: '#0F3D91' }}
           >
-            {unit.frame_number}
+            {codeValue}
           </p>
         )}
         {(settings.showPrice || settings.showMrp) && (
@@ -492,7 +518,7 @@ export default function BulkQrPrintModal({
 
             <div className="relative my-0.5 min-w-0 overflow-visible">
               <Code128Barcode
-                value={unit.frame_number}
+                value={codeValue}
                 heightPx={barcodeHeight}
                 barWidth={barcodeBarWidth}
                 displayValue={settings.showBarcodeText && settings.showFrameNumber}
@@ -514,7 +540,7 @@ export default function BulkQrPrintModal({
                     className="font-mono font-bold"
                     style={{ fontSize: `${frameFontPx}px`, color: '#0F3D91' }}
                   >
-                    {unit.frame_number}
+                    {codeValue}
                   </span>
                 )}
                 {settings.showMrp && (
@@ -552,7 +578,7 @@ export default function BulkQrPrintModal({
             {labelMode === 'both' && (
               <div className="relative min-w-0 overflow-visible pt-0.5 border-t border-slate-100">
                 <Code128Barcode
-                  value={unit.frame_number}
+                  value={codeValue}
                   heightPx={barcodeHeight}
                   barWidth={barcodeBarWidth}
                   displayValue={settings.showBarcodeText}
@@ -699,8 +725,14 @@ export default function BulkQrPrintModal({
             page-break-inside: avoid;
           }
           .label-thermal-card {
+            width: ${cardWidthMm}mm !important;
+            height: ${cardHeightMm}mm !important;
+            min-height: ${cardHeightMm}mm !important;
+            max-height: ${cardHeightMm}mm !important;
+            overflow: hidden !important;
             page-break-after: always;
             break-after: page;
+            break-inside: avoid;
           }
           .label-thermal-card:last-child {
             page-break-after: auto;

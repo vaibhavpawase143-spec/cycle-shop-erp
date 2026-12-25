@@ -140,8 +140,8 @@ async function createSupplier(req, res) {
 // ----------------------------------------------------------------------------
 
 async function listPurchases(req, res) {
-  const { shop_id: shopId } = req.user;
-  const firmId = req.query.firm_id || null;
+  const { shop_id: shopId, firm_id: tokenFirmId } = req.user;
+  const firmId = req.query.firm_id || tokenFirmId || null;
   const supplierId = req.query.supplier_id || null;
 
   try {

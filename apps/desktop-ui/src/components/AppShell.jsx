@@ -37,7 +37,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import apiClient from '../api/client';
+import apiClient, { bumpApiScopeEpoch } from '../api/client';
 import { useSettings } from '../context/SettingsContext';
 import { useLanguage } from '../i18n/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
@@ -468,13 +468,21 @@ export default function AppShell({ children }) {
     setSwitchingShop(true);
     try {
       const { data } = await apiClient.post('/auth/switch-shop', { shop_id: newShopId });
+      bumpApiScopeEpoch();
       setSessionToken(data.token);
       setSelectedShopId(newShopId);
-      setActiveFirmId(data.active_firm_id || '');
+      const nextFirmId = data.active_firm_id || '';
+      setActiveFirmId(nextFirmId);
+      shellCache.selectedShopId = newShopId;
+      shellCache.activeFirmId = nextFirmId;
       await loadProfile();
       await refreshSettings();
+      await refreshSession(data.token, { background: true });
+      emitDataUpdated('*');
     } catch (err) {
-      alert(err.response?.data?.error || locale.common.failedSwitchShop);
+      if (err?.code !== 'ERR_CANCELED') {
+        alert(err.response?.data?.error || locale.common.failedSwitchShop);
+      }
     } finally {
       setSwitchingShop(false);
     }
@@ -485,11 +493,18 @@ export default function AppShell({ children }) {
     setSwitchingFirm(true);
     try {
       const { data } = await apiClient.post('/firms/switch', { firm_id: newFirmId });
+      bumpApiScopeEpoch();
       setSessionToken(data.token);
-      setActiveFirmId(data.active_firm_id || newFirmId);
+      const nextFirmId = data.active_firm_id || newFirmId;
+      setActiveFirmId(nextFirmId);
+      shellCache.activeFirmId = nextFirmId;
       await loadProfile();
+      await refreshSession(data.token, { background: true });
+      emitDataUpdated('*');
     } catch (err) {
-      alert(err.response?.data?.error || locale.common.failedSwitchFirm);
+      if (err?.code !== 'ERR_CANCELED') {
+        alert(err.response?.data?.error || locale.common.failedSwitchFirm);
+      }
     } finally {
       setSwitchingFirm(false);
     }
@@ -1123,7 +1138,7 @@ export default function AppShell({ children }) {
         </aside>
 
         <main ref={mainScrollRef} className="flex-1 min-w-0 h-full overflow-y-auto overflow-x-hidden p-3 sm:p-4 lg:p-6">
-          <div className="max-w-7xl mx-auto">
+          <div key={`${selectedShopId || 'shop'}:${activeFirmId || 'firm'}`} className="max-w-7xl mx-auto">
             {typeof children === 'function'
               ? children({ profile, activeShop, activeFirm, reloadProfile: loadProfile, refreshSyncStatus })
               : children}
