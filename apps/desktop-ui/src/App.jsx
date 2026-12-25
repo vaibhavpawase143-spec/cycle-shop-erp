@@ -27,6 +27,7 @@ import SettingsPage from './pages/SettingsPage';
 import ProfilePage from './pages/ProfilePage';
 import HelpAndGuidePage from './pages/HelpAndGuidePage';
 import SuperAdminPage from './pages/SuperAdminPage';
+import NotFoundPage from './pages/NotFoundPage';
 
 class WorkspaceErrorBoundary extends Component {
   constructor(props) {
@@ -105,8 +106,7 @@ function SuperAdminRoute({ children }) {
 }
 
 function CatchAllRoute() {
-  const { token, authLoading } = useAuth();
-  const activeToken = token || getStoredToken();
+  const { authLoading } = useAuth();
   if (authLoading) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center bg-slate-50 gap-3 text-slate-600">
@@ -115,7 +115,7 @@ function CatchAllRoute() {
       </div>
     );
   }
-  return <Navigate to={activeToken ? '/dashboard' : '/login'} replace />;
+  return <NotFoundPage />;
 }
 
 export default function App() {
