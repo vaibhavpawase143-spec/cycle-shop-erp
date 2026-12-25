@@ -2,20 +2,28 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
+  Barcode,
   CheckCircle2,
   ClipboardCheck,
+  Download,
   Lock,
+  Pencil,
   Plus,
+  QrCode,
   RotateCcw,
   Scissors,
   Search,
   ShoppingCart,
+  Upload,
   Wrench,
+  X,
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import SparePartsGrnPanel from '../components/spareparts/SparePartsGrnPanel';
+import BulkImportWizardModal from '../components/BulkImportWizardModal';
+import BulkQrPrintModal from '../components/stock/BulkQrPrintModal';
 
 const MOBILE_RE = /^[6-9]\d{9}$/;
 
@@ -27,7 +35,7 @@ function makeIdempKey(prefix) {
 }
 
 export default function SparePartsPage() {
-  const { authUser } = useAuth();
+  const { authUser, activeShop } = useAuth();
   const isOwner = String(authUser?.user?.role || authUser?.role || '').toUpperCase() === 'OWNER';
 
   const [items, setItems] = useState([]);
@@ -39,12 +47,23 @@ export default function SparePartsPage() {
   const [pastReturns, setPastReturns] = useState([]);
   const [stocktakes, setStocktakes] = useState([]);
   const [rejectReason, setRejectReason] = useState('');
+  const [bulkImportOpen, setBulkImportOpen] = useState(false);
+  const [qrUnits, setQrUnits] = useState([]);
+  const [qrMode, setQrMode] = useState('qr');
+  const [editingPart, setEditingPart] = useState(null);
+  const [editForm, setEditForm] = useState(null);
+  const [savingEdit, setSavingEdit] = useState(false);
 
   // Add part (Owner only)
   const [newPart, setNewPart] = useState({
     sku: '',
     name: '',
     alias: '',
+    category: '',
+    hsn_code: '',
+    gst_rate: '0',
+    mrp: '',
+    reorder_level: '0',
     unit_code: 'PC',
     allow_pair_split: true,
     purchase_price: '',
@@ -116,12 +135,20 @@ export default function SparePartsPage() {
         ...newPart,
         purchase_price: Number(newPart.purchase_price || 0),
         selling_price: Number(newPart.selling_price || 0),
+        mrp: Number(newPart.mrp || newPart.selling_price || 0),
+        gst_rate: Number(newPart.gst_rate || 0),
+        reorder_level: Number(newPart.reorder_level || 0),
         stock_qty: Number(newPart.stock_qty || 0),
       });
       setNewPart({
         sku: '',
         name: '',
         alias: '',
+        category: '',
+        hsn_code: '',
+        gst_rate: '0',
+        mrp: '',
+        reorder_level: '0',
         unit_code: 'PC',
         allow_pair_split: true,
         purchase_price: '',
@@ -132,6 +159,72 @@ export default function SparePartsPage() {
       await loadParts();
     } catch (err) {
       setBanner({ type: 'error', text: err?.response?.data?.error || 'Failed to add spare part' });
+    }
+  }
+
+  async function handleDownloadTemplate() {
+    setBanner(null);
+    try {
+      const res = await apiClient.get('/bulk-import/SPARE_PARTS/template', { responseType: 'blob' });
+      const blob = new Blob([res.data], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'CyclePro-spare_parts-template.xlsx';
+      a.click();
+      URL.revokeObjectURL(url);
+      setBanner({ type: 'success', text: 'Excel template downloaded.' });
+    } catch (err) {
+      setBanner({ type: 'error', text: err?.response?.data?.error || 'Failed to download template' });
+    }
+  }
+
+  function openEditModal(part) {
+    setEditingPart(part);
+    setEditForm({
+      name: part.name || '',
+      alias: part.alias || '',
+      unit_code: part.unit_code || 'PC',
+      category: part.category || '',
+      hsn_code: part.hsn_code || '',
+      gst_rate: String(part.gst_rate ?? 0),
+      mrp: String(part.mrp ?? 0),
+      purchase_price: String(part.purchase_price ?? 0),
+      selling_price: String(part.selling_price ?? 0),
+      reorder_level: String(part.reorder_level ?? 0),
+      active: part.active !== false,
+    });
+  }
+
+  async function handleSaveEdit(e) {
+    e.preventDefault();
+    if (!editingPart || !editForm) return;
+    setSavingEdit(true);
+    setBanner(null);
+    try {
+      await apiClient.patch(`/spare-parts/${editingPart.id}`, {
+        name: editForm.name,
+        alias: editForm.alias,
+        unit_code: editForm.unit_code,
+        category: editForm.category,
+        hsn_code: editForm.hsn_code,
+        gst_rate: Number(editForm.gst_rate || 0),
+        mrp: Number(editForm.mrp || 0),
+        purchase_price: Number(editForm.purchase_price || 0),
+        selling_price: Number(editForm.selling_price || 0),
+        reorder_level: Number(editForm.reorder_level || 0),
+        active: Boolean(editForm.active),
+      });
+      setEditingPart(null);
+      setEditForm(null);
+      setBanner({ type: 'success', text: 'Spare part updated.' });
+      await loadParts();
+    } catch (err) {
+      setBanner({ type: 'error', text: err?.response?.data?.error || 'Failed to update spare part' });
+    } finally {
+      setSavingEdit(false);
     }
   }
 
@@ -254,24 +347,72 @@ export default function SparePartsPage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {!planBlocked && (
-              <div className="flex bg-slate-100 p-1 rounded-lg text-xs font-semibold">
-                <button
-                  type="button"
-                  onClick={() => setPageMode('COUNTER')}
-                  className={`px-3 py-1 rounded-md cursor-pointer ${pageMode === 'COUNTER' ? 'bg-white text-[#0F3D91] shadow-xs' : 'text-slate-600'}`}
-                >
-                  Counter &amp; Stock
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPageMode('GRN')}
-                  className={`px-3 py-1 rounded-md cursor-pointer ${pageMode === 'GRN' ? 'bg-white text-[#0F3D91] shadow-xs' : 'text-slate-600'}`}
-                >
-                  GRN Stock-In
-                </button>
-              </div>
+              <>
+                <div className="flex bg-slate-100 p-1 rounded-lg text-xs font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setPageMode('COUNTER')}
+                    className={`px-3 py-1 rounded-md cursor-pointer ${pageMode === 'COUNTER' ? 'bg-white text-[#0F3D91] shadow-xs' : 'text-slate-600'}`}
+                  >
+                    Counter &amp; Stock
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPageMode('GRN')}
+                    className={`px-3 py-1 rounded-md cursor-pointer ${pageMode === 'GRN' ? 'bg-white text-[#0F3D91] shadow-xs' : 'text-slate-600'}`}
+                  >
+                    GRN Stock-In
+                  </button>
+                </div>
+                {isOwner && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleDownloadTemplate}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Download Excel Template
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBulkImportOpen(true)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#0F3D91] bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-[#0F3D91] hover:bg-blue-100 cursor-pointer"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      Bulk Import (Excel)
+                    </button>
+                  </>
+                )}
+                {items.length > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQrMode('qr');
+                        setQrUnits(items);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-blue-50 cursor-pointer"
+                    >
+                      <QrCode className="w-3.5 h-3.5" />
+                      QR ({items.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQrMode('barcode');
+                        setQrUnits(items);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-blue-50 cursor-pointer"
+                    >
+                      <Barcode className="w-3.5 h-3.5" />
+                      Barcode ({items.length})
+                    </button>
+                  </>
+                )}
+              </>
             )}
             <form
               onSubmit={(e) => {
@@ -393,8 +534,21 @@ export default function SparePartsPage() {
                   items.map((p) => (
                     <tr key={p.id} className="border-b last:border-0 hover:bg-slate-50">
                       <td className="p-2.5">
-                        <div className="font-semibold text-slate-900">{p.name}</div>
-                        <div className="text-[11px] text-slate-500">{p.sku}{p.alias ? ` · ${p.alias}` : ''}</div>
+                        <div className="font-semibold text-slate-900">
+                          {p.name}
+                          {Number(p.reorder_level) > 0 && Number(p.stock_qty) <= Number(p.reorder_level) && (
+                            <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
+                              Low
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {p.sku}
+                          {p.category ? ` · ${p.category}` : ''}
+                          {p.hsn_code ? ` · HSN ${p.hsn_code}` : ''}
+                          {Number(p.gst_rate) > 0 ? ` · ${p.gst_rate}% GST` : ''}
+                          {p.alias ? ` · ${p.alias}` : ''}
+                        </div>
                       </td>
                       <td className="p-2.5">
                         <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${p.unit_code === 'PR' ? 'bg-purple-100 text-purple-800' : 'bg-blue-100 text-blue-800'}`}>
@@ -408,14 +562,46 @@ export default function SparePartsPage() {
                           ₹{Number(p.purchase_price || 0).toFixed(2)} / ₹{Number(p.margin || 0).toFixed(2)}
                         </td>
                       )}
-                      <td className="p-2.5 text-right space-x-1">
+                      <td className="p-2.5 text-right space-x-1 whitespace-nowrap">
                         {p.unit_code === 'PR' && p.allow_pair_split && (
                           <button
                             type="button"
                             onClick={() => handleSplitPair(p)}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-purple-50 text-purple-700 hover:bg-purple-100 font-medium"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-purple-50 text-purple-700 hover:bg-purple-100 font-medium cursor-pointer"
                           >
                             <Scissors className="w-3 h-3" /> Split 1 PC
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setQrMode('qr');
+                            setQrUnits([p]);
+                          }}
+                          title="Print QR Label"
+                          className="inline-flex items-center px-1.5 py-1 rounded border border-slate-200 text-slate-600 hover:bg-blue-50 hover:text-[#0F3D91] cursor-pointer"
+                        >
+                          <QrCode className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setQrMode('barcode');
+                            setQrUnits([p]);
+                          }}
+                          title="Print Barcode Label"
+                          className="inline-flex items-center px-1.5 py-1 rounded border border-slate-200 text-slate-600 hover:bg-blue-50 hover:text-[#0F3D91] cursor-pointer"
+                        >
+                          <Barcode className="w-3 h-3" />
+                        </button>
+                        {isOwner && (
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(p)}
+                            title="Edit Spare Part"
+                            className="inline-flex items-center px-1.5 py-1 rounded border border-slate-200 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3" />
                           </button>
                         )}
                         <button
@@ -424,7 +610,7 @@ export default function SparePartsPage() {
                             setSelectedPart(p);
                             setUnitMode(p.unit_code);
                           }}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded bg-blue-50 text-[#0F3D91] hover:bg-blue-100 font-medium"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded bg-blue-50 text-[#0F3D91] hover:bg-blue-100 font-medium cursor-pointer"
                         >
                           Select
                         </button>
@@ -639,6 +825,91 @@ export default function SparePartsPage() {
         </div>
         )}
       </div>
+
+      <BulkImportWizardModal
+        open={bulkImportOpen}
+        onClose={() => setBulkImportOpen(false)}
+        moduleName="SPARE_PARTS"
+        title="Spare Parts Bulk Import (Excel / CSV)"
+        onImported={() => loadParts()}
+      />
+
+      <BulkQrPrintModal
+        units={qrUnits}
+        initialMode={qrMode}
+        activeShop={activeShop}
+        onClose={() => setQrUnits([])}
+      />
+
+      {editingPart && editForm && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4" onClick={() => setEditingPart(null)}>
+          <form
+            onSubmit={handleSaveEdit}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-xl border border-slate-200 max-w-lg w-full p-5 space-y-3 shadow-xl"
+          >
+            <div className="flex items-center justify-between border-b pb-2">
+              <h3 className="text-sm font-bold text-slate-900">Edit Spare Part — {editingPart.sku}</h3>
+              <button type="button" onClick={() => setEditingPart(null)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5 text-xs">
+              <div className="col-span-2">
+                <label className="block font-medium text-slate-600">Name</label>
+                <input required value={editForm.name} onChange={(e) => setEditForm({ ...editForm, name: e.target.value })} className="w-full border rounded-lg px-2.5 py-1.5" />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600">Category</label>
+                <input value={editForm.category} onChange={(e) => setEditForm({ ...editForm, category: e.target.value })} className="w-full border rounded-lg px-2.5 py-1.5" />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600">Unit</label>
+                <select value={editForm.unit_code} onChange={(e) => setEditForm({ ...editForm, unit_code: e.target.value })} className="w-full border rounded-lg px-2.5 py-1.5">
+                  <option value="PC">PC (1)</option>
+                  <option value="PR">PR (2)</option>
+                  <option value="ST">ST (Set)</option>
+                  <option value="UNIT">UNIT (Unit/Box)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600">HSN Code</label>
+                <input value={editForm.hsn_code} onChange={(e) => setEditForm({ ...editForm, hsn_code: e.target.value })} className="w-full border rounded-lg px-2.5 py-1.5" />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600">GST %</label>
+                <input type="number" min="0" step="0.01" value={editForm.gst_rate} onChange={(e) => setEditForm({ ...editForm, gst_rate: e.target.value })} className="w-full border rounded-lg px-2.5 py-1.5" />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600">Purchase ₹</label>
+                <input type="number" min="0" step="0.01" value={editForm.purchase_price} onChange={(e) => setEditForm({ ...editForm, purchase_price: e.target.value })} className="w-full border rounded-lg px-2.5 py-1.5" />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600">Selling ₹</label>
+                <input type="number" min="0" step="0.01" value={editForm.selling_price} onChange={(e) => setEditForm({ ...editForm, selling_price: e.target.value })} className="w-full border rounded-lg px-2.5 py-1.5" />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600">MRP ₹</label>
+                <input type="number" min="0" step="0.01" value={editForm.mrp} onChange={(e) => setEditForm({ ...editForm, mrp: e.target.value })} className="w-full border rounded-lg px-2.5 py-1.5" />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600">Reorder Level</label>
+                <input type="number" min="0" value={editForm.reorder_level} onChange={(e) => setEditForm({ ...editForm, reorder_level: e.target.value })} className="w-full border rounded-lg px-2.5 py-1.5" />
+              </div>
+              <div className="col-span-2">
+                <label className="block font-medium text-slate-600">Alias</label>
+                <input value={editForm.alias} onChange={(e) => setEditForm({ ...editForm, alias: e.target.value })} className="w-full border rounded-lg px-2.5 py-1.5" />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t">
+              <button type="button" onClick={() => setEditingPart(null)} className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 cursor-pointer">Cancel</button>
+              <button type="submit" disabled={savingEdit} className="px-4 py-1.5 text-xs font-semibold rounded-lg bg-[#0F3D91] text-white disabled:opacity-50 cursor-pointer">
+                {savingEdit ? 'Saving...' : 'Save Changes'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </AppShell>
   );
 }

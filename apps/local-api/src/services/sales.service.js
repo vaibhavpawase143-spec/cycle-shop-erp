@@ -1409,6 +1409,7 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
 
 async function listSalesInvoices({
   shopId,
+  firmId = '',
   q = '',
   invoiceType = '',
   billingMode = '',
@@ -1428,6 +1429,11 @@ async function listSalesInvoices({
 
     const conditions = ['si.shop_id = $1', 'COALESCE(si.is_active, TRUE) = TRUE'];
     const params = [shopId];
+
+    if (firmId) {
+      params.push(firmId);
+      conditions.push(`si.firm_id = $${params.length}`);
+    }
 
     if (invoiceType && invoiceType !== 'ALL') {
       params.push(invoiceType.toUpperCase());
@@ -1489,8 +1495,22 @@ async function listSalesInvoices({
       `SELECT si.*,
               ${custNameExpr} AS customer_name,
               ${custMobExpr} AS customer_mobile,
-              COALESCE(item_agg.units_count, 0)::int AS units_count,
-              COALESCE(item_agg.frames, '[]'::json) AS frames
+              CASE
+                WHEN COALESCE(item_agg.units_count, 0) > 0 THEN item_agg.units_count::int
+                WHEN jsonb_typeof(si.custom_field_values->'spare_part_items') = 'array'
+                  THEN jsonb_array_length(si.custom_field_values->'spare_part_items')::int
+                ELSE 0
+              END AS units_count,
+              CASE
+                WHEN COALESCE(item_agg.units_count, 0) > 0 THEN COALESCE(item_agg.frames, '[]'::json)
+                WHEN jsonb_typeof(si.custom_field_values->'spare_part_items') = 'array'
+                  THEN COALESCE((
+                    SELECT json_agg(elem->>'sku')
+                    FROM jsonb_array_elements(si.custom_field_values->'spare_part_items') elem
+                  ), '[]'::json)
+                ELSE '[]'::json
+              END AS frames,
+              (jsonb_typeof(si.custom_field_values->'spare_part_items') = 'array') AS is_spare_parts
        FROM sales_invoices si
        JOIN customers c ON c.id = si.customer_id
        LEFT JOIN LATERAL (
@@ -1696,6 +1716,35 @@ async function getSalesInvoiceById({ shopId, invoiceId }) {
 
     if (res.rows.length === 0) return null;
     const invoice = res.rows[0];
+    if (
+      (!Array.isArray(invoice.items) || invoice.items.length === 0) &&
+      Array.isArray(invoice.custom_field_values?.spare_part_items)
+    ) {
+      invoice.is_spare_parts = true;
+      invoice.items = invoice.custom_field_values.spare_part_items.map((sp, idx) => ({
+        id: sp.spare_part_id || `sp-${idx}`,
+        brand_name: 'Spare Part',
+        model_name: sp.name || sp.sku || 'Spare Part',
+        frame_number_snapshot: sp.sku || '',
+        size: sp.unit_mode || 'PC',
+        color: '',
+        hsn_code: sp.hsn_code || '8714',
+        qty: Number(sp.qty || 1),
+        selling_price: Number(sp.unit_price || 0),
+        gst_rate: Number(sp.gst_rate || 0),
+        gst_amount: Number(sp.gst_amount || 0),
+        line_total: Number(sp.line_total || 0),
+      }));
+      if ((!Array.isArray(invoice.payments) || invoice.payments.length === 0) && invoice.custom_field_values?.split_payments) {
+        const sp = invoice.custom_field_values.split_payments;
+        const syntheticPayments = [];
+        if (Number(sp.cash_amount) > 0) syntheticPayments.push({ id: 'sp-cash', payment_mode: 'CASH', amount: Number(sp.cash_amount) });
+        if (Number(sp.upi_amount) > 0) syntheticPayments.push({ id: 'sp-upi', payment_mode: 'UPI', amount: Number(sp.upi_amount) });
+        if (Number(sp.bank_amount) > 0) syntheticPayments.push({ id: 'sp-bank', payment_mode: 'BANK', amount: Number(sp.bank_amount) });
+        if (Number(sp.card_amount) > 0) syntheticPayments.push({ id: 'sp-card', payment_mode: 'CARD', amount: Number(sp.card_amount) });
+        if (syntheticPayments.length > 0) invoice.payments = syntheticPayments;
+      }
+    }
     const hydratedTpl = hydrateTemplateRow(invoice.default_template);
     return {
       invoice: {

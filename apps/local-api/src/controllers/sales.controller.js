@@ -81,6 +81,7 @@ async function listInvoices(req, res) {
   try {
     const data = await salesService.listSalesInvoices({
       shopId: req.user.shop_id,
+      firmId: req.query.firm_id || req.user.firm_id || '',
       q: req.query.q || '',
       invoiceType: req.query.invoice_type || '',
       billingMode: req.query.billing_mode || '',

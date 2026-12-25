@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const { withShopRls } = require('../middleware/authRls');
 const { recordAuditLog, enqueueSync } = require('../utils/auditLogger');
 const { getExistingTables, getUserAccessContext } = require('../utils/schemaHelpers');
+const { generateSequentialFrames } = require('../utils/frameNumbers');
 const { resolveActiveFinancialYear } = require('./financialYears.service');
 
 const VALID_PURCHASE_STATUSES = ['Draft', 'Confirmed', 'Partially Returned', 'Returned', 'Cancelled', 'DRAFT', 'CONFIRMED', 'PARTIALLY_RETURNED', 'RETURNED', 'CANCELLED'];
@@ -387,7 +388,16 @@ async function getPurchaseById({ shopId, userId, purchaseId }) {
   });
 }
 
-function validateAndComputePurchaseTotals({ items, shopState, placeOfSupply, discountAmount, freightCharges, roundOff, paidAmount }) {
+function validateAndComputePurchaseTotals({
+  items,
+  shopState,
+  placeOfSupply,
+  discountAmount,
+  freightCharges,
+  roundOff,
+  paidAmount,
+  autoGenerateQuantity = true,
+}) {
   if (!Array.isArray(items) || items.length === 0) {
     const err = new Error('At least one cycle line item is required');
     err.statusCode = 400;
@@ -430,7 +440,13 @@ function validateAndComputePurchaseTotals({ items, shopState, placeOfSupply, dis
     subtotal = toNumber(subtotal + baseAmount);
     totalItemGst = toNumber(totalItemGst + gstAmount);
 
-    const units = Array.isArray(item.units) ? item.units : [];
+    let units = Array.isArray(item.units) ? item.units : [];
+    const isExplicitBulk = Boolean(item.is_bulk) || item.stock_mode === 'BULK';
+    if (autoGenerateQuantity && units.length === 0 && receivedQty > 0 && !isExplicitBulk) {
+      units = Array.from({ length: receivedQty }, () => ({}));
+    } else if (autoGenerateQuantity && units.length > 0 && units.length < receivedQty) {
+      units = units.concat(Array.from({ length: receivedQty - units.length }, () => ({})));
+    }
     if (units.length > receivedQty) {
       const err = new Error(`Line item ${idx + 1}: frame units count (${units.length}) exceeds received_qty (${receivedQty})`);
       err.statusCode = 400;
@@ -524,7 +540,7 @@ async function createPurchase({ shopId, userId, firmId, payload, ipAddress, devi
     }
 
     const [shopRes, supRes] = await Promise.all([
-      client.query(`SELECT id, state FROM shops WHERE id = $1 LIMIT 1`, [shopId]),
+      client.query(`SELECT id, state, code AS shop_code FROM shops WHERE id = $1 LIMIT 1`, [shopId]),
       client.query(`SELECT id, state, credit_days FROM suppliers WHERE id = $1 AND shop_id = $2 LIMIT 1`, [supplierId, shopId]),
     ]);
 
@@ -535,6 +551,7 @@ async function createPurchase({ shopId, userId, firmId, payload, ipAddress, devi
     }
 
     const shopState = shopRes.rows[0]?.state || 'Maharashtra';
+    const shopCode = shopRes.rows[0]?.shop_code || 'SHOP';
     const placeOfSupply = String(payload.place_of_supply || supRes.rows[0].state || shopState).trim();
 
     const calc = validateAndComputePurchaseTotals({
@@ -546,6 +563,7 @@ async function createPurchase({ shopId, userId, firmId, payload, ipAddress, devi
       freightGstRate: payload.freight_gst_rate,
       roundOff: payload.round_off,
       paidAmount: payload.paid_amount,
+      autoGenerateQuantity: String(status).toUpperCase() !== 'DRAFT',
     });
 
     const activeFy = await resolveActiveFinancialYear(client, shopId);
@@ -642,6 +660,13 @@ async function createPurchase({ shopId, userId, firmId, payload, ipAddress, devi
 
     const insertedItems = [];
     const insertedUnits = [];
+    const reservedFrameNumbers = new Set();
+    for (const item of calc.computedItems) {
+      for (const unit of item.units) {
+        const frameNumber = String(unit.frame_number || '').trim().toUpperCase();
+        if (frameNumber) reservedFrameNumbers.add(frameNumber);
+      }
+    }
 
     for (const item of calc.computedItems) {
       const itemId = crypto.randomUUID();
@@ -700,14 +725,23 @@ async function createPurchase({ shopId, userId, firmId, payload, ipAddress, devi
         const variantMrp = toNumber(vRes.rows[0]?.mrp || 0);
         const variantSell = toNumber(vRes.rows[0]?.selling_price || variantMrp);
         const perUnitGst = item.received_qty > 0 ? toNumber(item.gst_amount / item.received_qty) : 0;
+        const missingFrameCount = item.units.filter((u) => !String(u.frame_number || '').trim()).length;
+        const generatedFrames = missingFrameCount
+          ? await generateSequentialFrames(
+              client,
+              shopId,
+              `CP-QR-${shopCode}`,
+              missingFrameCount,
+              reservedFrameNumbers
+            )
+          : [];
+        let generatedFrameIndex = 0;
 
         for (const u of item.units) {
-          const frameNo = String(u.frame_number || '').trim().toUpperCase();
-          if (!frameNo) {
-            const err = new Error('Each registered bicycle unit must have a non-empty frame_number');
-            err.statusCode = 400;
-            throw err;
-          }
+          const suppliedFrameNumber = String(u.frame_number || '').trim().toUpperCase();
+          const isAutoSerial = u.is_auto_serial === true || !suppliedFrameNumber;
+          const frameNo = suppliedFrameNumber || generatedFrames[generatedFrameIndex++];
+          reservedFrameNumbers.add(frameNo);
 
           const unitId = crypto.randomUUID();
           const transportCost = u.transport_cost !== undefined ? toNumber(u.transport_cost) : defaultPerUnitFreight;
@@ -717,15 +751,15 @@ async function createPurchase({ shopId, userId, firmId, payload, ipAddress, devi
           const uRes = await client.query(
             `INSERT INTO cycle_units (
                id, shop_id, firm_id, supplier_id, variant_id, purchase_id, purchase_item_id,
-               frame_number, battery_no, charger_no, motor_no,
+                 frame_number, is_auto_serial, battery_no, charger_no, motor_no,
                purchase_price, gst_amount, transport_cost, fitting_cost, lock_bell_cost, accessories_cost,
                mrp, selling_price, status, sync_status
              )
              VALUES (
                $1, $2, $3, $4, $5, $6, $7,
-               $8, $9, $10, $11,
-               $12, $13, $14, $15, $16, $16,
-               $17, $18, 'AVAILABLE', 'PENDING'
+                 $8, $9, $10, $11, $12,
+                 $13, $14, $15, $16, $17, $17,
+                 $18, $19, 'AVAILABLE', 'PENDING'
              )
              RETURNING *`,
             [
@@ -737,6 +771,7 @@ async function createPurchase({ shopId, userId, firmId, payload, ipAddress, devi
               purchaseId,
               itemId,
               frameNo,
+              isAutoSerial,
               u.battery_no ? String(u.battery_no).trim() : null,
               u.charger_no ? String(u.charger_no).trim() : null,
               u.motor_no ? String(u.motor_no).trim() : null,
@@ -917,6 +952,7 @@ async function updatePurchase({ shopId, userId, purchaseId, payload, ipAddress, 
         freightCharges: payload.freight_forwarding_charges ?? prev.freight_forwarding_charges,
         roundOff: payload.round_off ?? prev.round_off,
         paidAmount: payload.paid_amount ?? prev.paid_amount,
+        autoGenerateQuantity: false,
       });
 
       const updRes = await client.query(

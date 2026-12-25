@@ -117,6 +117,7 @@ function PosBillingContent({ activeShop, profile }) {
   const [posItemTab, setPosItemTab] = useState('CYCLE'); // 'CYCLE' | 'SPARE_PARTS'
   const [spareSearch, setSpareSearch] = useState('');
   const [spareResults, setSpareResults] = useState([]);
+  const [spareShowAll, setSpareShowAll] = useState(false);
   const [spareLoading, setSpareLoading] = useState(false);
   const [spareCart, setSpareCart] = useState([]);
   const [sparePlanBlocked, setSparePlanBlocked] = useState('');
@@ -789,6 +790,7 @@ function PosBillingContent({ activeShop, profile }) {
           unit_mode: part.unit_code || 'PC',
           qty: 1,
           selling_price: Number(part.selling_price || 0),
+          gst_rate: Number(part.gst_rate || 0),
           stock_qty: Number(part.stock_qty || 0),
         },
       ];
@@ -824,12 +826,25 @@ function PosBillingContent({ activeShop, profile }) {
       const { data } = await apiClient.post('/spare-parts/sales', {
         customer_mobile: mobileVal,
         customer_name: custName || undefined,
+        billing_mode: billingMode,
+        discount_type: discountType,
+        discount_value: Number(discountValue) || 0,
+        additional_charges: Number(additionalCharges) || 0,
+        round_off: Number(roundOff) || 0,
+        advance_adjusted: Number(advanceAdjusted) || 0,
+        split_payments: {
+          cash_amount: Number(splitPayments.cash_amount) || 0,
+          upi_amount: Number(splitPayments.upi_amount) || 0,
+          bank_amount: Number(splitPayments.bank_amount) || 0,
+          card_amount: Number(splitPayments.card_amount) || 0,
+        },
         idempotency_key: idempKey,
         items: spareCart.map((it) => ({
           spare_part_id: it.spare_part_id,
           qty: Number(it.qty || 1),
           unit_mode: it.unit_mode,
           selling_price: Number(it.selling_price || 0),
+          gst_rate: billingMode === 'GST' ? Number(it.gst_rate || 0) : 0,
         })),
       });
       pushToast({
@@ -838,6 +853,17 @@ function PosBillingContent({ activeShop, profile }) {
         message: `Invoice ${data?.invoice?.invoice_no || ''} created.`,
       });
       setSpareCart([]);
+      if (data?.invoice?.id) {
+        try {
+          const fullRes = await apiClient.get(`/sales/invoices/${data.invoice.id}`);
+          if (fullRes?.data?.invoice) {
+            setPrintInvoice(fullRes.data.invoice);
+            setPrintOpen(true);
+          }
+        } catch {
+          // fallback: toast already shown
+        }
+      }
       await searchSpareParts(spareSearch);
     } catch (err) {
       setError(err?.response?.data?.error || 'Failed to save spare parts bill');
@@ -920,22 +946,35 @@ function PosBillingContent({ activeShop, profile }) {
       Number(row.selling_price) < Number(row.purchase_price)
   );
 
-  // Live billing totals
+  // Live billing totals (Cycle cart or Spare Parts cart)
+  const isSparePartsMode = posItemTab === 'SPARE_PARTS' || (spareCart.length > 0 && activeRows.length === 0);
   let subtotal = 0;
   let itemDiscounts = 0;
   let rawGst = 0;
   let totalCartPcs = 0;
-  for (const row of activeRows) {
-    const rowQty = invoiceType === 'WHOLESALE' ? Math.max(1, parseInt(row.qty, 10) || 1) : 1;
-    const sp = Math.max(0, Number(row.selling_price) || 0);
-    const gross = sp * rowQty;
-    const idisc = Math.min(gross, Math.max(0, Number(row.item_discount) || 0));
-    const net = gross - idisc;
-    const gstPct = billingMode === 'GST' ? Math.max(0, Number(row.gst_rate) || 0) : 0;
-    subtotal += gross;
-    itemDiscounts += idisc;
-    rawGst += (net * gstPct) / 100;
-    totalCartPcs += rowQty;
+  if (isSparePartsMode) {
+    for (const sp of spareCart) {
+      const rowQty = Math.max(1, parseInt(sp.qty, 10) || 1);
+      const rate = Math.max(0, Number(sp.selling_price) || 0);
+      const gross = rate * rowQty;
+      const gstPct = billingMode === 'GST' ? Math.max(0, Number(sp.gst_rate) || 0) : 0;
+      subtotal += gross;
+      rawGst += (gross * gstPct) / 100;
+      totalCartPcs += rowQty;
+    }
+  } else {
+    for (const row of activeRows) {
+      const rowQty = invoiceType === 'WHOLESALE' ? Math.max(1, parseInt(row.qty, 10) || 1) : 1;
+      const sp = Math.max(0, Number(row.selling_price) || 0);
+      const gross = sp * rowQty;
+      const idisc = Math.min(gross, Math.max(0, Number(row.item_discount) || 0));
+      const net = gross - idisc;
+      const gstPct = billingMode === 'GST' ? Math.max(0, Number(row.gst_rate) || 0) : 0;
+      subtotal += gross;
+      itemDiscounts += idisc;
+      rawGst += (net * gstPct) / 100;
+      totalCartPcs += rowQty;
+    }
   }
   const afterItemDisc = Math.max(0, subtotal - itemDiscounts);
   const billDisc =
@@ -991,6 +1030,10 @@ function PosBillingContent({ activeShop, profile }) {
 
   async function handleSaveInvoice(e) {
     e.preventDefault();
+    if (isSparePartsMode) {
+      await handleSaveSparePartsSale();
+      return;
+    }
     const activeMobileDigits = String(
       selectedCustomer ? selectedCustomer.mobile : newCustomer.mobile || ''
     ).replace(/\D/g, '');
@@ -1943,7 +1986,7 @@ function PosBillingContent({ activeShop, profile }) {
                     ) : spareResults.length === 0 ? (
                       <p className="text-xs text-slate-400 col-span-2 py-2 text-center">No matching spare parts found.</p>
                     ) : (
-                      spareResults.slice(0, 10).map((p) => (
+                      (spareShowAll ? spareResults : spareResults.slice(0, 20)).map((p) => (
                         <button
                           key={p.id}
                           type="button"
@@ -1962,6 +2005,15 @@ function PosBillingContent({ activeShop, profile }) {
                           </div>
                         </button>
                       ))
+                    )}
+                    {spareResults.length > 20 && !spareShowAll && (
+                      <button
+                        type="button"
+                        onClick={() => setSpareShowAll(true)}
+                        className="col-span-1 sm:col-span-2 text-center py-1.5 text-xs font-semibold text-[#0F3D91] hover:underline cursor-pointer"
+                      >
+                        Show all {spareResults.length} matching spare parts
+                      </button>
                     )}
                   </div>
                 )}

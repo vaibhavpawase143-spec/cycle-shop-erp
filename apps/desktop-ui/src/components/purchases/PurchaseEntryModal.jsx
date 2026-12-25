@@ -385,7 +385,10 @@ export default function PurchaseEntryModal({
         round_off: roundOffVal,
         paid_amount: paidAmt,
         items: items.map((it) => {
-          const filledUnits = (it.units || []).filter((u) => String(u.frame_number || '').trim() !== '');
+          const units = (it.units || []).map((unit) => ({
+            ...unit,
+            frame_number: String(unit.frame_number || '').trim(),
+          }));
           return {
             variant_id: it.variant_id,
             hsn_code: it.hsn_code || '87120010',
@@ -395,7 +398,7 @@ export default function PurchaseEntryModal({
             discount_percent: Number(it.discount_percent) || 0,
             purchase_rate: Number(it.purchase_rate) || 0,
             gst_rate: Number(it.gst_rate) || 5,
-            units: filledUnits,
+            units,
           };
         }),
       };

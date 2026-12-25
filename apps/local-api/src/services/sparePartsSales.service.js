@@ -41,7 +41,15 @@ function sanitizeInvoiceResponse(invoice, items, role) {
     invoice_no: invoice.invoice_no,
     invoice_date: invoice.invoice_date,
     customer_id: invoice.customer_id,
+    billing_mode: invoice.billing_mode || 'NON_GST',
+    subtotal: Number(invoice.subtotal || 0),
+    discount_amount: Number(invoice.discount_amount || 0),
+    taxable_amount: Number(invoice.taxable_amount || 0),
+    cgst_amount: Number(invoice.cgst_amount || 0),
+    sgst_amount: Number(invoice.sgst_amount || 0),
     grand_total: Number(invoice.grand_total || 0),
+    paid_amount: Number(invoice.paid_amount ?? invoice.grand_total ?? 0),
+    balance_amount: Number(invoice.balance_amount || 0),
     payment_status: invoice.payment_status,
   };
   if (isOwnerRole(role)) {
@@ -134,8 +142,15 @@ async function createSparePartsSale({ shopId, userId, firmId, role, payload }) {
       );
     }
 
+    const billingMode = String(payload?.billing_mode || 'NON_GST').trim().toUpperCase() === 'GST' ? 'GST' : 'NON_GST';
+    const discountType = String(payload?.discount_type || 'FLAT').trim().toUpperCase() === 'PERCENT' ? 'PERCENT' : 'FLAT';
+    const discountValue = Math.max(0, Number(payload?.discount_value || 0));
+    const additionalCharges = Math.max(0, Number(payload?.additional_charges || 0));
+    const roundOff = Number(payload?.round_off || 0) || 0;
+
     const processedItems = [];
-    let grandTotal = 0;
+    let subtotal = 0;
+    let rawGstTotal = 0;
 
     for (const it of rawItems) {
       const partRes = await client.query(
@@ -184,8 +199,12 @@ async function createSparePartsSale({ shopId, userId, firmId, role, payload }) {
           ? Number((Number(part.selling_price) / Number(part.pack_qty || 2)).toFixed(2))
           : Number(part.selling_price);
       const unitPrice = it.selling_price !== undefined ? Math.max(0, Number(it.selling_price)) : defaultUnitPrice;
-      const lineTotal = Number((unitPrice * qty).toFixed(2));
-      grandTotal = Number((grandTotal + lineTotal).toFixed(2));
+      const lineTaxable = Number((unitPrice * qty).toFixed(2));
+      const itemGstRate = billingMode === 'GST' ? Math.max(0, Number(it.gst_rate ?? part.gst_rate ?? 0)) : 0;
+      const itemGstAmount = Number(((lineTaxable * itemGstRate) / 100).toFixed(2));
+      const lineTotal = Number((lineTaxable + itemGstAmount).toFixed(2));
+      subtotal = Number((subtotal + lineTaxable).toFixed(2));
+      rawGstTotal = Number((rawGstTotal + itemGstAmount).toFixed(2));
 
       const basePurchase =
         part.unit_code === 'PR'
@@ -197,25 +216,70 @@ async function createSparePartsSale({ shopId, userId, firmId, role, payload }) {
         spare_part_id: part.id,
         sku: part.sku,
         name: part.name,
+        hsn_code: part.hsn_code || '8714',
         unit_mode: unitMode,
         qty,
         deducted_base_qty: deductBaseQty,
         unit_price: unitPrice,
+        gst_rate: itemGstRate,
+        gst_amount: itemGstAmount,
         line_total: lineTotal,
         remaining_stock_qty: Number(updPart.rows[0].stock_qty),
         purchase_price: Number(part.purchase_price || 0),
         cost_snapshot: costSnapshot,
-        margin: Number((lineTotal - costSnapshot).toFixed(2)),
+        margin: Number((lineTaxable - costSnapshot).toFixed(2)),
       });
     }
+
+    const discountAmount =
+      discountType === 'PERCENT'
+        ? Number(((subtotal * Math.min(100, discountValue)) / 100).toFixed(2))
+        : Number(Math.min(subtotal, discountValue).toFixed(2));
+    const taxableAmount = Number((Math.max(0, subtotal - discountAmount) + additionalCharges).toFixed(2));
+    const discRatio = subtotal > 0 ? Math.max(0, subtotal - discountAmount) / subtotal : 1;
+    const gstTotal = billingMode === 'GST' ? Number((rawGstTotal * discRatio).toFixed(2)) : 0;
+    const cgstAmt = Number((gstTotal / 2).toFixed(2));
+    const sgstAmt = Number((gstTotal - cgstAmt).toFixed(2));
+    const grandTotal = Math.max(0, Number((taxableAmount + gstTotal + roundOff).toFixed(2)));
+
+    const sp = payload?.split_payments;
+    const hasSplit = sp && (
+      sp.cash_amount !== undefined ||
+      sp.upi_amount !== undefined ||
+      sp.bank_amount !== undefined ||
+      sp.card_amount !== undefined ||
+      payload?.advance_adjusted !== undefined
+    );
+    const paidAmount = hasSplit
+      ? Number(
+          (
+            Math.max(0, Number(sp?.cash_amount || 0)) +
+            Math.max(0, Number(sp?.upi_amount || 0)) +
+            Math.max(0, Number(sp?.bank_amount || 0)) +
+            Math.max(0, Number(sp?.card_amount || 0)) +
+            Math.max(0, Number(payload?.advance_adjusted || 0))
+          ).toFixed(2)
+        )
+      : grandTotal;
+    const balanceAmount = Math.max(0, Number((grandTotal - paidAmount).toFixed(2)));
+    const paymentStatus = balanceAmount <= 0 ? 'PAID' : paidAmount > 0 ? 'PARTIAL' : 'UNPAID';
 
     const invoiceId = crypto.randomUUID();
     const invoiceNo = `SP-${Date.now().toString().slice(-6)}-${invoiceId.slice(0, 4).toUpperCase()}`;
     const invRes = await client.query(
       `INSERT INTO sales_invoices (
          id, shop_id, firm_id, customer_id, invoice_number, invoice_no, invoice_date,
-         invoice_type, billing_mode, grand_total, payment_status, custom_field_values, created_by
-       ) VALUES ($1,$2,$3,$4,$5,$5,CURRENT_DATE,'RETAIL','NON_GST',$6,'PAID',$7::jsonb,$8)
+         invoice_type, billing_mode, subtotal, discount_type, discount_value, discount_amount,
+         additional_charges, taxable_amount, cgst_amount, sgst_amount, igst_amount,
+         round_off, grand_total, total_amount, paid_amount, balance_amount,
+         payment_status, status, custom_field_values, created_by, is_active
+       ) VALUES (
+         $1,$2,$3,$4,$5,$5,CURRENT_DATE,
+         'RETAIL',$6,$7,$8,$9,$10,
+         $11,$12,$13,$14,0,
+         $15,$16,$16,$17,$18,
+         $19,'CONFIRMED',$20::jsonb,$21,TRUE
+       )
        RETURNING *`,
       [
         invoiceId,
@@ -223,8 +287,25 @@ async function createSparePartsSale({ shopId, userId, firmId, role, payload }) {
         resolvedFirmId,
         customerId,
         invoiceNo,
+        billingMode,
+        subtotal,
+        discountType,
+        discountValue,
+        discountAmount,
+        additionalCharges,
+        taxableAmount,
+        cgstAmt,
+        sgstAmt,
+        roundOff,
         grandTotal,
-        JSON.stringify({ idempotency_key: idempotencyKey, spare_part_items: processedItems }),
+        paidAmount,
+        balanceAmount,
+        paymentStatus,
+        JSON.stringify({
+          idempotency_key: idempotencyKey,
+          spare_part_items: processedItems,
+          split_payments: hasSplit ? sp : { cash_amount: grandTotal },
+        }),
         userId || null,
       ]
     );
