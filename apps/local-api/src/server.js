@@ -59,7 +59,7 @@ const configuredOrigins = new Set(
 );
 
 const LOCAL_OR_LAN_ORIGIN_RE =
-  /^(https?:\/\/(localhost|127\.0\.0\.1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})(:\d+)?|file:\/\/|capacitor:\/\/localhost|exp:\/\/.*)$/i;
+  /^(https?:\/\/(localhost|127\.0\.0\.1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})(:\d+)?|file:\/\/|app:\/\/|capacitor:\/\/localhost|exp:\/\/.*)$/i;
 
 function isOriginAllowed(origin) {
   if (!origin) return true;

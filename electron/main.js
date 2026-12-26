@@ -133,6 +133,7 @@ function ensureFirstLaunchEnv(userDataDir, hasPortablePg, pgPort) {
       `DB_USER=${hasPortablePg ? PORTABLE_PG_USER : 'postgres'}`,
       'DB_PASSWORD=',
       `FRONTEND_URL=http://127.0.0.1:${port}`,
+      'CLOUD_AUTH_API_URL=https://cycle.anvisoftwaresolutions.in/api',
       '',
     ];
     fs.writeFileSync(envPath, lines.join('\n'), 'utf8');
@@ -363,6 +364,7 @@ function startLocalApi(userDataDir, envPath, envValues) {
     CYCLEPRO_DATA_DIR: userDataDir,
     PORT: String(activeApiPort),
     ELECTRON_RUN_AS_NODE: '1',
+    ELECTRON_PACKAGED: app.isPackaged ? '1' : '0',
   };
 
   if (app.isPackaged && !apiEntry.includes('app.asar' + path.sep)) {

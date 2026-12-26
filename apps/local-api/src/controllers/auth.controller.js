@@ -110,13 +110,15 @@ async function verifyOtp(req, res) {
 
 async function sendEmailOtpHandler(req, res) {
   const { email, purpose = 'SHOP_REGISTRATION', shop_name = '' } = req.body || {};
+  const isRelayRequest = req.headers['x-cyclepro-relay'] === '1';
   try {
-    const result = await sendEmailOtp({ email, purpose, shopName: shop_name });
+    const result = await sendEmailOtp({ email, purpose, shopName: shop_name, isRelayRequest });
     return res.json(result);
   } catch (err) {
     if (err.statusCode) {
       return res.status(err.statusCode).json({
         error: err.message,
+        ...(err.code ? { code: err.code } : {}),
         ...(err.retry_after_seconds ? { retry_after_seconds: err.retry_after_seconds } : {}),
       });
     }
@@ -127,12 +129,16 @@ async function sendEmailOtpHandler(req, res) {
 
 async function verifyEmailOtpHandler(req, res) {
   const { email, purpose = 'SHOP_REGISTRATION', otp } = req.body || {};
+  const isRelayRequest = req.headers['x-cyclepro-relay'] === '1';
   try {
-    const result = await verifyEmailOtp({ email, purpose, otp });
+    const result = await verifyEmailOtp({ email, purpose, otp, isRelayRequest });
     return res.json(result);
   } catch (err) {
     if (err.statusCode) {
-      return res.status(err.statusCode).json({ error: err.message });
+      return res.status(err.statusCode).json({
+        error: err.message,
+        ...(err.code ? { code: err.code } : {}),
+      });
     }
     console.error('verifyEmailOtpHandler error:', err);
     return res.status(500).json({ error: 'Failed to verify email OTP' });
@@ -1264,27 +1270,30 @@ async function forgotPassword(req, res) {
       });
     }
 
+    const isRelayRequest = req.headers['x-cyclepro-relay'] === '1';
     const otpResult = await sendEmailOtp({
       email: targetEmail,
       purpose: 'PASSWORD_RESET',
+      isRelayRequest,
     });
+    const delivered = otpResult.delivery_mode === 'SMTP' || otpResult.delivery_mode === 'CLOUD_SMTP_RELAY';
 
     return res.json({
       success: true,
       email: targetEmail,
-      email_sent: otpResult.delivery_mode === 'SMTP',
+      email_sent: delivered,
       delivery_mode: otpResult.delivery_mode,
       cooldown_seconds: otpResult.cooldown_seconds,
-      message:
-        otpResult.delivery_mode === 'SMTP'
-          ? `Password reset code sent to ${targetEmail}`
-          : `Local console mode: verification code logged on server for ${targetEmail}.`,
+      message: delivered
+        ? `Password reset code sent to ${targetEmail}`
+        : `Local console mode: verification code logged on server for ${targetEmail}.`,
       ...(otpResult.dev_otp ? { dev_otp: otpResult.dev_otp } : {}),
     });
   } catch (err) {
     if (err.statusCode) {
       return res.status(err.statusCode).json({
         error: err.message,
+        ...(err.code ? { code: err.code } : {}),
         ...(err.retry_after_seconds ? { retry_after_seconds: err.retry_after_seconds } : {}),
       });
     }
@@ -1329,6 +1338,7 @@ async function resetPassword(req, res) {
       email: targetEmail,
       purpose: 'PASSWORD_RESET',
       otp: otpCode,
+      isRelayRequest: req.headers['x-cyclepro-relay'] === '1',
     });
 
     const newHash = await bcrypt.hash(newPassword, 10);
@@ -1365,7 +1375,10 @@ async function resetPassword(req, res) {
     return res.json({ success: true, message: 'Password reset successful. Please sign in with your new password.' });
   } catch (err) {
     if (err.statusCode) {
-      return res.status(err.statusCode).json({ error: err.message });
+      return res.status(err.statusCode).json({
+        error: err.message,
+        ...(err.code ? { code: err.code } : {}),
+      });
     }
     console.error('resetPassword error:', err);
     return res.status(500).json({ error: 'Failed to reset password' });

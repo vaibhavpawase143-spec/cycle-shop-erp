@@ -3,12 +3,85 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const nodemailer = require('nodemailer');
 const pool = require('../db/pool');
+const { JWT_SECRET } = require('../utils/jwtConfig');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'cyclepro_dev_secret_change_in_prod';
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_VERIFY_ATTEMPTS = 3;
 const RESEND_COOLDOWN_SECONDS = 60;
 const MAX_HOURLY_REQUESTS = 5;
+const CLOUD_RELAY_MARKER = 'CLOUD_RELAYED';
+const DEFAULT_PACKAGED_CLOUD_AUTH_API_URL = 'https://cycle.anvisoftwaresolutions.in/api';
+const CLOUD_RELAY_TIMEOUT_MS = 10000;
+
+function makeServiceError(message, statusCode, code, extra = {}) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  if (code) err.code = code;
+  Object.assign(err, extra);
+  return err;
+}
+
+function getSmtpConfig() {
+  const host = String(process.env.SMTP_HOST || '').trim() || 'smtp.gmail.com';
+  const port = Number(process.env.SMTP_PORT || 587);
+  const user = String(process.env.SMTP_USER || '').trim();
+  const pass = String(process.env.SMTP_PASS || '').trim();
+  const fromName = String(process.env.SMTP_FROM_NAME || 'CyclePro ERP').trim();
+  const from = String(process.env.SMTP_FROM || '').trim() || `"${fromName}" <${user}>`;
+  const replyTo = String(process.env.SMTP_REPLY_TO || user).trim();
+  const isPlaceholder =
+    !user ||
+    !pass ||
+    user === 'your-email@gmail.com' ||
+    pass === 'your-16-char-google-app-password' ||
+    user.includes('REPLACE_WITH') ||
+    pass.includes('REPLACE_WITH');
+  return { host, port, user, pass, from, replyTo, isPlaceholder };
+}
+
+function resolveCloudAuthApiUrl() {
+  const explicit = String(
+    process.env.CLOUD_AUTH_API_URL || process.env.VPS_API_URL || ''
+  ).trim();
+  if (explicit) {
+    if (/^(off|false|disabled|none)$/i.test(explicit)) return '';
+    const cleaned = explicit.replace(/\/+$/, '');
+    return cleaned.endsWith('/api') ? cleaned : `${cleaned}/api`;
+  }
+  if (process.env.ELECTRON_PACKAGED === '1') {
+    return DEFAULT_PACKAGED_CLOUD_AUTH_API_URL;
+  }
+  return '';
+}
+
+async function postCloudRelay(cloudApiUrl, routePath, body) {
+  let res;
+  try {
+    res = await fetch(`${cloudApiUrl}${routePath}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CyclePro-Relay': '1',
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(CLOUD_RELAY_TIMEOUT_MS),
+    });
+  } catch (netErr) {
+    throw makeServiceError(
+      'Cannot reach email verification server while offline or blocked by firewall. Please check your internet connection and try again.',
+      503,
+      'EMAIL_SERVICE_UNREACHABLE',
+      { cause: netErr }
+    );
+  }
+  let data = null;
+  try {
+    data = await res.json();
+  } catch {
+    data = null;
+  }
+  return { ok: res.ok, status: res.status, data };
+}
 
 function escapeHtml(str) {
   return String(str || '')
@@ -79,14 +152,12 @@ function buildEmailContent({ purpose, otp, shopName }) {
   return { subject, text: textLines.join('\n'), html };
 }
 
-async function sendEmailOtp({ email, purpose = 'SHOP_REGISTRATION', shopName = '' }) {
+async function sendEmailOtp({ email, purpose = 'SHOP_REGISTRATION', shopName = '', isRelayRequest = false }) {
   const cleanEmail = String(email || '').trim().toLowerCase();
   const cleanPurpose = String(purpose || 'SHOP_REGISTRATION').trim().toUpperCase();
 
   if (!EMAIL_REGEX.test(cleanEmail)) {
-    const err = new Error('Please enter a valid email address.');
-    err.statusCode = 400;
-    throw err;
+    throw makeServiceError('Please enter a valid email address.', 400, 'INVALID_EMAIL');
   }
 
   // 1. 60-second resend cooldown per email + purpose
@@ -102,10 +173,12 @@ async function sendEmailOtp({ email, purpose = 'SHOP_REGISTRATION', shopName = '
     const elapsed = Number(recentRes.rows[0].elapsed_sec || 0);
     if (elapsed < RESEND_COOLDOWN_SECONDS) {
       const wait = RESEND_COOLDOWN_SECONDS - elapsed;
-      const err = new Error(`Please wait ${wait}s before requesting another OTP.`);
-      err.statusCode = 429;
-      err.retry_after_seconds = wait;
-      throw err;
+      throw makeServiceError(
+        `Please wait ${wait}s before requesting another OTP.`,
+        429,
+        'OTP_COOLDOWN',
+        { retry_after_seconds: wait }
+      );
     }
   }
 
@@ -118,92 +191,133 @@ async function sendEmailOtp({ email, purpose = 'SHOP_REGISTRATION', shopName = '
     [cleanEmail]
   );
   if ((hourlyRes.rows[0]?.cnt || 0) >= MAX_HOURLY_REQUESTS) {
-    const err = new Error('Maximum 5 OTP requests per hour reached for this email. Please try again later.');
-    err.statusCode = 429;
-    throw err;
+    throw makeServiceError(
+      'Maximum 5 OTP requests per hour reached for this email. Please try again later.',
+      429,
+      'OTP_RATE_LIMIT'
+    );
   }
 
-  // 3. Cryptographically random 6-digit OTP + bcrypt hash
+  // 3. Direct SMTP delivery when configured on this server (e.g. VPS or configured dev .env)
+  const smtp = getSmtpConfig();
+  if (!smtp.isPlaceholder) {
+    const otp = crypto.randomInt(100000, 1000000).toString();
+    const otpHash = await bcrypt.hash(otp, 10);
+
+    const transporter = nodemailer.createTransport({
+      host: smtp.host,
+      port: smtp.port,
+      secure: smtp.port === 465,
+      auth: {
+        user: smtp.user,
+        pass: smtp.pass,
+      },
+    });
+
+    const { subject, text, html } = buildEmailContent({ purpose: cleanPurpose, otp, shopName });
+    try {
+      await transporter.sendMail({
+        from: smtp.from,
+        replyTo: smtp.replyTo || smtp.user,
+        to: cleanEmail,
+        subject,
+        text,
+        html,
+      });
+    } catch (mailErr) {
+      throw makeServiceError(
+        `Email OTP delivery failed via SMTP (${mailErr.message}). Verify SMTP_HOST, SMTP_USER, and Google App Password in .env.`,
+        502,
+        'SMTP_DELIVERY_FAILED'
+      );
+    }
+
+    await pool.query(
+      `INSERT INTO email_otp_verifications (id, email, purpose, otp_hash, expires_at, attempts, verified)
+       VALUES ($1, $2, $3, $4, NOW() + INTERVAL '10 minutes', 0, FALSE)`,
+      [crypto.randomUUID(), cleanEmail, cleanPurpose, otpHash]
+    );
+
+    return {
+      sent: true,
+      delivery_mode: 'SMTP',
+      cooldown_seconds: RESEND_COOLDOWN_SECONDS,
+    };
+  }
+
+  // 4. Server-to-server cloud relay for packaged Desktop EXE (keeps SMTP secrets strictly on VPS)
+  const cloudApiUrl = !isRelayRequest ? resolveCloudAuthApiUrl() : '';
+  if (cloudApiUrl) {
+    const relayRes = await postCloudRelay(cloudApiUrl, '/auth/send-email-otp', {
+      email: cleanEmail,
+      purpose: cleanPurpose,
+      shop_name: String(shopName || '').trim(),
+    });
+    if (!relayRes.ok || !relayRes.data?.sent) {
+      throw makeServiceError(
+        relayRes.data?.error || 'Cloud email verification service rejected the request.',
+        relayRes.status || 502,
+        relayRes.data?.code || 'EMAIL_RELAY_ERROR',
+        relayRes.data?.retry_after_seconds
+          ? { retry_after_seconds: relayRes.data.retry_after_seconds }
+          : {}
+      );
+    }
+    if (relayRes.data.delivery_mode === 'LOCAL_CONSOLE') {
+      throw makeServiceError(
+        'Cloud email verification server does not have SMTP configured. Please contact CyclePro support.',
+        503,
+        'SMTP_NOT_CONFIGURED'
+      );
+    }
+
+    await pool.query(
+      `INSERT INTO email_otp_verifications (id, email, purpose, otp_hash, expires_at, attempts, verified)
+       VALUES ($1, $2, $3, $4, NOW() + INTERVAL '10 minutes', 0, FALSE)`,
+      [crypto.randomUUID(), cleanEmail, cleanPurpose, CLOUD_RELAY_MARKER]
+    );
+
+    return {
+      sent: true,
+      delivery_mode: 'CLOUD_SMTP_RELAY',
+      cooldown_seconds: relayRes.data.cooldown_seconds || RESEND_COOLDOWN_SECONDS,
+    };
+  }
+
+  // 5. Never fake success in production when neither SMTP nor cloud relay is available
+  if (process.env.NODE_ENV === 'production') {
+    throw makeServiceError(
+      'Email verification service is not configured on this server. Connect to the internet or configure SMTP credentials.',
+      503,
+      'SMTP_NOT_CONFIGURED'
+    );
+  }
+
+  // 6. Local dev / automated test fallback (NODE_ENV !== 'production')
   const otp = crypto.randomInt(100000, 1000000).toString();
   const otpHash = await bcrypt.hash(otp, 10);
-
   await pool.query(
     `INSERT INTO email_otp_verifications (id, email, purpose, otp_hash, expires_at, attempts, verified)
      VALUES ($1, $2, $3, $4, NOW() + INTERVAL '10 minutes', 0, FALSE)`,
     [crypto.randomUUID(), cleanEmail, cleanPurpose, otpHash]
   );
 
-  // 4. .env-driven SMTP delivery (or clean LOCAL_CONSOLE fallback)
-  const smtpHost = String(process.env.SMTP_HOST || '').trim();
-  const smtpPort = Number(process.env.SMTP_PORT || 587);
-  const smtpUser = String(process.env.SMTP_USER || '').trim();
-  const smtpPass = String(process.env.SMTP_PASS || '').trim();
-  const fromName = String(process.env.SMTP_FROM_NAME || 'CyclePro ERP').trim();
-  const smtpFrom = String(process.env.SMTP_FROM || '').trim() || `"${fromName}" <${smtpUser}>`;
-  const replyTo = String(process.env.SMTP_REPLY_TO || smtpUser).trim();
-
-  const isPlaceholderSmtp =
-    !smtpUser ||
-    !smtpPass ||
-    smtpUser === 'your-email@gmail.com' ||
-    smtpPass === 'your-16-char-google-app-password' ||
-    smtpUser.includes('REPLACE_WITH') ||
-    smtpPass.includes('REPLACE_WITH');
-
-  if (isPlaceholderSmtp) {
-    console.info(`[CyclePro EmailOTP][LOCAL_CONSOLE] To=${cleanEmail} Purpose=${cleanPurpose} OTP=${otp}`);
-    return {
-      sent: true,
-      delivery_mode: 'LOCAL_CONSOLE',
-      cooldown_seconds: RESEND_COOLDOWN_SECONDS,
-      ...(process.env.NODE_ENV !== 'production' ? { dev_otp: otp } : {}),
-    };
-  }
-
-  const transporter = nodemailer.createTransport({
-    host: smtpHost || 'smtp.gmail.com',
-    port: smtpPort,
-    secure: smtpPort === 465,
-    auth: {
-      user: smtpUser,
-      pass: smtpPass,
-    },
-  });
-
-  const { subject, text, html } = buildEmailContent({ purpose: cleanPurpose, otp, shopName });
-  try {
-    await transporter.sendMail({
-      from: smtpFrom,
-      replyTo: replyTo || smtpUser,
-      to: cleanEmail,
-      subject,
-      text,
-      html,
-    });
-  } catch (mailErr) {
-    const err = new Error(
-      `Email OTP delivery failed via SMTP (${mailErr.message}). Verify SMTP_HOST, SMTP_USER, and Google App Password in .env.`
-    );
-    err.statusCode = 502;
-    throw err;
-  }
-
+  console.info(`[CyclePro EmailOTP][LOCAL_CONSOLE] To=${cleanEmail} Purpose=${cleanPurpose} OTP=${otp}`);
   return {
     sent: true,
-    delivery_mode: 'SMTP',
+    delivery_mode: 'LOCAL_CONSOLE',
     cooldown_seconds: RESEND_COOLDOWN_SECONDS,
+    dev_otp: otp,
   };
 }
 
-async function verifyEmailOtp({ email, purpose = 'SHOP_REGISTRATION', otp }) {
+async function verifyEmailOtp({ email, purpose = 'SHOP_REGISTRATION', otp, isRelayRequest = false }) {
   const cleanEmail = String(email || '').trim().toLowerCase();
   const cleanPurpose = String(purpose || 'SHOP_REGISTRATION').trim().toUpperCase();
   const cleanOtp = String(otp || '').trim();
 
   if (!EMAIL_REGEX.test(cleanEmail) || !/^\d{6}$/.test(cleanOtp)) {
-    const err = new Error('Valid email and 6-digit OTP are required.');
-    err.statusCode = 400;
-    throw err;
+    throw makeServiceError('Valid email and 6-digit OTP are required.', 400, 'INVALID_OTP_INPUT');
   }
 
   const res = await pool.query(
@@ -216,22 +330,66 @@ async function verifyEmailOtp({ email, purpose = 'SHOP_REGISTRATION', otp }) {
   );
 
   if (res.rows.length === 0) {
-    const err = new Error('No pending OTP found for this email. Please request a new verification code.');
-    err.statusCode = 400;
-    throw err;
+    throw makeServiceError(
+      'No pending OTP found for this email. Please request a new verification code.',
+      400,
+      'OTP_NOT_FOUND'
+    );
   }
 
   const record = res.rows[0];
   if (new Date(record.expires_at).getTime() <= Date.now()) {
-    const err = new Error('OTP has expired. Please request a new verification code.');
-    err.statusCode = 400;
-    throw err;
+    throw makeServiceError('OTP has expired. Please request a new verification code.', 400, 'OTP_EXPIRED');
   }
 
   if (Number(record.attempts || 0) >= MAX_VERIFY_ATTEMPTS) {
-    const err = new Error('Maximum verification attempts exceeded. Please request a new OTP.');
-    err.statusCode = 429;
-    throw err;
+    throw makeServiceError(
+      'Maximum verification attempts exceeded. Please request a new OTP.',
+      429,
+      'OTP_MAX_ATTEMPTS'
+    );
+  }
+
+  if (record.otp_hash === CLOUD_RELAY_MARKER) {
+    const cloudApiUrl = !isRelayRequest ? resolveCloudAuthApiUrl() : '';
+    if (!cloudApiUrl) {
+      throw makeServiceError(
+        'Cannot verify relayed email OTP because cloud verification service is unavailable.',
+        503,
+        'EMAIL_SERVICE_UNREACHABLE'
+      );
+    }
+    const relayRes = await postCloudRelay(cloudApiUrl, '/auth/verify-email-otp', {
+      email: cleanEmail,
+      purpose: cleanPurpose,
+      otp: cleanOtp,
+    });
+    if (!relayRes.ok || !relayRes.data?.verified) {
+      if (relayRes.status === 400) {
+        await pool.query(
+          `UPDATE email_otp_verifications SET attempts = attempts + 1 WHERE id = $1`,
+          [record.id]
+        );
+      }
+      throw makeServiceError(
+        relayRes.data?.error || 'Invalid or expired verification code.',
+        relayRes.status || 400,
+        relayRes.data?.code || 'OTP_INVALID'
+      );
+    }
+
+    await pool.query(`UPDATE email_otp_verifications SET verified = TRUE WHERE id = $1`, [record.id]);
+    const token = jwt.sign(
+      { email: cleanEmail, purpose: cleanPurpose, type: 'EMAIL_VERIFIED' },
+      JWT_SECRET,
+      { expiresIn: '20m' }
+    );
+    return {
+      verified: true,
+      email: cleanEmail,
+      delivery_mode: 'CLOUD_SMTP_RELAY',
+      email_verification_token: token,
+    };
   }
 
   const isMatch = await bcrypt.compare(cleanOtp, record.otp_hash);
@@ -242,13 +400,13 @@ async function verifyEmailOtp({ email, purpose = 'SHOP_REGISTRATION', otp }) {
       [nextAttempts, record.id]
     );
     const remaining = MAX_VERIFY_ATTEMPTS - nextAttempts;
-    const err = new Error(
+    throw makeServiceError(
       remaining > 0
         ? `Invalid verification code. ${remaining} attempt(s) remaining.`
-        : 'Invalid verification code. Maximum attempts reached; please request a new OTP.'
+        : 'Invalid verification code. Maximum attempts reached; please request a new OTP.',
+      400,
+      'OTP_INVALID'
     );
-    err.statusCode = 400;
-    throw err;
   }
 
   await pool.query(`UPDATE email_otp_verifications SET verified = TRUE WHERE id = $1`, [record.id]);
@@ -353,38 +511,23 @@ async function sendBackupLinkedConfirmationEmail({ toEmail, shopName, shopCode, 
 </body>
 </html>`;
 
-  const smtpHost = String(process.env.SMTP_HOST || '').trim();
-  const smtpPort = Number(process.env.SMTP_PORT || 587);
-  const smtpUser = String(process.env.SMTP_USER || '').trim();
-  const smtpPass = String(process.env.SMTP_PASS || '').trim();
-  const fromName = String(process.env.SMTP_FROM_NAME || 'CyclePro ERP').trim();
-  const smtpFrom = String(process.env.SMTP_FROM || '').trim() || `"${fromName}" <${smtpUser}>`;
-  const replyTo = String(process.env.SMTP_REPLY_TO || smtpUser).trim();
-
-  const isPlaceholderSmtp =
-    !smtpUser ||
-    !smtpPass ||
-    smtpUser === 'your-email@gmail.com' ||
-    smtpPass === 'your-16-char-google-app-password' ||
-    smtpUser.includes('REPLACE_WITH') ||
-    smtpPass.includes('REPLACE_WITH');
-
-  if (isPlaceholderSmtp) {
+  const smtp = getSmtpConfig();
+  if (smtp.isPlaceholder) {
     console.info(`[CyclePro BackupLink][LOCAL_CONSOLE] To=${cleanEmail} Shop=${cleanShopCode}`);
     return { sent: false, delivery_mode: 'LOCAL_CONSOLE' };
   }
 
   try {
     const transporter = nodemailer.createTransport({
-      host: smtpHost || 'smtp.gmail.com',
-      port: smtpPort,
-      secure: smtpPort === 465,
-      auth: { user: smtpUser, pass: smtpPass },
+      host: smtp.host,
+      port: smtp.port,
+      secure: smtp.port === 465,
+      auth: { user: smtp.user, pass: smtp.pass },
     });
     await transporter.sendMail({
-      from: smtpFrom,
+      from: smtp.from,
       to: cleanEmail,
-      ...(replyTo ? { replyTo } : {}),
+      ...(smtp.replyTo ? { replyTo: smtp.replyTo } : {}),
       subject,
       text,
       html,
