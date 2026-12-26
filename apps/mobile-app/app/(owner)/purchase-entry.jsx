@@ -21,12 +21,17 @@ import { listCachedSuppliers, listCachedVariants } from '../../src/db/sqlite';
 import { enqueueSyncTx, generateLocalRef } from '../../src/db/syncQueue';
 import { runFullSync } from '../../src/sync/syncEngine';
 import { setScanCallback } from '../../src/utils/scanBus';
+import { getAuthSession } from '../../src/storage/secure';
+import ModuleSwitch from '../../src/components/ModuleSwitch';
+import SparePartsGrnPanel from '../../src/components/spareParts/SparePartsGrnPanel';
 import { AnimatedPressable, FadeInView } from '../../src/components/AnimatedUI';
 import { COLORS, MAX_FONT_SCALE, RADIUS, SHADOW, SPACING } from '../../src/theme';
 
 export default function PurchaseEntryScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const [purModule, setPurModule] = useState('CYCLES'); // 'CYCLES' | 'SPARE'
+  const [isOwner, setIsOwner] = useState(false);
   const [suppliers, setSuppliers] = useState([]);
   const [selectedSupplierId, setSelectedSupplierId] = useState(null);
   const [supplierName, setSupplierName] = useState('');
@@ -46,7 +51,8 @@ export default function PurchaseEntryScreen() {
 
   useEffect(() => {
     (async () => {
-      const [vars, cachedSups] = await Promise.all([listCachedVariants(), listCachedSuppliers()]);
+      const [vars, cachedSups, sess] = await Promise.all([listCachedVariants(), listCachedSuppliers(), getAuthSession()]);
+      setIsOwner(String(sess?.role || '').toUpperCase() === 'OWNER');
       setVariants(vars);
       if (vars[0]) setSelectedVariant(vars[0]);
       if (cachedSups.length > 0) {
@@ -107,7 +113,7 @@ export default function PurchaseEntryScreen() {
             purchase_rate: price,
             list_price: price,
             unit_price: price,
-            gst_rate: Number(selectedVariant.default_gst_rate || 12),
+            gst_rate: Number(selectedVariant.default_gst_rate ?? 5),
             units: [
               {
                 frame_number: frameNumber.trim(),
@@ -168,6 +174,18 @@ export default function PurchaseEntryScreen() {
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
     >
       <StatusBar style="light" />
+      <View style={{ paddingHorizontal: SPACING.screenH, paddingTop: SPACING.md, paddingBottom: SPACING.xs }}>
+        <ModuleSwitch
+          value={purModule}
+          onChange={setPurModule}
+          secondLabel="Spare Parts GRN"
+          secondIcon="cube-outline"
+        />
+      </View>
+
+      {purModule === 'SPARE' ? (
+        <SparePartsGrnPanel isOwner={isOwner} />
+      ) : (
       <ScrollView
         contentContainerStyle={[
           styles.container,
@@ -376,6 +394,7 @@ export default function PurchaseEntryScreen() {
           </AnimatedPressable>
         </FadeInView>
       </ScrollView>
+      )}
     </KeyboardAvoidingView>
   );
 }

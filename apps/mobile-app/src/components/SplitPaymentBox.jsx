@@ -10,8 +10,8 @@ export default function SplitPaymentBox({ grandTotal = 0, cash, upi, bank, onCha
   const upiNum = Math.max(0, Number(upi || 0));
   const bankNum = Math.max(0, Number(bank || 0));
   const totalNum = Math.max(0, Number(grandTotal || 0));
-  const paid = cashNum + upiNum + bankNum;
-  const due = Math.max(0, totalNum - paid);
+  const paid = Number((cashNum + upiNum + bankNum).toFixed(2));
+  const due = Number(Math.max(0, totalNum - paid).toFixed(2));
   const progressPct = totalNum > 0 ? Math.min(100, (paid / totalNum) * 100) : 0;
 
   return (

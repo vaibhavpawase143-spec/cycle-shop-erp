@@ -16,9 +16,16 @@ import * as Haptics from 'expo-haptics';
 import { apiClient } from '../../src/api/client';
 import { getDb, listCachedAccounts, listCachedInvoices } from '../../src/db/sqlite';
 import { computeAccountBalances } from '../../src/utils/ownerStats';
-import { getPendingSyncCount } from '../../src/db/syncQueue';
+import { getPendingSyncCount, getPendingSyncItems } from '../../src/db/syncQueue';
+import {
+  isGstOrTotalMismatchError,
+  recalculateAndRetryQueueItem,
+  removeQueueItemWithCleanup,
+} from '../../src/sync/queueActions';
 import { onSyncComplete, runFullSync } from '../../src/sync/syncEngine';
 import { clearAuthSession, getAuthSession, saveOfflinePin } from '../../src/storage/secure';
+import StatusBadge from '../../src/components/StatusBadge';
+import PrinterSettingsCard from '../../src/printing/PrinterSettingsCard';
 import { showToast } from '../../src/components/Toast';
 import { useI18n } from '../../src/i18n/labels';
 import { AnimatedPressable, FadeInView, SpinIcon } from '../../src/components/AnimatedUI';
@@ -65,6 +72,8 @@ export default function OwnerMoreScreen() {
   const [summary, setSummary] = useState({ today: 0, week: 0, month: 0, counts: { today: 0, week: 0, month: 0 } });
   const [staffBills, setStaffBills] = useState([]);
   const [conflicts, setConflicts] = useState([]);
+  const [queueItems, setQueueItems] = useState([]);
+  const [busyTxId, setBusyTxId] = useState(null);
   const [devices, setDevices] = useState([]);
   const [newPin, setNewPin] = useState('');
   const [syncing, setSyncing] = useState(false);
@@ -72,10 +81,12 @@ export default function OwnerMoreScreen() {
   const [acctTotal, setAcctTotal] = useState(0);
 
   const loadAdminData = useCallback(async () => {
-    const [invoices, accounts] = await Promise.all([
+    const [invoices, accounts, pendingRows] = await Promise.all([
       listCachedInvoices({ limit: 300 }),
       listCachedAccounts(),
+      getPendingSyncItems(),
     ]);
+    setQueueItems(pendingRows.filter((r) => r.status === 'FAILED' || r.status === 'PENDING'));
     setTotalBillsCount(invoices.length);
     setAcctTotal(computeAccountBalances(accounts).total);
     const now = Date.now();
@@ -140,6 +151,47 @@ export default function OwnerMoreScreen() {
       };
     }, [loadAdminData])
   );
+
+  const handleRecalcQueueItem = async (item) => {
+    setBusyTxId(item.client_tx_id);
+    try {
+      const res = await recalculateAndRetryQueueItem(item);
+      await loadAdminData();
+      if (res.ok) {
+        showToast('Draft recalculated & synced', 'success');
+      } else if (res.syncRes?.offline) {
+        showToast('Recalculated offline — pending sync', 'info');
+      } else {
+        Alert.alert('Sync Issue', res.error || 'Could not sync item.');
+      }
+    } finally {
+      setBusyTxId(null);
+    }
+  };
+
+  const handleRemoveQueueItem = (item) => {
+    Alert.alert(
+      'Remove Failed Draft?',
+      `Delete ${item.local_ref_no || item.tx_type} from the sync queue? Locally reserved frames will be released.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Remove',
+          style: 'destructive',
+          onPress: async () => {
+            setBusyTxId(item.client_tx_id);
+            try {
+              await removeQueueItemWithCleanup(item);
+              await loadAdminData();
+              showToast(`Removed ${item.local_ref_no || 'item'}`, 'info');
+            } finally {
+              setBusyTxId(null);
+            }
+          },
+        },
+      ]
+    );
+  };
 
   const handleResolveConflict = async (conflictId) => {
     try {
@@ -324,6 +376,61 @@ export default function OwnerMoreScreen() {
             </View>
           </View>
         </FadeInView>
+
+        {queueItems.length > 0 ? (
+          <FadeInView delay={40} duration={220} style={[styles.card, SHADOW]}>
+            <SectionHeader
+              icon="cloud-upload-outline"
+              title="Sync Queue"
+              badge={`${queueItems.length}`}
+              badgeDanger={queueItems.some((q) => q.status === 'FAILED')}
+            />
+            {queueItems.map((q) => {
+              const isFailed = q.status === 'FAILED';
+              const isMismatch = q.tx_type === 'SALE' && isGstOrTotalMismatchError(q.last_error);
+              const isBusy = busyTxId === q.client_tx_id;
+              return (
+                <View key={q.id} style={styles.conflictBox}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <Text style={[styles.conflictTitle, { flex: 1 }]} numberOfLines={1} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+                      {q.local_ref_no} ({q.tx_type})
+                    </Text>
+                    <StatusBadge status={q.status} />
+                  </View>
+                  {q.last_error ? (
+                    <Text style={styles.conflictReason} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+                      {q.last_error}
+                    </Text>
+                  ) : null}
+                  {isFailed ? (
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: SPACING.sm, marginTop: SPACING.sm }}>
+                      <AnimatedPressable
+                        style={[styles.resolveBtn, { marginTop: 0, backgroundColor: COLORS.teal }, isBusy && { opacity: 0.6 }]}
+                        onPress={() => handleRecalcQueueItem(q)}
+                        disabled={isBusy}
+                      >
+                        <Ionicons name={isMismatch ? 'calculator-outline' : 'refresh-outline'} size={14} color={COLORS.white} />
+                        <Text style={styles.resolveText} allowFontScaling={false}>
+                          {isMismatch ? 'Recalculate & Retry' : 'Retry'}
+                        </Text>
+                      </AnimatedPressable>
+                      <AnimatedPressable
+                        style={[styles.resolveBtn, { marginTop: 0, backgroundColor: COLORS.danger }, isBusy && { opacity: 0.6 }]}
+                        onPress={() => handleRemoveQueueItem(q)}
+                        disabled={isBusy}
+                      >
+                        <Ionicons name="trash-outline" size={14} color={COLORS.white} />
+                        <Text style={styles.resolveText} allowFontScaling={false}>
+                          Remove
+                        </Text>
+                      </AnimatedPressable>
+                    </View>
+                  ) : null}
+                </View>
+              );
+            })}
+          </FadeInView>
+        ) : null}
 
         <FadeInView delay={50} duration={220} style={[styles.card, SHADOW]}>
           <SectionHeader
@@ -538,6 +645,10 @@ export default function OwnerMoreScreen() {
               Logout
             </Text>
           </AnimatedPressable>
+        </FadeInView>
+
+        <FadeInView delay={190} duration={220}>
+          <PrinterSettingsCard />
         </FadeInView>
       </ScrollView>
     </View>

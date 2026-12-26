@@ -18,6 +18,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import {
   getCachedCounts,
+  getCachedShopProfile,
   listCachedCustomers,
   listCachedExpenses,
   listCachedInvoices,
@@ -25,6 +26,7 @@ import {
   listCachedSalesItems,
   listCachedVariants,
 } from '../../src/db/sqlite';
+import BillPreviewModal from '../../src/printing/BillPreviewModal';
 import { onSyncComplete, runFullSync } from '../../src/sync/syncEngine';
 import { getAuthSession } from '../../src/storage/secure';
 import PeriodSelector from '../../src/components/PeriodSelector';
@@ -36,6 +38,7 @@ import {
   formatINR,
   formatPeriodLabel,
   formatShortDate,
+  printReceipt,
   shareReceiptPdf,
   shareReceiptWhatsApp,
 } from '../../src/utils/format';
@@ -88,7 +91,9 @@ export default function BillsReportsScreen() {
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [shopName, setShopName] = useState('CyclePro Shop');
+  const [shopProfile, setShopProfile] = useState(null);
   const [selectedBill, setSelectedBill] = useState(null);
+  const [previewBillData, setPreviewBillData] = useState(null);
 
   const [rawData, setRawData] = useState({
     invoices: [],
@@ -101,7 +106,7 @@ export default function BillsReportsScreen() {
 
   const loadData = useCallback(async () => {
     try {
-      const [invoices, salesItems, payments, expenses, customers, variants, sess] = await Promise.all([
+      const [invoices, salesItems, payments, expenses, customers, variants, sess, sp] = await Promise.all([
         listCachedInvoices({ limit: 300 }),
         listCachedSalesItems(),
         listCachedPayments(500),
@@ -109,8 +114,10 @@ export default function BillsReportsScreen() {
         listCachedCustomers(''),
         listCachedVariants(),
         getAuthSession(),
+        getCachedShopProfile(),
       ]);
-      if (sess?.shop?.name) setShopName(sess.shop.name);
+      if (sp) setShopProfile(sp);
+      if (sp?.name || sess?.shop?.name) setShopName(sp?.name || sess.shop.name);
       setRawData({ invoices, salesItems, payments, expenses, customers, variants });
     } finally {
       setLoading(false);
@@ -173,39 +180,61 @@ export default function BillsReportsScreen() {
     [selectedBill, selectedPayments]
   );
 
-  const handleShareWhatsApp = async () => {
-    if (!selectedBill) return;
+  const buildSelectedReceiptProps = () => {
+    if (!selectedBill) return null;
+    const gstTotal = selectedItems.reduce((s, it) => s + Number(it.gst_amount || 0), 0);
+    const subtotal = selectedItems.reduce(
+      (s, it) => s + Number(it.selling_price || 0) * Math.max(1, Number(it.qty || 1)),
+      0
+    );
+    const discountAmount = selectedItems.reduce((s, it) => s + Number(it.discount_amount || 0), 0);
+    return {
+      phone: selectedBill.customer_phone || '',
+      invoiceNo: selectedBill.invoice_no,
+      invoiceDate: selectedBill.invoice_date,
+      invoiceType: selectedBill.invoice_type,
+      billingMode: selectedBill.billing_mode,
+      isOfflineDraft: Boolean(selectedBill.is_offline_draft),
+      shopName,
+      customerName: selectedBill.customer_name || 'Walk-in',
+      items: selectedItems,
+      subtotal,
+      discountAmount,
+      grandTotal: selectedBill.grand_total,
+      paidAmount: selectedBill.paid_amount,
+      balanceAmount: selectedBill.balance_amount,
+      gstTotal,
+      payments: selectedPayments,
+      paymentMode: selectedModeBadge?.label || 'CASH',
+      shopProfile,
+    };
+  };
+
+  const handlePrintInvoice = async () => {
+    const props = buildSelectedReceiptProps();
+    if (!props) return;
     try {
-      await shareReceiptWhatsApp({
-        phone: selectedBill.customer_phone || '',
-        invoiceNo: selectedBill.invoice_no,
-        shopName,
-        customerName: selectedBill.customer_name || 'Walk-in',
-        items: selectedItems,
-        grandTotal: selectedBill.grand_total,
-        paidAmount: selectedBill.paid_amount,
-        balanceAmount: selectedBill.balance_amount,
-        paymentMode: selectedModeBadge?.label || 'CASH',
-      });
+      await printReceipt(props);
+    } catch (err) {
+      Alert.alert('Print Error', err?.message || 'Could not open Print preview.');
+    }
+  };
+
+  const handleShareWhatsApp = async () => {
+    const props = buildSelectedReceiptProps();
+    if (!props) return;
+    try {
+      await shareReceiptWhatsApp(props);
     } catch (err) {
       Alert.alert('WhatsApp Error', err?.message || 'Could not open WhatsApp.');
     }
   };
 
   const handleSharePdf = async () => {
-    if (!selectedBill) return;
+    const props = buildSelectedReceiptProps();
+    if (!props) return;
     try {
-      const gstTotal = selectedItems.reduce((s, it) => s + Number(it.gst_amount || 0), 0);
-      await shareReceiptPdf({
-        invoiceNo: selectedBill.invoice_no,
-        shopName,
-        customerName: selectedBill.customer_name || 'Walk-in',
-        items: selectedItems,
-        grandTotal: selectedBill.grand_total,
-        paidAmount: selectedBill.paid_amount,
-        balanceAmount: selectedBill.balance_amount,
-        gstTotal,
-      });
+      await shareReceiptPdf(props);
     } catch (err) {
       Alert.alert('PDF Error', err?.message || 'Could not generate PDF receipt.');
     }
@@ -537,7 +566,28 @@ export default function BillsReportsScreen() {
               </View>
             </ScrollView>
 
-            <View style={styles.shareRow}>
+            <View style={{ flexDirection: 'row', gap: SPACING.sm, marginTop: SPACING.md }}>
+              <AnimatedPressable
+                containerStyle={{ flex: 1 }}
+                style={[styles.shareBtn, { backgroundColor: COLORS.surfaceAlt, borderWidth: 1, borderColor: COLORS.borderStrong }]}
+                onPress={() => {
+                  const p = buildSelectedReceiptProps();
+                  if (p) setPreviewBillData(p);
+                }}
+              >
+                <Ionicons name="eye-outline" size={18} color={COLORS.navy} />
+                <Text style={[styles.shareText, { color: COLORS.navy }]}>Preview</Text>
+              </AnimatedPressable>
+              <AnimatedPressable
+                containerStyle={{ flex: 1.2 }}
+                style={[styles.shareBtn, { backgroundColor: COLORS.teal }]}
+                onPress={handlePrintInvoice}
+              >
+                <Ionicons name="print-outline" size={18} color={COLORS.white} />
+                <Text style={styles.shareText}>Print Invoice</Text>
+              </AnimatedPressable>
+            </View>
+            <View style={[styles.shareRow, { marginTop: SPACING.sm }]}>
               <AnimatedPressable
                 containerStyle={{ flex: 1 }}
                 style={[styles.shareBtn, { backgroundColor: COLORS.whatsapp }]}
@@ -558,6 +608,13 @@ export default function BillsReportsScreen() {
           </View>
         </View>
       </Modal>
+
+      <BillPreviewModal
+        visible={Boolean(previewBillData)}
+        onClose={() => setPreviewBillData(null)}
+        billData={previewBillData}
+        shopProfile={shopProfile}
+      />
     </View>
   );
 }

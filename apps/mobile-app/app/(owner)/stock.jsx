@@ -24,6 +24,9 @@ import { shareLowStockList } from '../../src/utils/format';
 import { showToast } from '../../src/components/Toast';
 import { useI18n } from '../../src/i18n/labels';
 import FrameCard from '../../src/components/FrameCard';
+import ModuleSwitch from '../../src/components/ModuleSwitch';
+import SparePartsStockPanel from '../../src/components/spareParts/SparePartsStockPanel';
+import SparePartsStocktakePanel from '../../src/components/spareParts/SparePartsStocktakePanel';
 import { AnimatedPressable, EmptyState, FadeInView, SkeletonCard, TabTransition } from '../../src/components/AnimatedUI';
 import { COLORS, MAX_FONT_SCALE, RADIUS, SHADOW, SHADOW_LG, SPACING } from '../../src/theme';
 
@@ -31,6 +34,7 @@ export default function OwnerStockScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { t } = useI18n();
+  const [section, setSection] = useState('CYCLES'); // 'CYCLES' | 'SPARE' | 'STOCKTAKE'
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('ALL');
   const [units, setUnits] = useState([]);
@@ -152,6 +156,32 @@ export default function OwnerStockScreen() {
   return (
     <View style={styles.screen}>
       <StatusBar style="light" />
+      <View style={{ paddingHorizontal: SPACING.screenH, paddingTop: SPACING.md, paddingBottom: SPACING.xs }}>
+        <ModuleSwitch
+          value={section === 'CYCLES' ? 'CYCLES' : 'SPARE'}
+          onChange={(v) => setSection(v === 'CYCLES' ? 'CYCLES' : 'SPARE')}
+        />
+      </View>
+
+      {section === 'SPARE' ? (
+        <SparePartsStockPanel
+          isOwner={true}
+          onOpenStocktake={() => setSection('STOCKTAKE')}
+        />
+      ) : section === 'STOCKTAKE' ? (
+        <View style={{ flex: 1 }}>
+          <TouchableOpacity
+            style={styles.backSpareBar}
+            onPress={() => setSection('SPARE')}
+            activeOpacity={0.8}
+          >
+            <Ionicons name="arrow-back-outline" size={16} color={COLORS.navy} />
+            <Text style={styles.backSpareText}>Back to Spare Parts Stock</Text>
+          </TouchableOpacity>
+          <SparePartsStocktakePanel isOwner={true} />
+        </View>
+      ) : (
+      <>
       <FadeInView duration={220} distance={6} style={styles.stickyHeader}>
         <View style={styles.topRow}>
           <View style={[styles.searchWrap, SHADOW]}>
@@ -271,6 +301,8 @@ export default function OwnerStockScreen() {
           Inward
         </Text>
       </AnimatedPressable>
+      </>
+      )}
     </View>
   );
 }
@@ -369,4 +401,19 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(153, 246, 228, 0.35)',
   },
   fabText: { color: COLORS.white, fontSize: 13.5, fontWeight: '800' },
+  backSpareBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginHorizontal: SPACING.screenH,
+    marginBottom: SPACING.xs,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: 8,
+    backgroundColor: COLORS.card,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: RADIUS.pill,
+    alignSelf: 'flex-start',
+  },
+  backSpareText: { fontSize: 12, fontWeight: '800', color: COLORS.navy },
 });
