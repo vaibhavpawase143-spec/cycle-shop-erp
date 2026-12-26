@@ -29,7 +29,7 @@ async function getOverview(req, res) {
       userId: req.user.user_id,
       from: req.query.from,
       to: req.query.to,
-      firmId: req.query.firmId && UUID_REGEX.test(req.query.firmId) ? req.query.firmId : null,
+      firmId: (req.query.firmId && UUID_REGEX.test(req.query.firmId) ? req.query.firmId : req.user.firm_id) || null,
     });
     return res.json(data);
   } catch (err) {
@@ -45,7 +45,7 @@ async function getCharts(req, res) {
       userId: req.user.user_id,
       from: req.query.from,
       to: req.query.to,
-      firmId: req.query.firmId && UUID_REGEX.test(req.query.firmId) ? req.query.firmId : null,
+      firmId: (req.query.firmId && UUID_REGEX.test(req.query.firmId) ? req.query.firmId : req.user.firm_id) || null,
     });
     return res.json(data);
   } catch (err) {

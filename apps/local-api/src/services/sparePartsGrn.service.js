@@ -64,7 +64,7 @@ function sanitizeGrnItem(item, role) {
   return base;
 }
 
-async function createGrn({ shopId, userId, role, payload }) {
+async function createGrn({ shopId, firmId = null, userId, role, payload }) {
   const supplierId = payload?.supplier_id;
   const invoiceNumber = String(payload?.invoice_number || '').trim();
   const idempotencyKey = String(payload?.idempotency_key || '').trim();
@@ -196,22 +196,35 @@ async function createGrn({ shopId, userId, role, payload }) {
         `UPDATE spare_parts
          SET stock_qty = stock_qty + $1,
              purchase_price = CASE WHEN $2 > 0 THEN $2 ELSE purchase_price END,
+             hsn_code = COALESCE(NULLIF($5, ''), hsn_code),
+             gst_rate = CASE WHEN $6 > 0 THEN $6 ELSE gst_rate END,
+             supplier_id = COALESCE(supplier_id, $7::uuid),
              updated_at = NOW()
          WHERE id = $3 AND shop_id = $4`,
-        [addBaseQty, normalizedPurchasePrice, part.id, shopId]
+        [
+          addBaseQty,
+          normalizedPurchasePrice,
+          part.id,
+          shopId,
+          it.hsn_code ? String(it.hsn_code).trim() : '',
+          gstRate,
+          supplierId || null,
+        ]
       );
 
       await client.query(
         `INSERT INTO spare_part_movements (
-           id, movement_uuid, shop_id, spare_part_id, delta_qty, movement_type, reason, actor_role
-         ) VALUES ($1,$2,$3,$4,$5,'PURCHASE_IN',$6,$7)`,
+           id, movement_uuid, shop_id, firm_id, spare_part_id, delta_qty, movement_type, reason, source_reference, actor_role
+         ) VALUES ($1,$2,$3,$4,$5,$6,'PURCHASE_IN',$7,$8,$9)`,
         [
           crypto.randomUUID(),
           `grn:${idempotencyKey}:${part.id}:${preparedItems.length}`,
           shopId,
+          firmId || null,
           part.id,
           addBaseQty,
           `GRN ${invoiceNumber}`,
+          invoiceNumber,
           String(role || 'OWNER').toUpperCase(),
         ]
       );
@@ -241,10 +254,10 @@ async function createGrn({ shopId, userId, role, payload }) {
 
     const grnIns = await client.query(
       `INSERT INTO spare_part_grns (
-         id, shop_id, supplier_id, grn_no, invoice_number, invoice_date, received_date,
+         id, shop_id, firm_id, supplier_id, grn_no, invoice_number, invoice_date, received_date,
          gst_mode, subtotal, gst_total, freight_total, total_amount, paid_amount,
          payment_status, status, idempotency_key, notes, created_by
-       ) VALUES ($1,$2,$3,$4,$5,COALESCE($6::date,CURRENT_DATE),COALESCE($7::date,CURRENT_DATE),$8,$9,$10,$11,$12,$13,$14,'POSTED',$15,$16,$17)
+       ) VALUES ($1,$2,$18,$3,$4,$5,COALESCE($6::date,CURRENT_DATE),COALESCE($7::date,CURRENT_DATE),$8,$9,$10,$11,$12,$13,$14,'POSTED',$15,$16,$17)
        RETURNING *`,
       [
         grnId,
@@ -264,6 +277,7 @@ async function createGrn({ shopId, userId, role, payload }) {
         idempotencyKey,
         payload?.notes ? String(payload.notes).trim() : null,
         userId || null,
+        firmId || null,
       ]
     );
 
@@ -299,16 +313,17 @@ async function createGrn({ shopId, userId, role, payload }) {
   });
 }
 
-async function listGrns({ shopId, role }) {
+async function listGrns({ shopId, firmId = null, role }) {
   return withShopRls(shopId, async (client) => {
     const res = await client.query(
       `SELECT g.*, s.name AS supplier_name
        FROM spare_part_grns g
        LEFT JOIN suppliers s ON s.id = g.supplier_id
        WHERE g.shop_id = $1
+         AND ($2::uuid IS NULL OR g.firm_id = $2::uuid OR g.firm_id IS NULL)
        ORDER BY g.received_date DESC, g.created_at DESC
        LIMIT 100`,
-      [shopId]
+      [shopId, firmId]
     );
     return res.rows.map((r) => sanitizeGrn(r, role));
   });

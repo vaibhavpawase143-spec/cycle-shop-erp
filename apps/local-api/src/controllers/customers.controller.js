@@ -34,7 +34,8 @@ async function generateCustomerCode(client, shopId) {
 // ----------------------------------------------------------------------------
 
 async function listCustomers(req, res) {
-  const { shop_id: shopId } = req.user;
+  const { shop_id: shopId, firm_id: tokenFirmId } = req.user;
+  const firmId = req.query.firm_id || tokenFirmId || null;
   const search = String(req.query.search || '').trim();
 
   try {
@@ -50,6 +51,7 @@ async function listCustomers(req, res) {
                 notes, is_active, created_at
          FROM customers
          WHERE shop_id = $1
+           AND ($3::uuid IS NULL OR firm_id = $3::uuid OR firm_id IS NULL)
            AND (
              $2 = ''
              OR COALESCE(full_name, name) ILIKE '%' || $2 || '%'
@@ -58,7 +60,7 @@ async function listCustomers(req, res) {
              OR COALESCE(village_city, city, '') ILIKE '%' || $2 || '%'
            )
          ORDER BY is_active DESC, created_at DESC`,
-        [shopId, search]
+        [shopId, search, firmId]
       );
       return r.rows;
     });

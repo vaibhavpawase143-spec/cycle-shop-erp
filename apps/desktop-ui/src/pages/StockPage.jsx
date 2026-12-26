@@ -63,6 +63,7 @@ function StockContent({ activeShop }) {
   });
   const [variantSummary, setVariantSummary] = useState([]);
   const [ageingFilter, setAgeingFilter] = useState('ALL');
+  const [summarySearch, setSummarySearch] = useState('');
 
   // Units Tracker & Damaged/Returned
   const [units, setUnits] = useState([]);
@@ -581,11 +582,27 @@ function StockContent({ activeShop }) {
     }
   }
 
+  useEffect(() => {
+    if (activeTab !== 'tracker') return undefined;
+    const timer = setTimeout(() => {
+      loadStockData();
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [unitSearch, statusFilter]);
+
   const filteredVariants = variantSummary.filter((v) => {
-    if (ageingFilter === '0-30') return v.age_0_30 > 0;
-    if (ageingFilter === '31-60') return v.age_31_60 > 0;
-    if (ageingFilter === '61-90') return v.age_61_90 > 0;
-    if (ageingFilter === '90+') return v.age_90_plus > 0;
+    if (ageingFilter === '0-30' && !(v.age_0_30 > 0)) return false;
+    if (ageingFilter === '31-60' && !(v.age_31_60 > 0)) return false;
+    if (ageingFilter === '61-90' && !(v.age_61_90 > 0)) return false;
+    if (ageingFilter === '90+' && !(v.age_90_plus > 0)) return false;
+    const q = summarySearch.trim().toLowerCase();
+    if (q) {
+      const hay = [v.model_name, v.brand_name, v.category_name, v.sku_code, v.size, v.color]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
     return true;
   });
 
@@ -704,8 +721,8 @@ function StockContent({ activeShop }) {
             )}
           </div>
 
-          <div className="flex items-center justify-between">
-            <div className="flex gap-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               {['ALL', '0-30', '31-60', '61-90', '90+'].map((age) => (
                 <button
                   key={age}
@@ -720,6 +737,30 @@ function StockContent({ activeShop }) {
                   {age === 'ALL' ? t.allAgeing : `${age}${language === 'mr' ? ' दिवस' : 'd'}`}
                 </button>
               ))}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={summarySearch}
+                  onChange={(e) => setSummarySearch(e.target.value)}
+                  placeholder={language === 'mr' ? 'मॉडेल, ब्रँड, SKU शोधा...' : 'Search model, brand, variant, SKU...'}
+                  className="rounded-lg border border-slate-300 bg-white pl-8 pr-3 py-1.5 text-xs w-60"
+                />
+              </div>
+              {(summarySearch || ageingFilter !== 'ALL') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSummarySearch('');
+                    setAgeingFilter('ALL');
+                  }}
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Clear Filter
+                </button>
+              )}
             </div>
           </div>
 
@@ -874,6 +915,19 @@ function StockContent({ activeShop }) {
             >
               {t.filter}
             </button>
+            {(unitSearch || statusFilter) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setUnitSearch('');
+                  setStatusFilter('');
+                  apiClient.get('/stock/units').then(({ data }) => setUnits(data?.units || [])).catch(() => {});
+                }}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Clear Filter
+              </button>
+            )}
             {variantSummary.some((v) => Number(v.bulk_qty || 0) > 0) && (
               <button
                 type="button"
@@ -1385,6 +1439,18 @@ function StockContent({ activeShop }) {
                   <option value="WARNING">WARNING</option>
                   <option value="ERROR">ERROR</option>
                 </select>
+                {(bulkSearchText || bulkStatusFilter !== 'ALL') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBulkSearchText('');
+                      setBulkStatusFilter('ALL');
+                    }}
+                    className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    Clear Filter
+                  </button>
+                )}
               </div>
             </div>
 

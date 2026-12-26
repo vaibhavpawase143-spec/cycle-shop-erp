@@ -34,6 +34,9 @@ function sanitizeSparePart(row, role) {
     hsn_code: row.hsn_code || null,
     category: row.category || null,
     reorder_level: Number(row.reorder_level || 0),
+    supplier_id: row.supplier_id || null,
+    supplier_name: row.supplier_name || null,
+    firm_id: row.firm_id || null,
     stock_qty: Number(row.stock_qty || 0),
     active: Boolean(row.active),
     created_at: row.created_at,
@@ -48,21 +51,24 @@ function sanitizeSparePart(row, role) {
   return base;
 }
 
-async function listSpareParts({ shopId, role, search }) {
+async function listSpareParts({ shopId, firmId = null, role, search }) {
   return withShopRls(shopId, async (client) => {
     const q = String(search || '').trim();
     const res = await client.query(
-      `SELECT * FROM spare_parts
-       WHERE shop_id = $1 AND active = TRUE
-         AND ($2 = '' OR sku ILIKE $3 OR name ILIKE $3 OR COALESCE(alias, '') ILIKE $3)
-       ORDER BY name ASC`,
-      [shopId, q, `%${q}%`]
+      `SELECT sp.*, sup.name AS supplier_name
+       FROM spare_parts sp
+       LEFT JOIN suppliers sup ON sup.id = sp.supplier_id
+       WHERE sp.shop_id = $1 AND sp.active = TRUE
+         AND ($4::uuid IS NULL OR sp.firm_id = $4::uuid OR sp.firm_id IS NULL)
+         AND ($2 = '' OR sp.sku ILIKE $3 OR sp.name ILIKE $3 OR COALESCE(sp.alias, '') ILIKE $3 OR COALESCE(sp.hsn_code, '') ILIKE $3 OR COALESCE(sup.name, '') ILIKE $3)
+       ORDER BY sp.name ASC`,
+      [shopId, q, `%${q}%`, firmId || null]
     );
     return res.rows.map((r) => sanitizeSparePart(r, role));
   });
 }
 
-async function createSparePart({ shopId, role, payload }) {
+async function createSparePart({ shopId, firmId = null, role, payload }) {
   const sku = String(payload?.sku || '').trim();
   const name = String(payload?.name || '').trim();
   const unitCode = String(payload?.unit_code || 'PC').trim().toUpperCase();
@@ -91,13 +97,22 @@ async function createSparePart({ shopId, role, payload }) {
   }
 
   return withShopRls(shopId, async (client) => {
+    const supplierId = payload?.supplier_id ? String(payload.supplier_id).trim() : null;
+    if (supplierId) {
+      const supCheck = await client.query(
+        `SELECT id FROM suppliers WHERE id = $1 AND shop_id = $2 LIMIT 1`,
+        [supplierId, shopId]
+      );
+      if (supCheck.rows.length === 0) throw makeError('Selected supplier not found for this shop', 404);
+    }
+
     const id = crypto.randomUUID();
     const res = await client.query(
       `INSERT INTO spare_parts (
-         id, shop_id, sku, name, alias, unit_code, pack_qty, allow_pair_split,
+         id, shop_id, firm_id, supplier_id, sku, name, alias, unit_code, pack_qty, allow_pair_split,
          pair_split_mode, track_serial, has_warranty, warranty_months,
          purchase_price, selling_price, mrp, gst_rate, hsn_code, category, reorder_level, stock_qty
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
+       ) VALUES ($1,$2,$21,$22,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
        RETURNING *`,
       [
         id,
@@ -120,6 +135,8 @@ async function createSparePart({ shopId, role, payload }) {
         payload?.category ? String(payload.category).trim() : null,
         reorderLevel,
         stockQty,
+        firmId || null,
+        supplierId || null,
       ]
     );
     return sanitizeSparePart(res.rows[0], role);
@@ -179,7 +196,17 @@ async function updateSparePart({ shopId, role, sparePartId, payload }) {
       payload?.hsn_code !== undefined ? (payload.hsn_code ? String(payload.hsn_code).trim() : null) : prev.hsn_code;
     const category =
       payload?.category !== undefined ? (payload.category ? String(payload.category).trim() : null) : prev.category;
+    const supplierId =
+      payload?.supplier_id !== undefined ? (payload.supplier_id ? String(payload.supplier_id).trim() : null) : prev.supplier_id;
     const active = payload?.active !== undefined ? Boolean(payload.active) : Boolean(prev.active);
+
+    if (supplierId) {
+      const supCheck = await client.query(
+        `SELECT id FROM suppliers WHERE id = $1 AND shop_id = $2 LIMIT 1`,
+        [supplierId, shopId]
+      );
+      if (supCheck.rows.length === 0) throw makeError('Selected supplier not found for this shop', 404);
+    }
 
     const updRes = await client.query(
       `UPDATE spare_parts
@@ -196,6 +223,7 @@ async function updateSparePart({ shopId, role, sparePartId, payload }) {
            selling_price = $11,
            reorder_level = $12,
            active = $13,
+           supplier_id = $16::uuid,
            updated_at = NOW()
        WHERE id = $14 AND shop_id = $15
        RETURNING *`,
@@ -215,6 +243,7 @@ async function updateSparePart({ shopId, role, sparePartId, payload }) {
         active,
         sparePartId,
         shopId,
+        supplierId || null,
       ]
     );
     return sanitizeSparePart(updRes.rows[0], role);

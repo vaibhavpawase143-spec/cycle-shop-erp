@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 
 const DATA_UPDATED_EVENT = 'cyclepro:data-updated';
+const SCOPE_CHANGED_EVENT = 'cyclepro:scope-changed';
 
 /**
  * Broadcasts a domain-scoped data update event so other mounted pages
@@ -15,6 +16,18 @@ export function emitDataUpdated(domain = '*') {
       detail: { domain, timestamp: Date.now() },
     })
   );
+}
+
+/**
+ * Broadcasts a firm/shop scope switch event so contexts, stores, and pages
+ * clear cached firm data and re-fetch immediately.
+ */
+export function emitScopeChanged({ shopId = '', firmId = '', scopeEpoch = 0, reason = 'firm-switch' } = {}) {
+  if (typeof window === 'undefined') return;
+  const detail = { shopId, firmId, scopeEpoch, reason, timestamp: Date.now() };
+  window.dispatchEvent(new CustomEvent(SCOPE_CHANGED_EVENT, { detail }));
+  window.dispatchEvent(new CustomEvent('firm-switched', { detail }));
+  emitDataUpdated('*');
 }
 
 /**
@@ -67,12 +80,20 @@ export function useAutoRefresh(domains, reloadFn, { enabled = true, focusCooldow
       }
     };
 
+    const handleScopeChanged = (event) => {
+      if (typeof reloadRef.current === 'function') {
+        reloadRef.current({ domain: 'scope-changed', ...event?.detail });
+      }
+    };
+
     window.addEventListener(DATA_UPDATED_EVENT, handleDataUpdated);
+    window.addEventListener(SCOPE_CHANGED_EVENT, handleScopeChanged);
     window.addEventListener('focus', handleWindowWake);
     document.addEventListener('visibilitychange', handleWindowWake);
 
     return () => {
       window.removeEventListener(DATA_UPDATED_EVENT, handleDataUpdated);
+      window.removeEventListener(SCOPE_CHANGED_EVENT, handleScopeChanged);
       window.removeEventListener('focus', handleWindowWake);
       document.removeEventListener('visibilitychange', handleWindowWake);
     };

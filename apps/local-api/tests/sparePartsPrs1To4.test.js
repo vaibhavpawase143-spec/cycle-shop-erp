@@ -97,17 +97,31 @@ test.before(async () => {
 });
 
 test.after(async () => {
-  for (const shopId of createdShopIds) {
-    await pool.query('DELETE FROM shops WHERE id = $1', [shopId]);
+  try {
+    for (const sid of createdShopIds) {
+      await pool.query('DELETE FROM spare_part_grn_items WHERE shop_id = $1', [sid]).catch(() => {});
+      await pool.query('DELETE FROM spare_part_grns WHERE shop_id = $1', [sid]).catch(() => {});
+      await pool.query('DELETE FROM spare_part_movements WHERE shop_id = $1', [sid]).catch(() => {});
+      await pool.query('DELETE FROM sales_invoices WHERE shop_id = $1', [sid]).catch(() => {});
+      await pool.query('DELETE FROM import_batches WHERE shop_id = $1', [sid]).catch(() => {});
+      await pool.query('DELETE FROM spare_parts WHERE shop_id = $1', [sid]).catch(() => {});
+      await pool.query('DELETE FROM customers WHERE shop_id = $1', [sid]).catch(() => {});
+      await pool.query('DELETE FROM suppliers WHERE shop_id = $1', [sid]).catch(() => {});
+      await pool.query('DELETE FROM users WHERE shop_id = $1', [sid]).catch(() => {});
+      await pool.query('DELETE FROM shop_firm_map WHERE shop_id = $1', [sid]).catch(() => {});
+      await pool.query('DELETE FROM shops WHERE id = $1', [sid]).catch(() => {});
+    }
+    for (const oid of createdOwnerIds) {
+      await pool.query('DELETE FROM firms WHERE owner_id = $1', [oid]).catch(() => {});
+      await pool.query('DELETE FROM owners WHERE id = $1', [oid]).catch(() => {});
+    }
+  } finally {
+    if (server) {
+      server.closeAllConnections?.();
+      server.close();
+    }
+    await pool.end();
   }
-  for (const ownerId of createdOwnerIds) {
-    await pool.query('DELETE FROM owners WHERE id = $1', [ownerId]);
-  }
-  if (server) {
-    server.closeAllConnections?.();
-    server.close();
-  }
-  await pool.end();
 });
 
 test('PR 1: PATCH /api/spare-parts/:id updates catalogue fields & GRN PC-on-PR normalizes purchase_price', async () => {

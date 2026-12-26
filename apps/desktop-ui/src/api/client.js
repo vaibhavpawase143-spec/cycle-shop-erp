@@ -13,6 +13,14 @@ export const API_ORIGIN = API_BASE_URL.replace(/\/api\/?$/, '');
 let activeScopeEpoch = 0;
 let activeScopeController = new AbortController();
 
+export function getApiScopeEpoch() {
+  return activeScopeEpoch;
+}
+
+export function isRequestCanceled(err) {
+  return axios.isCancel(err) || err?.code === 'ERR_CANCELED' || err?.name === 'CanceledError';
+}
+
 export function bumpApiScopeEpoch() {
   activeScopeEpoch += 1;
   try {
@@ -48,6 +56,18 @@ apiClient.interceptors.request.use(
       if (selectedFyId) {
         config.headers = config.headers || {};
         config.headers['X-Financial-Year-Id'] = selectedFyId;
+      }
+      const reqUrl = String(config.url || '');
+      const skipFirmHeader =
+        reqUrl.includes('/auth/login') ||
+        reqUrl.includes('/auth/register') ||
+        reqUrl.includes('/auth/start-free-trial') ||
+        reqUrl.includes('/auth/switch-shop') ||
+        reqUrl.includes('/firms/switch');
+      const activeFirmId = localStorage.getItem('cyclepro_active_firm_id');
+      if (activeFirmId && !skipFirmHeader) {
+        config.headers = config.headers || {};
+        config.headers['X-Firm-Id'] = activeFirmId;
       }
     } catch {
       // ignore storage errors

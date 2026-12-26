@@ -265,12 +265,13 @@ async function pairingLogin(req, res) {
       }
 
       const fRes = await client.query(
-        `SELECT id, legal_name, gst_registration_type, gstin, state, state_code
-         FROM firms
-         WHERE owner_id = $1 AND is_active = TRUE
-         ORDER BY is_default DESC, created_at ASC
+        `SELECT f.id, f.legal_name, f.gst_registration_type, f.gstin, f.state, f.state_code
+         FROM shop_firm_map sfm
+         JOIN firms f ON f.id = sfm.firm_id
+         WHERE sfm.shop_id = $1 AND f.is_active = TRUE
+         ORDER BY sfm.is_default DESC, f.created_at ASC
          LIMIT 1`,
-        [shopRow.owner_id]
+        [shopId]
       );
       const firmRow = fRes.rows[0] || null;
 

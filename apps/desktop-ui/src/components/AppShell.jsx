@@ -37,14 +37,14 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import apiClient, { bumpApiScopeEpoch } from '../api/client';
-import { useSettings } from '../context/SettingsContext';
+import apiClient, { bumpApiScopeEpoch, getApiScopeEpoch, isRequestCanceled } from '../api/client';
+import { clearSettingsCache, useSettings } from '../context/SettingsContext';
 import { useLanguage } from '../i18n/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
 import { useNotifications } from '../context/NotificationContext';
 import { useAuth } from '../context/AuthContext';
 import { getStoredToken } from '../utils/authStorage';
-import { emitDataUpdated } from '../utils/dataSync';
+import { emitScopeChanged } from '../utils/dataSync';
 import { flushPendingBackups, runSilentAutoBackup } from '../utils/backupUploadQueue';
 import TechVisionBrand from './TechVisionBrand';
 import FyOnboardingModal from './FyOnboardingModal';
@@ -132,6 +132,7 @@ export default function AppShell({ children }) {
     isFyReadOnly,
     setSessionToken,
     logoutSession,
+    refreshSession,
     selectFinancialYear,
   } = useAuth();
   const [fyClosingOpen, setFyClosingOpen] = useState(false);
@@ -196,6 +197,7 @@ export default function AppShell({ children }) {
   const [activeFirmId, setActiveFirmId] = useState(() =>
     hasWarmCache ? shellCache.activeFirmId : initialProfile?.active_firm_id || initialProfile?.firms?.[0]?.id || ''
   );
+  const [scopeEpoch, setScopeEpoch] = useState(() => getApiScopeEpoch());
   const [switchingShop, setSwitchingShop] = useState(false);
   const [switchingFirm, setSwitchingFirm] = useState(false);
   const [pendingSyncCount, setPendingSyncCount] = useState(() => (hasWarmCache ? shellCache.pendingSyncCount : 0));
@@ -244,14 +246,19 @@ export default function AppShell({ children }) {
     }
   }
 
-  async function loadProfile() {
+  async function loadProfile(expectedEpoch = getApiScopeEpoch()) {
     try {
       const { data } = await apiClient.get('/auth/me');
+      if (expectedEpoch !== getApiScopeEpoch()) return;
       const nextShopId = data.active_shop?.id || '';
       const nextFirmId = data.active_firm_id || data.firms?.[0]?.id || '';
       setProfile(data);
       setSelectedShopId(nextShopId);
       setActiveFirmId(nextFirmId);
+      try {
+        if (nextFirmId) localStorage.setItem('cyclepro_active_firm_id', nextFirmId);
+        else localStorage.removeItem('cyclepro_active_firm_id');
+      } catch { /* ignore */ }
       shellCache.token = getStoredToken();
       shellCache.profile = data;
       shellCache.selectedShopId = nextShopId;
@@ -468,20 +475,35 @@ export default function AppShell({ children }) {
     setSwitchingShop(true);
     try {
       const { data } = await apiClient.post('/auth/switch-shop', { shop_id: newShopId });
-      bumpApiScopeEpoch();
+      const nextFirmId = data.active_firm_id || '';
+      try {
+        if (nextFirmId) localStorage.setItem('cyclepro_active_firm_id', nextFirmId);
+        else localStorage.removeItem('cyclepro_active_firm_id');
+      } catch { /* ignore */ }
+      clearSettingsCache();
+      shellCache = {
+        ...INITIAL_SHELL_CACHE,
+        token: data.token,
+        selectedShopId: newShopId,
+        activeFirmId: nextFirmId,
+        sidebarScrollTop: shellCache.sidebarScrollTop,
+      };
+      const nextEpoch = bumpApiScopeEpoch();
       setSessionToken(data.token);
       setSelectedShopId(newShopId);
-      const nextFirmId = data.active_firm_id || '';
       setActiveFirmId(nextFirmId);
-      shellCache.selectedShopId = newShopId;
-      shellCache.activeFirmId = nextFirmId;
-      await loadProfile();
+      setScopeEpoch(nextEpoch);
+      setPendingSyncCount(0);
+      setLastSyncedAt(null);
+      setLicenseInfo(null);
+      await loadProfile(nextEpoch);
+      if (nextEpoch !== getApiScopeEpoch()) return;
       await refreshSettings();
       await refreshSession(data.token, { background: true });
-      emitDataUpdated('*');
+      emitScopeChanged({ shopId: newShopId, firmId: nextFirmId, scopeEpoch: nextEpoch, reason: 'shop-switch' });
     } catch (err) {
-      if (err?.code !== 'ERR_CANCELED') {
-        alert(err.response?.data?.error || locale.common.failedSwitchShop);
+      if (!isRequestCanceled(err)) {
+        alert(err.friendlyMessage || err.response?.data?.error || locale.common.failedSwitchShop);
       }
     } finally {
       setSwitchingShop(false);
@@ -493,17 +515,33 @@ export default function AppShell({ children }) {
     setSwitchingFirm(true);
     try {
       const { data } = await apiClient.post('/firms/switch', { firm_id: newFirmId });
-      bumpApiScopeEpoch();
-      setSessionToken(data.token);
       const nextFirmId = data.active_firm_id || newFirmId;
+      try {
+        localStorage.setItem('cyclepro_active_firm_id', nextFirmId);
+      } catch { /* ignore */ }
+      clearSettingsCache();
+      shellCache = {
+        ...INITIAL_SHELL_CACHE,
+        token: data.token,
+        selectedShopId,
+        activeFirmId: nextFirmId,
+        sidebarScrollTop: shellCache.sidebarScrollTop,
+      };
+      const nextEpoch = bumpApiScopeEpoch();
+      setSessionToken(data.token);
       setActiveFirmId(nextFirmId);
-      shellCache.activeFirmId = nextFirmId;
-      await loadProfile();
+      setScopeEpoch(nextEpoch);
+      setPendingSyncCount(0);
+      setLastSyncedAt(null);
+      setLicenseInfo(null);
+      await loadProfile(nextEpoch);
+      if (nextEpoch !== getApiScopeEpoch()) return;
+      await refreshSettings();
       await refreshSession(data.token, { background: true });
-      emitDataUpdated('*');
+      emitScopeChanged({ shopId: selectedShopId, firmId: nextFirmId, scopeEpoch: nextEpoch, reason: 'firm-switch' });
     } catch (err) {
-      if (err?.code !== 'ERR_CANCELED') {
-        alert(err.response?.data?.error || locale.common.failedSwitchFirm);
+      if (!isRequestCanceled(err)) {
+        alert(err.friendlyMessage || err.response?.data?.error || locale.common.failedSwitchFirm);
       }
     } finally {
       setSwitchingFirm(false);
@@ -512,6 +550,9 @@ export default function AppShell({ children }) {
 
   function handleLogout() {
     shellCache = { ...INITIAL_SHELL_CACHE };
+    try {
+      localStorage.removeItem('cyclepro_active_firm_id');
+    } catch { /* ignore */ }
     logoutSession();
     navigate('/login', { replace: true });
   }
@@ -1138,7 +1179,7 @@ export default function AppShell({ children }) {
         </aside>
 
         <main ref={mainScrollRef} className="flex-1 min-w-0 h-full overflow-y-auto overflow-x-hidden p-3 sm:p-4 lg:p-6">
-          <div key={`${selectedShopId || 'shop'}:${activeFirmId || 'firm'}`} className="max-w-7xl mx-auto">
+          <div key={`${selectedShopId || 'shop'}:${activeFirmId || 'firm'}:${scopeEpoch}`} className="max-w-7xl mx-auto">
             {typeof children === 'function'
               ? children({ profile, activeShop, activeFirm, reloadProfile: loadProfile, refreshSyncStatus })
               : children}

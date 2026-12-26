@@ -13,6 +13,8 @@ import AppShell from '../components/AppShell';
 import BulkImportWizardModal from '../components/BulkImportWizardModal';
 import { emitDataUpdated } from '../utils/dataSync';
 import apiClient from '../api/client';
+import SearchableStateSelect, { INDIAN_STATES_WITH_CODES } from '../components/common/SearchableStateSelect';
+import SearchableBankSelect from '../components/common/SearchableBankSelect';
 import { sanitizeNumericInput } from '../utils/numericInput';
 import { useLanguage } from '../i18n/LanguageContext';
 import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
@@ -328,6 +330,19 @@ function SuppliersContent() {
                   {opt.label}
                 </button>
               ))}
+              {(search || scopeFilter) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearch('');
+                    setScopeFilter('');
+                    loadSuppliers('', '');
+                  }}
+                  className="px-2.5 py-1 rounded-full text-[11px] font-semibold border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Clear Filter
+                </button>
+              )}
             </div>
           </div>
 
@@ -455,13 +470,26 @@ function SuppliersContent() {
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">GSTIN</label>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">{language === 'mr' ? 'राज्य' : 'State'}</label>
+                      <SearchableStateSelect
+                        value={profileForm.state || ''}
+                        onChange={(stateName) => setProfileForm({ ...profileForm, state: stateName })}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">GSTIN <span className="text-slate-400">(optional)</span></label>
                       <input
                         type="text"
                         value={profileForm.gstin || ''}
-                        onChange={(e) =>
-                          setProfileForm({ ...profileForm, gstin: e.target.value.toUpperCase() })
-                        }
+                        onChange={(e) => {
+                          const nextGstin = e.target.value.toUpperCase();
+                          const patch = { gstin: nextGstin };
+                          if (!profileForm.state && nextGstin.length >= 2) {
+                            const matched = INDIAN_STATES_WITH_CODES.find((st) => st.code === nextGstin.slice(0, 2));
+                            if (matched) patch.state = matched.name;
+                          }
+                          setProfileForm({ ...profileForm, ...patch });
+                        }}
                         className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs uppercase"
                       />
                     </div>
@@ -496,12 +524,10 @@ function SuppliersContent() {
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">{language === 'mr' ? 'बँकेचे नाव' : 'Bank Name'}</label>
-                      <input
-                        type="text"
+                      <label className="block text-xs font-medium text-slate-700 mb-1">{language === 'mr' ? 'बँकेचे नाव' : 'Bank Name'} <span className="text-slate-400">(optional)</span></label>
+                      <SearchableBankSelect
                         value={profileForm.bank_name || ''}
-                        onChange={(e) => setProfileForm({ ...profileForm, bank_name: e.target.value })}
-                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                        onChange={(val) => setProfileForm({ ...profileForm, bank_name: val })}
                       />
                     </div>
                     <div>
@@ -790,12 +816,10 @@ function SuppliersContent() {
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-medium text-slate-700 mb-1">{tr("State *")}</label>
-                    <input
-                      type="text"
-                      required
+                    <SearchableStateSelect
                       value={newSup.state}
-                      onChange={(e) => setNewSup({ ...newSup, state: e.target.value })}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                      onChange={(stateName) => setNewSup({ ...newSup, state: stateName })}
+                      required
                     />
                   </div>
                   <div>

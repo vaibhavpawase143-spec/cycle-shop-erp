@@ -58,7 +58,32 @@ async function authenticateJwt(req, res, next) {
 
   const userId = decoded.user_id || decoded.id || decoded.sub || null;
   const ownerId = decoded.owner_id || decoded.ownerId || null;
-  const firmId = decoded.firm_id || decoded.firmId || null;
+  let firmId = decoded.firm_id || decoded.firmId || null;
+
+  const reqPath = String(req.originalUrl || req.url || '').split('?')[0];
+  const skipFirmHeaderCheck = reqPath === '/api/firms/switch' || reqPath === '/api/auth/switch-shop';
+  const headerFirmId = String(req.headers['x-firm-id'] || '').trim();
+  if (!skipFirmHeaderCheck && headerFirmId && headerFirmId !== firmId) {
+    if (!UUID_REGEX.test(headerFirmId)) {
+      return res.status(400).json({ error: 'Invalid X-Firm-Id header' });
+    }
+    try {
+      const firmCheck = await withShopRls(shopId, async (client) => {
+        return client.query(
+          `SELECT firm_id FROM shop_firm_map WHERE shop_id = $1 AND firm_id = $2 LIMIT 1`,
+          [shopId, headerFirmId]
+        );
+      });
+      if (firmCheck.rows.length === 0) {
+        return res.status(403).json({ error: 'Requested firm does not belong to active shop' });
+      }
+      firmId = headerFirmId;
+    } catch (err) {
+      console.error('authenticateJwt X-Firm-Id validation error:', err);
+      return res.status(503).json({ error: 'Could not verify firm scope' });
+    }
+  }
+
   req.user = {
     ...decoded,
     id: userId,
@@ -67,6 +92,7 @@ async function authenticateJwt(req, res, next) {
     shop_id: shopId,
     shopId,
     firm_id: firmId,
+    firmId,
     device_id: deviceId,
     role: decoded.role || 'OWNER',
     email: decoded.email || null,

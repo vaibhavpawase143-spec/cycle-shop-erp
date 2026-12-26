@@ -440,7 +440,7 @@ async function runCoreReport(req, res) {
   const { category, reportKey } = req.params;
   const fromDate = req.query.from_date || '2020-01-01';
   const toDate = req.query.to_date || '2099-12-31';
-  const firmId = req.query.firm_id || null;
+  const firmId = req.query.firm_id || req.user.firm_id || null;
   const scope = req.query.scope === 'ALL_SHOPS' ? 'ALL_SHOPS' : 'SINGLE_SHOP';
   const limit = Math.min(200, Math.max(10, Number(req.query.limit) || 100));
   const offset = Math.max(0, Number(req.query.offset) || 0);
@@ -1823,7 +1823,7 @@ async function runAllShopCycleOverview(req, res) {
   const { shop_id: shopId, owner_id: ownerId } = req.user;
   const fromDate = req.query.from_date || '2020-01-01';
   const toDate = req.query.to_date || '2099-12-31';
-  const firmId = req.query.firm_id || null;
+  const firmId = req.query.firm_id || req.user.firm_id || null;
   const scope = req.query.scope === 'ALL_SHOPS' ? 'ALL_SHOPS' : 'SINGLE_SHOP';
   const statusFilter = String(req.query.status || 'ALL').trim().toUpperCase();
   const search = String(req.query.search || '').trim();

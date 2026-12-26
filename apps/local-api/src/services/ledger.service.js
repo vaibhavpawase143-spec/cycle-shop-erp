@@ -115,8 +115,9 @@ async function ensureDefaultExpenseCategories(client, shopId) {
 // Top Summary Strip
 // ============================================================================
 
-async function getLedgerSummary({ shopId }) {
+async function getLedgerSummary({ shopId, firmId = null }) {
   return withShopRls(shopId, async (client) => {
+    const activeFirmId = firmId || null;
     const tables = await getExistingTables(client, [
       'accounts',
       'customers',
@@ -135,8 +136,9 @@ async function getLedgerSummary({ shopId }) {
            COALESCE(SUM(CASE WHEN account_type = 'CASH' THEN current_balance ELSE 0 END), 0) AS cash_total,
            COALESCE(SUM(CASE WHEN account_type IN ('BANK', 'UPI', 'CARD') THEN current_balance ELSE 0 END), 0) AS bank_upi_total
          FROM accounts
-         WHERE shop_id = $1 AND is_active = TRUE`,
-        [shopId]
+         WHERE shop_id = $1 AND is_active = TRUE
+           AND ($2::uuid IS NULL OR firm_id = $2::uuid)`,
+        [shopId, activeFirmId]
       );
       cashInHand = toNumber(accRes.rows[0]?.cash_total);
       bankUpiBalance = toNumber(accRes.rows[0]?.bank_upi_total);
@@ -151,37 +153,46 @@ async function getLedgerSummary({ shopId }) {
       const r = await client.query(
         `SELECT COALESCE(SUM(${expr}), 0) AS receivable
          FROM sales_invoices
-         WHERE shop_id = $1 AND COALESCE(is_active, TRUE) = TRUE`,
-        [shopId]
+         WHERE shop_id = $1 AND COALESCE(is_active, TRUE) = TRUE
+           AND ($2::uuid IS NULL OR firm_id = $2::uuid)`,
+        [shopId, activeFirmId]
       );
       customerReceivable = toNumber(r.rows[0]?.receivable);
     }
 
     let supplierPayable = 0;
     if (tables.suppliers) {
-      const [hasOpenCol, hasBalType] = await Promise.all([
+      const [hasOpenCol, hasBalType, hasSupFirm] = await Promise.all([
         columnExists(client, 'suppliers', 'opening_balance'),
         columnExists(client, 'suppliers', 'balance_type'),
+        columnExists(client, 'suppliers', 'firm_id'),
       ]);
       if (hasOpenCol) {
         const sRes = await client.query(
           `SELECT COALESCE(SUM(${hasBalType ? "CASE WHEN balance_type = 'PAYABLE' THEN opening_balance ELSE -opening_balance END" : 'opening_balance'}), 0) AS net_open
-           FROM suppliers WHERE shop_id = $1 AND is_active = TRUE`,
-          [shopId]
+           FROM suppliers WHERE shop_id = $1 AND is_active = TRUE
+             ${hasSupFirm ? 'AND ($2::uuid IS NULL OR firm_id = $2::uuid OR firm_id IS NULL)' : ''}`,
+          hasSupFirm ? [shopId, activeFirmId] : [shopId]
         );
         supplierPayable = toNumber(sRes.rows[0]?.net_open);
       }
       if (tables.purchases) {
         const pRes = await client.query(
-          `SELECT COALESCE(SUM(total_amount), 0) AS pur_total FROM purchases WHERE shop_id = $1`,
-          [shopId]
+          `SELECT COALESCE(SUM(total_amount), 0) AS pur_total
+           FROM purchases
+           WHERE shop_id = $1
+             AND ($2::uuid IS NULL OR firm_id = $2::uuid)`,
+          [shopId, activeFirmId]
         );
         supplierPayable = toNumber(supplierPayable + toNumber(pRes.rows[0]?.pur_total));
       }
       if (tables.payments) {
         const payRes = await client.query(
-          `SELECT COALESCE(SUM(amount), 0) AS paid_total FROM payments WHERE shop_id = $1 AND party_type = 'SUPPLIER'`,
-          [shopId]
+          `SELECT COALESCE(SUM(amount), 0) AS paid_total
+           FROM payments
+           WHERE shop_id = $1 AND party_type = 'SUPPLIER'
+             AND ($2::uuid IS NULL OR firm_id = $2::uuid)`,
+          [shopId, activeFirmId]
         );
         supplierPayable = toNumber(Math.max(0, supplierPayable - toNumber(payRes.rows[0]?.paid_total)));
       }
@@ -194,8 +205,9 @@ async function getLedgerSummary({ shopId }) {
       const eRes = await client.query(
         `SELECT COALESCE(SUM(${amtExpr}), 0) AS today_exp
          FROM expenses
-         WHERE shop_id = $1 AND expense_date = CURRENT_DATE AND COALESCE(is_active, TRUE) = TRUE`,
-        [shopId]
+         WHERE shop_id = $1 AND expense_date = CURRENT_DATE AND COALESCE(is_active, TRUE) = TRUE
+           AND ($2::uuid IS NULL OR firm_id = $2::uuid)`,
+        [shopId, activeFirmId]
       );
       todayExpenses = toNumber(eRes.rows[0]?.today_exp);
     }
@@ -212,8 +224,9 @@ async function getLedgerSummary({ shopId }) {
            COALESCE(SUM(CASE WHEN payment_mode = 'CARD' THEN amount ELSE 0 END), 0) AS card_collected,
            COALESCE(SUM(CASE WHEN payment_mode IN ('BANK_TRANSFER', 'BANK', 'CHEQUE') THEN amount ELSE 0 END), 0) AS bank_collected
          FROM payments
-         WHERE shop_id = $1 AND party_type = 'CUSTOMER'`,
-        [shopId]
+         WHERE shop_id = $1 AND party_type = 'CUSTOMER'
+           AND ($2::uuid IS NULL OR firm_id = $2::uuid)`,
+        [shopId, activeFirmId]
       );
       cashCollected = toNumber(colRes.rows[0]?.cash_collected);
       upiCollected = toNumber(colRes.rows[0]?.upi_collected);

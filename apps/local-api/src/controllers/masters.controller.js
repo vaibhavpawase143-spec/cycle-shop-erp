@@ -758,6 +758,12 @@ async function createVariant(req, res) {
   const { shop_id: shopId } = req.user;
   const {
     model_id,
+    model_name = '',
+    brand_name = '',
+    category_name = '',
+    hsn_code = '',
+    gst_rate,
+    is_electric = false,
     size = '',
     color = '',
     sku_code = '',
@@ -767,8 +773,9 @@ async function createVariant(req, res) {
     battery_spec = null,
   } = req.body || {};
 
-  if (!model_id || !String(size).trim() || !String(color).trim()) {
-    return res.status(400).json({ error: 'model_id, size, and color are required' });
+  const cleanModelName = String(model_name || '').trim();
+  if ((!model_id && !cleanModelName) || !String(size).trim() || !String(color).trim()) {
+    return res.status(400).json({ error: 'model_id or model_name, plus size and color are required' });
   }
 
   const id = crypto.randomUUID();
@@ -776,17 +783,100 @@ async function createVariant(req, res) {
   const cleanColor = String(color).trim();
 
   try {
-    const variant = await withShopRls(shopId, async (client) => {
-      const modelRes = await client.query(
-        `SELECT name, gst_rate FROM cycle_models WHERE id = $1 AND shop_id = $2 LIMIT 1`,
-        [model_id, shopId]
-      );
-      if (modelRes.rows.length === 0) {
-        const err = new Error('Selected cycle model not found');
-        err.statusCode = 404;
-        throw err;
+    const result = await withShopRls(shopId, async (client) => {
+      let resolvedModelId = model_id || null;
+      let model = null;
+      let modelCreated = false;
+
+      if (resolvedModelId) {
+        const modelRes = await client.query(
+          `SELECT id, name, gst_rate, hsn_code, is_electric FROM cycle_models WHERE id = $1 AND shop_id = $2 LIMIT 1`,
+          [resolvedModelId, shopId]
+        );
+        if (modelRes.rows.length === 0) {
+          const err = new Error('Selected cycle model not found');
+          err.statusCode = 404;
+          throw err;
+        }
+        model = modelRes.rows[0];
+        if (String(hsn_code || '').trim() && !model.hsn_code) {
+          await client.query(
+            `UPDATE cycle_models SET hsn_code = $1, updated_at = NOW() WHERE id = $2 AND shop_id = $3`,
+            [String(hsn_code).trim(), resolvedModelId, shopId]
+          );
+          model.hsn_code = String(hsn_code).trim();
+        }
+      } else {
+        const existingModelRes = await client.query(
+          `SELECT id, name, gst_rate, hsn_code, is_electric
+           FROM cycle_models
+           WHERE shop_id = $1 AND LOWER(TRIM(name)) = LOWER(TRIM($2))
+           LIMIT 1`,
+          [shopId, cleanModelName]
+        );
+        if (existingModelRes.rows.length > 0) {
+          model = existingModelRes.rows[0];
+          resolvedModelId = model.id;
+        } else {
+          // Find or create brand
+          const targetBrandName = String(brand_name || '').trim() || 'General';
+          let brandRes = await client.query(
+            `SELECT id FROM brands WHERE shop_id = $1 AND LOWER(TRIM(name)) = LOWER(TRIM($2)) LIMIT 1`,
+            [shopId, targetBrandName]
+          );
+          let brandId = brandRes.rows[0]?.id || null;
+          if (!brandId) {
+            let compRes = await client.query(
+              `SELECT id FROM companies WHERE shop_id = $1 AND LOWER(TRIM(name)) = LOWER(TRIM($2)) LIMIT 1`,
+              [shopId, targetBrandName]
+            );
+            let companyId = compRes.rows[0]?.id || null;
+            if (!companyId) {
+              companyId = crypto.randomUUID();
+              await client.query(
+                `INSERT INTO companies (id, shop_id, name, is_active) VALUES ($1, $2, $3, TRUE)`,
+                [companyId, shopId, targetBrandName]
+              );
+            }
+            brandId = crypto.randomUUID();
+            await client.query(
+              `INSERT INTO brands (id, shop_id, company_id, name, is_active) VALUES ($1, $2, $3, $4, TRUE)`,
+              [brandId, shopId, companyId, targetBrandName]
+            );
+          }
+
+          // Find or create category
+          const targetCatName = String(category_name || '').trim() || 'Cycles';
+          let catRes = await client.query(
+            `SELECT id FROM categories WHERE shop_id = $1 AND LOWER(TRIM(name)) = LOWER(TRIM($2)) LIMIT 1`,
+            [shopId, targetCatName]
+          );
+          let categoryId = catRes.rows[0]?.id || null;
+          if (!categoryId) {
+            categoryId = crypto.randomUUID();
+            await client.query(
+              `INSERT INTO categories (id, shop_id, name, is_active) VALUES ($1, $2, $3, TRUE)`,
+              [categoryId, shopId, targetCatName]
+            );
+          }
+
+          resolvedModelId = crypto.randomUUID();
+          const finalHsn = String(hsn_code || '').trim() || (is_electric ? '87116010' : '87120010');
+          const finalModelGst = gst_rate !== undefined && gst_rate !== '' ? Math.max(0, Number(gst_rate)) : 5.0;
+          const mIns = await client.query(
+            `INSERT INTO cycle_models (
+               id, shop_id, brand_id, category_id, name, hsn_code, gst_rate,
+               is_electric, is_e_cycle, is_active
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, TRUE)
+             RETURNING id, name, gst_rate, hsn_code, is_electric`,
+            [resolvedModelId, shopId, brandId, categoryId, cleanModelName, finalHsn, finalModelGst, Boolean(is_electric)]
+          );
+          model = mIns.rows[0];
+          modelCreated = true;
+          await enqueueSync(client, shopId, 'cycle_models', resolvedModelId, 'INSERT', model);
+        }
       }
-      const model = modelRes.rows[0];
+
       const autoSku =
         String(sku_code || '').trim().toUpperCase() ||
         `${model.name.replace(/[^A-Za-z0-9]/g, '').slice(0, 8).toUpperCase()}-${cleanSize
@@ -795,6 +885,10 @@ async function createVariant(req, res) {
 
       const sellingPrice = Number(default_selling_price) || Number(mrp) || 0;
       const finalMrp = Number(mrp) || sellingPrice;
+      const finalGst =
+        gst_rate !== undefined && gst_rate !== ''
+          ? Math.max(0, Number(gst_rate))
+          : Number(model.gst_rate) || 5.0;
 
       const r = await client.query(
         `INSERT INTO cycle_variants (
@@ -806,21 +900,28 @@ async function createVariant(req, res) {
         [
           id,
           shopId,
-          model_id,
+          resolvedModelId,
           autoSku,
           cleanSize,
           cleanColor,
           battery_spec || null,
           finalMrp,
           sellingPrice,
-          Number(model.gst_rate) || 5.0,
+          finalGst,
           Number(min_stock_alert) || 2,
         ]
       );
+      const variantRow = {
+        ...r.rows[0],
+        model_name: model.name,
+        hsn_code: model.hsn_code,
+        gst_rate: finalGst,
+        is_electric: Boolean(model.is_electric),
+      };
       await enqueueSync(client, shopId, 'cycle_variants', id, 'INSERT', r.rows[0]);
-      return r.rows[0];
+      return { variant: variantRow, model, model_created: modelCreated };
     });
-    return res.status(201).json({ variant });
+    return res.status(201).json(result);
   } catch (err) {
     if (err.statusCode === 404) return res.status(404).json({ error: err.message });
     if (err.code === '23505') return res.status(409).json({ error: 'SKU code already exists' });

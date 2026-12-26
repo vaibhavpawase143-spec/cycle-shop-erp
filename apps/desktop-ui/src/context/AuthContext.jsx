@@ -138,6 +138,13 @@ export function AuthProvider({ children }) {
     if (userSnapshot) {
       hasUserRef.current = true;
       setAuthUser(userSnapshot);
+      try {
+        const snapshotFirmId = userSnapshot.active_firm_id || userSnapshot.firm?.id || '';
+        if (snapshotFirmId) localStorage.setItem('cyclepro_active_firm_id', snapshotFirmId);
+        else localStorage.removeItem('cyclepro_active_firm_id');
+      } catch {
+        // ignore storage errors
+      }
     }
     setAuthError('');
     setAuthLoading(false);
@@ -148,6 +155,7 @@ export function AuthProvider({ children }) {
     clearStoredToken();
     try {
       localStorage.removeItem('cyclepro_selected_fy_id');
+      localStorage.removeItem('cyclepro_active_firm_id');
     } catch {
       // ignore
     }

@@ -21,7 +21,10 @@ function handleError(res, err, fallbackMessage) {
 
 async function getSummary(req, res) {
   try {
-    const data = await ledgerService.getLedgerSummary({ shopId: req.user.shop_id });
+    const data = await ledgerService.getLedgerSummary({
+      shopId: req.user.shop_id,
+      firmId: req.user.firm_id || null,
+    });
     return res.json(data);
   } catch (err) {
     return handleError(res, err, 'Failed to load ledger summary');

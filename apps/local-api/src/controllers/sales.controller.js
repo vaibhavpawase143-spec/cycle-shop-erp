@@ -40,6 +40,7 @@ async function searchAvailableUnits(req, res) {
   try {
     const data = await salesService.searchAvailableUnits({
       shopId: req.user.shop_id,
+      firmId: req.query.firm_id || req.user.firm_id || null,
       userId: req.user.user_id,
       q: req.query.q || '',
     });

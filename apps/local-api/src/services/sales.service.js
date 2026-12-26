@@ -301,7 +301,7 @@ async function getNextNumber({ shopId, firmId = null, type = 'RETAIL', date = nu
   });
 }
 
-async function searchAvailableUnits({ shopId, userId, q = '' }) {
+async function searchAvailableUnits({ shopId, firmId = null, userId, q = '' }) {
   return withShopRls(shopId, async (client) => {
     const access = await getUserAccessContext(client, userId);
     const canSeeCost = access.canViewPurchasePrice || access.isOwner;
@@ -333,6 +333,8 @@ async function searchAvailableUnits({ shopId, userId, q = '' }) {
       exactFrame = '$2';
     }
 
+    const firmParamIdx = params.length + 1;
+    params.push(firmId || null);
     const res = await client.query(
       `SELECT cu.id, cu.variant_id, cu.frame_number, cu.battery_no, cu.charger_no, cu.motor_no,
               cu.selling_price, cu.mrp, cu.purchase_price, cu.landing_cost, cu.status,
@@ -353,7 +355,7 @@ async function searchAvailableUnits({ shopId, userId, q = '' }) {
        LEFT JOIN cycle_models cm ON cm.id = cv.model_id
        LEFT JOIN brands b ON b.id = cm.brand_id
        LEFT JOIN categories c ON c.id = cm.category_id
-       WHERE cu.shop_id = $1 AND UPPER(COALESCE(cu.status, 'AVAILABLE')) IN ('AVAILABLE', 'IN_STOCK') ${filterClause}
+       WHERE cu.shop_id = $1 AND ($${firmParamIdx}::uuid IS NULL OR cu.firm_id = $${firmParamIdx}::uuid) AND UPPER(COALESCE(cu.status, 'AVAILABLE')) IN ('AVAILABLE', 'IN_STOCK') ${filterClause}
        ORDER BY CASE WHEN UPPER(cu.frame_number) = ${exactFrame} THEN 0 ELSE 1 END,
                 cu.created_at DESC
        LIMIT 200`,
@@ -1500,13 +1502,15 @@ async function listSalesInvoices({
     const invoices = hasMore ? listRes.rows.slice(0, safeLimit) : listRes.rows;
 
     // KPI summary across active non-cancelled invoices
+    const kpiParams = firmId ? [shopId, firmId] : [shopId];
+    const kpiFirmClause = firmId ? 'AND si.firm_id = $2' : '';
     const kpiRes = await client.query(
       `SELECT COUNT(*)::int AS invoices_count,
               COALESCE(SUM(COALESCE(si.grand_total, si.total_amount)), 0) AS total_sales,
               COALESCE(SUM(si.balance_amount), 0) AS new_credit_udhar
        FROM sales_invoices si
-       WHERE si.shop_id = $1 AND COALESCE(si.is_active, TRUE) = TRUE AND si.status <> 'CANCELLED'`,
-      [shopId]
+       WHERE si.shop_id = $1 ${kpiFirmClause} AND COALESCE(si.is_active, TRUE) = TRUE AND si.status <> 'CANCELLED'`,
+      kpiParams
     );
 
     const payAggRes = await client.query(
@@ -1693,6 +1697,8 @@ async function getSalesInvoiceById({ shopId, invoiceId }) {
       invoice.is_spare_parts = true;
       invoice.items = invoice.custom_field_values.spare_part_items.map((sp, idx) => ({
         id: sp.spare_part_id || `sp-${idx}`,
+        supplier_id: sp.supplier_id || null,
+        firm_id: sp.firm_id || invoice.firm_id || null,
         brand_name: 'Spare Part',
         model_name: sp.name || sp.sku || 'Spare Part',
         frame_number_snapshot: sp.sku || '',
