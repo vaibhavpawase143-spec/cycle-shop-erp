@@ -12,6 +12,7 @@ async function createGrn(req, res) {
   try {
     const out = await grnService.createGrn({
       shopId: req.user.shop_id,
+      firmId: req.user.firm_id || null,
       userId: req.user.user_id,
       role: req.user.role,
       payload: req.body,
@@ -26,6 +27,7 @@ async function listGrns(req, res) {
   try {
     const grns = await grnService.listGrns({
       shopId: req.user.shop_id,
+      firmId: req.query.firm_id || req.user.firm_id || null,
       role: req.user.role,
     });
     return res.json({ grns });

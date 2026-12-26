@@ -14,8 +14,9 @@ function cleanIndianMobile(raw) {
 }
 
 /**
- * Strict validation for Supplier Create, Edit, and Bulk Excel Import.
- * ONLY `branch_name` (and `opening_balance`) may be left blank.
+ * Validation for Supplier Create, Edit, and Bulk Excel Import.
+ * Udyam / MSME, UPI ID, GSTIN (for Unregistered / Composition / Non-GST),
+ * and Bank details are strictly optional — format-checked only when provided.
  * Returns { valid: boolean, errors: string[], normalized: object }.
  */
 function validateStrictSupplier(input = {}, { requireMobile = false, requireCityOrAddress = false } = {}) {
@@ -29,56 +30,46 @@ function validateStrictSupplier(input = {}, { requireMobile = false, requireCity
 
   const rawCredit = input.credit_days;
   const creditDaysStr = rawCredit === undefined || rawCredit === null ? '' : String(rawCredit).trim();
-  const creditDays = creditDaysStr === '' ? NaN : Number(creditDaysStr);
+  const creditDays = creditDaysStr === '' ? 45 : Number(creditDaysStr);
   if (!Number.isInteger(creditDays) || creditDays < 0) {
-    errors.push('Credit Days (MSME) is required and must be a whole number >= 0');
+    errors.push('Credit Days must be a whole number >= 0');
   }
 
   const gstin = String(input.gstin || '').trim().toUpperCase();
   let derivedState = String(input.state || '').trim();
   let derivedStateCode = null;
-  if (!gstin) {
-    errors.push('GSTIN is required');
-  } else if (!GSTIN_REGEX.test(gstin)) {
-    errors.push('GSTIN must be a valid 15-character Indian GSTIN (e.g. 27AAXPT1234A1Z5)');
-  } else {
-    derivedStateCode = gstin.slice(0, 2);
-    const stateFromGstin = getStateNameByCode(derivedStateCode);
-    if (!stateFromGstin) {
-      errors.push(`GSTIN state code "${derivedStateCode}" is invalid`);
+  if (gstin) {
+    if (!GSTIN_REGEX.test(gstin)) {
+      errors.push('GSTIN must be a valid 15-character Indian GSTIN (e.g. 27AAXPT1234A1Z5)');
     } else {
-      derivedState = stateFromGstin;
+      derivedStateCode = gstin.slice(0, 2);
+      const stateFromGstin = getStateNameByCode(derivedStateCode);
+      if (!stateFromGstin) {
+        errors.push(`GSTIN state code "${derivedStateCode}" is invalid`);
+      } else if (!derivedState) {
+        derivedState = stateFromGstin;
+      }
     }
   }
 
   const msmeUdyamNo = String(input.msme_udyam_no || input.udyam_no || '').trim().toUpperCase();
-  if (!msmeUdyamNo) {
-    errors.push('MSME / Udyam No is required');
-  } else if (!MSME_UDYAM_REGEX.test(msmeUdyamNo)) {
+  if (msmeUdyamNo && !MSME_UDYAM_REGEX.test(msmeUdyamNo)) {
     errors.push('MSME / Udyam No must follow UDYAM-XX-00-0000000 or valid alphanumeric format');
   }
 
   const bankName = String(input.bank_name || bankObj.bank_name || '').trim();
-  if (!bankName) errors.push('Bank Name is required');
-
   const accountNo = String(input.account_no || bankObj.account_no || '').replace(/\s+/g, '').trim();
-  if (!accountNo) {
-    errors.push('Account No is required');
-  } else if (!ACCOUNT_NO_REGEX.test(accountNo)) {
+  if (accountNo && !ACCOUNT_NO_REGEX.test(accountNo)) {
     errors.push('Account No must be 9 to 18 digits only');
   }
 
   const ifscCode = String(input.ifsc_code || bankObj.ifsc_code || '').trim().toUpperCase();
-  if (!ifscCode) {
-    errors.push('IFSC Code is required');
-  } else if (!IFSC_REGEX.test(ifscCode)) {
+  if (ifscCode && !IFSC_REGEX.test(ifscCode)) {
     errors.push('IFSC Code must match ^[A-Z]{4}0[A-Z0-9]{6}$ (e.g. KKBK0001753)');
   }
 
   const upiId = String(input.upi_id || bankObj.upi_id || '').trim();
-  if (!upiId) {
-    errors.push('UPI ID is required');
-  } else if (!UPI_ID_REGEX.test(upiId)) {
+  if (upiId && !UPI_ID_REGEX.test(upiId)) {
     errors.push('UPI ID must be a valid handle@provider format (e.g. shop@okaxis)');
   }
 

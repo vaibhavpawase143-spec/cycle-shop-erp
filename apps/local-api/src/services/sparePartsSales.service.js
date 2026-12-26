@@ -182,12 +182,13 @@ async function createSparePartsSale({ shopId, userId, firmId, role, payload }) {
 
       await client.query(
         `INSERT INTO spare_part_movements (
-           id, movement_uuid, shop_id, spare_part_id, delta_qty, movement_type, reason, actor_role
-         ) VALUES ($1,$2,$3,$4,$5,'SALE_ISSUE','Counter spare-parts sale',$6)`,
+           id, movement_uuid, shop_id, firm_id, spare_part_id, delta_qty, movement_type, reason, actor_role
+         ) VALUES ($1,$2,$3,$4,$5,$6,'SALE_ISSUE','Counter spare-parts sale',$7)`,
         [
           crypto.randomUUID(),
           `${idempotencyKey}:${part.id}`,
           shopId,
+          resolvedFirmId,
           part.id,
           -deductBaseQty,
           String(role || 'EMPLOYEE').toUpperCase(),
@@ -214,6 +215,8 @@ async function createSparePartsSale({ shopId, userId, firmId, role, payload }) {
 
       processedItems.push({
         spare_part_id: part.id,
+        supplier_id: part.supplier_id || null,
+        firm_id: resolvedFirmId,
         sku: part.sku,
         name: part.name,
         hsn_code: part.hsn_code || '8714',

@@ -890,11 +890,77 @@ async function createPurchase({ shopId, userId, firmId, payload, ipAddress, devi
       }
     }
 
+    // Cross-sync: record spare-part lines received under a cycle supplier purchase (idempotent)
+    const syncedSpareMovements = [];
+    const spareLines = Array.isArray(payload.spare_part_items) ? payload.spare_part_items : [];
+    const syncRefKey = String(payload.idempotency_key || purchaseId).trim();
+    for (let sIdx = 0; sIdx < spareLines.length; sIdx += 1) {
+      const spLine = spareLines[sIdx] || {};
+      const spId = spLine.spare_part_id;
+      const spQty = Number(spLine.qty || 0);
+      if (!spId || !Number.isInteger(spQty) || spQty <= 0) continue;
+      const partRes = await client.query(
+        `SELECT id, sku, unit_code, pack_qty FROM spare_parts WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
+        [spId, shopId]
+      );
+      if (partRes.rows.length === 0) continue;
+      const part = partRes.rows[0];
+      const spUnit = String(spLine.unit_code || part.unit_code || 'PC').trim().toUpperCase();
+      const addQty = spUnit === 'PR' && part.unit_code === 'PR' ? spQty * Number(part.pack_qty || 2) : spQty;
+      const movUuid = `purchase:${syncRefKey}:${part.id}:${sIdx}`;
+      const existingMov = await client.query(
+        `SELECT id FROM spare_part_movements WHERE movement_uuid = $1 LIMIT 1`,
+        [movUuid]
+      );
+      if (existingMov.rows.length > 0) continue;
+
+      const spHsn = spLine.hsn_code ? String(spLine.hsn_code).trim() : '';
+      const spGst = spLine.gst_rate !== undefined && spLine.gst_rate !== '' ? Math.max(0, Number(spLine.gst_rate)) : 0;
+      const spRate = spLine.purchase_price !== undefined ? Math.max(0, Number(spLine.purchase_price)) : 0;
+      const normRate =
+        spRate <= 0 ? 0 : part.unit_code === 'PR' && spUnit !== 'PR' ? spRate * Number(part.pack_qty || 2) : spRate;
+
+      await client.query(
+        `UPDATE spare_parts
+         SET stock_qty = stock_qty + $1,
+             purchase_price = CASE WHEN $2 > 0 THEN $2 ELSE purchase_price END,
+             hsn_code = COALESCE(NULLIF($3, ''), hsn_code),
+             gst_rate = CASE WHEN $4 > 0 THEN $4 ELSE gst_rate END,
+             supplier_id = COALESCE(supplier_id, $5::uuid),
+             firm_id = COALESCE(firm_id, $6::uuid),
+             updated_at = NOW()
+         WHERE id = $7 AND shop_id = $8`,
+        [addQty, normRate, spHsn, spGst, supplierId, resolvedFirmId, part.id, shopId]
+      );
+
+      const movIns = await client.query(
+        `INSERT INTO spare_part_movements (
+           id, movement_uuid, shop_id, firm_id, spare_part_id, delta_qty,
+           movement_type, reason, source_reference, actor_role
+         ) VALUES ($1,$2,$3,$4,$5,$6,'PURCHASE_IN',$7,$8,$9)
+         ON CONFLICT (movement_uuid) DO NOTHING
+         RETURNING id, movement_uuid, delta_qty, source_reference`,
+        [
+          crypto.randomUUID(),
+          movUuid,
+          shopId,
+          resolvedFirmId,
+          part.id,
+          addQty,
+          `Cycle Purchase ${internalPurNo}`,
+          internalPurNo,
+          access.isOwner ? 'OWNER' : 'EMPLOYEE',
+        ]
+      );
+      if (movIns.rows[0]) syncedSpareMovements.push(movIns.rows[0]);
+    }
+
     const fullPayload = {
       ...createdPurchase,
       items: insertedItems,
       transport: createdTransport,
       units: insertedUnits,
+      synced_spare_movements: syncedSpareMovements,
     };
 
     await enqueueSync(client, {

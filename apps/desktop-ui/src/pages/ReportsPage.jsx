@@ -142,7 +142,23 @@ function ReportsContent({ profile }) {
     }
   }
 
-  async function runAllShopOverview(overrideSearch = overviewSearch, overrideStatus = overviewStatus) {
+  function handleClearFilters() {
+    const fy = getDateRangePreset('FY');
+    setPreset('FY');
+    setFromDate(fy.from);
+    setToDate(fy.to);
+    setFirmId('');
+    setScope('SINGLE_SHOP');
+    setOverviewStatus('ALL');
+    setOverviewSearch('');
+    if (activeReport?.key === 'all-shop-cycle-overview') {
+      runAllShopOverview('', 'ALL', { fromDate: fy.from, toDate: fy.to, firmId: '', scope: 'SINGLE_SHOP' });
+    } else if (activeCat && activeReport) {
+      runReport(activeCat, activeReport, { fromDate: fy.from, toDate: fy.to, firmId: '', scope: 'SINGLE_SHOP' });
+    }
+  }
+
+  async function runAllShopOverview(overrideSearch = overviewSearch, overrideStatus = overviewStatus, overrideParams = {}) {
     setActiveCat('OVERVIEW');
     setActiveReport({
       key: 'all-shop-cycle-overview',
@@ -152,10 +168,10 @@ function ReportsContent({ profile }) {
     try {
       const { data } = await apiClient.get('/reports/all-shop-cycle-overview', {
         params: {
-          from_date: fromDate,
-          to_date: toDate,
-          firm_id: firmId || undefined,
-          scope,
+          from_date: overrideParams.fromDate ?? fromDate,
+          to_date: overrideParams.toDate ?? toDate,
+          firm_id: (overrideParams.firmId ?? firmId) || undefined,
+          scope: overrideParams.scope ?? scope,
           status: overrideStatus,
           search: overrideSearch || undefined,
         },
@@ -369,6 +385,15 @@ function ReportsContent({ profile }) {
             <option value="ALL_SHOPS">{t.allShops}</option>
           </select>
 
+          {(preset !== 'FY' || firmId || scope !== 'SINGLE_SHOP' || overviewStatus !== 'ALL' || overviewSearch) && (
+            <button
+              type="button"
+              onClick={handleClearFilters}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              Clear Filter
+            </button>
+          )}
           {activeReport && (
             <button
               type="button"
@@ -657,6 +682,19 @@ function ReportsContent({ profile }) {
                   >
                     Search
                   </button>
+                  {(overviewSearch || overviewStatus !== 'ALL') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOverviewSearch('');
+                        setOverviewStatus('ALL');
+                        runAllShopOverview('', 'ALL');
+                      }}
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      Clear Filter
+                    </button>
+                  )}
                 </form>
               </div>
             </div>

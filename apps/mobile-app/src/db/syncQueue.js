@@ -60,3 +60,16 @@ export async function resetFailedItemToPending(clientTxId) {
     [new Date().toISOString(), clientTxId]
   );
 }
+
+export async function updateSyncItemPayload(clientTxId, nextPayload) {
+  const db = await getDb();
+  await db.runAsync(
+    `UPDATE pending_sync SET payload_json = ?, status = 'PENDING', last_error = NULL, updated_at = ? WHERE client_tx_id = ?`,
+    [JSON.stringify(nextPayload), new Date().toISOString(), clientTxId]
+  );
+}
+
+export async function deleteSyncItem(clientTxId) {
+  const db = await getDb();
+  await db.runAsync(`DELETE FROM pending_sync WHERE client_tx_id = ?`, [clientTxId]);
+}

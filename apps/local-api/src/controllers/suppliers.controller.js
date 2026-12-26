@@ -56,7 +56,8 @@ async function canViewCost(client, user) {
 // ----------------------------------------------------------------------------
 
 async function listSuppliers(req, res) {
-  const { shop_id: shopId } = req.user;
+  const { shop_id: shopId, firm_id: tokenFirmId } = req.user;
+  const firmId = req.query.firm_id || tokenFirmId || null;
   const search = String(req.query.search || '').trim();
   const typeFilter = String(req.query.type || '').trim().toUpperCase();
   const validScopeFilter = ['CYCLE', 'SPARE_PARTS', 'BOTH'].includes(typeFilter) ? typeFilter : '';
@@ -76,6 +77,7 @@ async function listSuppliers(req, res) {
            GROUP BY supplier_id
          ) ov ON ov.supplier_id = s.id
          WHERE s.shop_id = $1
+           AND ($4::uuid IS NULL OR s.firm_id = $4::uuid OR s.firm_id IS NULL)
            AND (
              $2 = ''
              OR s.name ILIKE '%' || $2 || '%'
@@ -90,7 +92,7 @@ async function listSuppliers(req, res) {
              OR ($3 IN ('CYCLE', 'SPARE_PARTS') AND COALESCE(s.supply_scope, 'CYCLE') IN ($3, 'BOTH'))
            )
          ORDER BY s.is_active DESC, s.name ASC, s.branch_name ASC`,
-        [shopId, search, validScopeFilter]
+        [shopId, search, validScopeFilter, firmId]
       );
       return r.rows;
     });
@@ -162,16 +164,17 @@ async function createSupplier(req, res) {
 
   try {
     const supplier = await withShopRls(shopId, async (client) => {
+      const firmId = await resolveActiveFirmId(client, shopId, tokenFirmId);
       const r = await client.query(
         `INSERT INTO suppliers (
-           id, shop_id, parent_supplier_id, name, supplier_name, branch_name, supplier_type, supply_scope,
+           id, shop_id, firm_id, parent_supplier_id, name, supplier_name, branch_name, supplier_type, supply_scope,
            gstin, pan, msme_udyam_no, state, city,
            phone, mobile, email, address, credit_days,
            bank_name, account_no, ifsc_code, upi_id, bank_details_json,
            opening_balance, current_balance, is_active
          )
          VALUES (
-           $1, $2, $3, $4, $4, $5, $6, $22,
+           $1, $2, $23, $3, $4, $4, $5, $6, $22,
            $7, $8, $9, $10, $11,
            $12, $12, $13, $14, $15,
            $16, $17, $18, $19, $21::jsonb,
@@ -185,22 +188,23 @@ async function createSupplier(req, res) {
           cleanName,
           norm.branch_name,
           normalizedType,
-          cleanGstin,
-          String(pan || '').trim().toUpperCase() || cleanGstin.slice(2, 12),
-          norm.msme_udyam_no,
+          cleanGstin || null,
+          String(pan || '').trim().toUpperCase() || (cleanGstin ? cleanGstin.slice(2, 12) : ''),
+          norm.msme_udyam_no || null,
           norm.state,
           norm.city,
           cleanPhone,
           String(email || '').trim() || null,
           norm.address,
           norm.credit_days,
-          cleanBank.bank_name,
-          cleanBank.account_no,
-          cleanBank.ifsc_code,
-          cleanBank.upi_id,
+          cleanBank.bank_name || null,
+          cleanBank.account_no || null,
+          cleanBank.ifsc_code || null,
+          cleanBank.upi_id || null,
           openBal.toFixed(2),
           JSON.stringify(cleanBank),
           supplyScope,
+          firmId,
         ]
       );
 

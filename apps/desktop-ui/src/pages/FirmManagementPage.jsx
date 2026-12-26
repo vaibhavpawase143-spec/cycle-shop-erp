@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
 import apiClient from '../api/client';
+import SearchableBankSelect from '../components/common/SearchableBankSelect';
 import { useLanguage } from '../i18n/LanguageContext';
 import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
 
@@ -432,12 +433,9 @@ function FirmManagementContent({ activeFirm, reloadProfile }) {
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Bank Name")}</label>
-                  <input
-                    type="text"
+                  <SearchableBankSelect
                     value={configForm.bank_name}
-                    onChange={(e) => setConfigForm({ ...configForm, bank_name: e.target.value })}
-                    placeholder={tr("e.g. HDFC Bank")}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#0F3D91] focus:outline-none"
+                    onChange={(val) => setConfigForm({ ...configForm, bank_name: val })}
                   />
                 </div>
                 <div>

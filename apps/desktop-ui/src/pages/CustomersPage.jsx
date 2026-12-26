@@ -14,6 +14,7 @@ import {
 import AppShell from '../components/AppShell';
 import BulkImportWizardModal from '../components/BulkImportWizardModal';
 import apiClient from '../api/client';
+import SearchableStateSelect from '../components/common/SearchableStateSelect';
 import { emptyIfZero, sanitizeNumericInput } from '../utils/numericInput';
 import { useLanguage } from '../i18n/LanguageContext';
 import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
@@ -336,8 +337,8 @@ function CustomersContent({ activeShop }) {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Left Panel */}
         <div className="lg:col-span-4 bg-white rounded-xl border border-slate-200 overflow-hidden">
-          <div className="p-3 border-b border-slate-200">
-            <div className="relative">
+          <div className="p-3 border-b border-slate-200 flex items-center gap-2">
+            <div className="relative flex-1">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
@@ -350,6 +351,18 @@ function CustomersContent({ activeShop }) {
                 className="w-full rounded-lg border border-slate-300 pl-9 pr-3 py-2 text-xs"
               />
             </div>
+            {search && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch('');
+                  loadCustomers('');
+                }}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 shrink-0 cursor-pointer"
+              >
+                Clear Filter
+              </button>
+            )}
           </div>
 
           <div className="divide-y divide-slate-100 max-h-[600px] overflow-y-auto">
@@ -501,6 +514,13 @@ function CustomersContent({ activeShop }) {
                         value={profileForm.village_city || ''}
                         onChange={(e) => setProfileForm({ ...profileForm, village_city: e.target.value })}
                         className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">{language === 'mr' ? 'राज्य' : 'State'}</label>
+                      <SearchableStateSelect
+                        value={profileForm.state || ''}
+                        onChange={(stateName) => setProfileForm({ ...profileForm, state: stateName })}
                       />
                     </div>
                     <div>
@@ -742,6 +762,13 @@ function CustomersContent({ activeShop }) {
                       className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                     />
                   </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">{tr("State")}</label>
+                  <SearchableStateSelect
+                    value={newCust.state}
+                    onChange={(stateName) => setNewCust({ ...newCust, state: stateName })}
+                  />
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>

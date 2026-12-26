@@ -52,7 +52,8 @@ async function resolveDefaultFirmId(client, shopId, tokenFirmId) {
 // ----------------------------------------------------------------------------
 
 async function getAvailableStock(req, res) {
-  const { shop_id: shopId } = req.user;
+  const { shop_id: shopId, firm_id: tokenFirmId } = req.user;
+  const firmId = req.query.firm_id || tokenFirmId || null;
   try {
     const data = await withShopRls(shopId, async (client) => {
       const showCost = await canViewCost(client, req.user);
@@ -82,11 +83,11 @@ async function getAvailableStock(req, res) {
          JOIN cycle_models m ON m.id = v.model_id
          LEFT JOIN brands b ON b.id = m.brand_id
          LEFT JOIN categories c ON c.id = m.category_id
-         LEFT JOIN cycle_units cu ON cu.variant_id = v.id AND cu.shop_id = $1 AND UPPER(COALESCE(cu.status, 'AVAILABLE')) IN ('AVAILABLE', 'IN_STOCK')
+         LEFT JOIN cycle_units cu ON cu.variant_id = v.id AND cu.shop_id = $1 AND ($2::uuid IS NULL OR cu.firm_id = $2::uuid) AND UPPER(COALESCE(cu.status, 'AVAILABLE')) IN ('AVAILABLE', 'IN_STOCK')
          WHERE v.shop_id = $1 AND v.is_active = TRUE
          GROUP BY v.id, m.id, b.name, c.name
          ORDER BY available_count DESC, m.name ASC`,
-        [shopId]
+        [shopId, firmId]
       );
 
       let totalAvailablePcs = 0;
@@ -219,6 +220,11 @@ async function listUnits(req, res) {
            AND (
              $4 = ''
              OR cu.frame_number ILIKE '%' || $4 || '%'
+             OR COALESCE(m.name, '') ILIKE '%' || $4 || '%'
+             OR COALESCE(b.name, '') ILIKE '%' || $4 || '%'
+             OR COALESCE(v.sku_code, v.sku, '') ILIKE '%' || $4 || '%'
+             OR COALESCE(v.size, v.wheel_size, '') ILIKE '%' || $4 || '%'
+             OR COALESCE(v.color, '') ILIKE '%' || $4 || '%'
              OR COALESCE(cu.battery_no, cu.battery_serial, '') ILIKE '%' || $4 || '%'
              OR COALESCE(cu.motor_no, cu.motor_serial, '') ILIKE '%' || $4 || '%'
              OR COALESCE(cu.charger_no, cu.charger_serial, '') ILIKE '%' || $4 || '%'
@@ -1967,7 +1973,8 @@ async function getUnitByFrame(req, res) {
                 COALESCE(v.size, v.wheel_size, m.variant_size) AS size,
                 COALESCE(v.color, m.variant_color) AS color,
                 COALESCE(v.sku_code, v.sku) AS sku_code,
-                v.default_gst_rate AS gst_rate,
+                COALESCE(m.gst_rate, v.default_gst_rate, 5.00) AS gst_rate,
+                FALSE AS tax_inclusive,
                 v.bulk_qty,
                 m.id AS model_id,
                 m.name AS model_name,

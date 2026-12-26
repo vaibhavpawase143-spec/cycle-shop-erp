@@ -8,6 +8,8 @@ import { getCachedCounts, listCachedUnits } from '../../src/db/sqlite';
 import { onSyncComplete, runFullSync } from '../../src/sync/syncEngine';
 import { setScanCallback } from '../../src/utils/scanBus';
 import { showToast } from '../../src/components/Toast';
+import ModuleSwitch from '../../src/components/ModuleSwitch';
+import SparePartsStocktakePanel from '../../src/components/spareParts/SparePartsStocktakePanel';
 import FrameCard from '../../src/components/FrameCard';
 import { AnimatedPressable, EmptyState, FadeInView, SkeletonCard } from '../../src/components/AnimatedUI';
 import { COLORS, MAX_FONT_SCALE, RADIUS, SHADOW, SPACING } from '../../src/theme';
@@ -15,6 +17,7 @@ import { COLORS, MAX_FONT_SCALE, RADIUS, SHADOW, SPACING } from '../../src/theme
 export default function EmployeeStockCheckScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const [mode, setMode] = useState('CYCLES'); // 'CYCLES' | 'SPARE'
   const [search, setSearch] = useState('');
   const [units, setUnits] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -72,6 +75,19 @@ export default function EmployeeStockCheckScreen() {
   return (
     <View style={styles.screen}>
       <StatusBar style="light" />
+      <View style={{ paddingHorizontal: SPACING.screenH, paddingTop: SPACING.md, paddingBottom: SPACING.xs }}>
+        <ModuleSwitch
+          value={mode}
+          onChange={setMode}
+          secondLabel="Spare Stocktake"
+          secondIcon="clipboard-outline"
+        />
+      </View>
+
+      {mode === 'SPARE' ? (
+        <SparePartsStocktakePanel isOwner={false} />
+      ) : (
+      <>
       <FadeInView duration={220} distance={6} style={styles.headerBlock}>
         <View style={styles.topRow}>
           <View style={[styles.searchWrap, SHADOW]}>
@@ -148,6 +164,8 @@ export default function EmployeeStockCheckScreen() {
             />
           }
         />
+      )}
+      </>
       )}
     </View>
   );

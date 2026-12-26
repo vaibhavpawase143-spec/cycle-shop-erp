@@ -4,6 +4,7 @@ const { withShopRls } = require('../middleware/authRls');
 const { JWT_SECRET } = require('../utils/jwtConfig');
 
 const GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const STATE_CODE_MAP = {
   'Andhra Pradesh': '37',
@@ -396,6 +397,9 @@ async function switchFirm(req, res) {
   if (!firmId) {
     return res.status(400).json({ error: 'firm_id is required' });
   }
+  if (!UUID_REGEX.test(firmId)) {
+    return res.status(400).json({ error: 'Invalid firm_id format' });
+  }
 
   try {
     const firm = await withShopRls(shopId, async (client) => {
@@ -412,6 +416,9 @@ async function switchFirm(req, res) {
 
     if (!firm) {
       return res.status(403).json({ error: 'Firm is not mapped to the active shop' });
+    }
+    if (firm.is_active === false) {
+      return res.status(403).json({ error: 'Selected firm is inactive' });
     }
 
     const token = signAuthToken({

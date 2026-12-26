@@ -119,6 +119,8 @@ function PosBillingContent({ activeShop, profile }) {
   const [spareResults, setSpareResults] = useState([]);
   const [spareShowAll, setSpareShowAll] = useState(false);
   const [spareLoading, setSpareLoading] = useState(false);
+  const [cycleTypeahead, setCycleTypeahead] = useState([]);
+  const [cycleTypeaheadOpen, setCycleTypeaheadOpen] = useState(false);
   const [spareCart, setSpareCart] = useState([]);
   const [sparePlanBlocked, setSparePlanBlocked] = useState('');
   const [spareSaving, setSpareSaving] = useState(false);
@@ -716,24 +718,14 @@ function PosBillingContent({ activeShop, profile }) {
         message: `${exact.brand_name || ''} ${exact.model_name || ''} (${exact.frame_number})`.trim(),
       });
     } else {
-      try {
-        const spRes = await apiClient.get('/spare-parts', { params: { search: trimmed } });
-        const spList = Array.isArray(spRes.data?.items) ? spRes.data.items : [];
-        if (spList.length > 0) {
-          setSpareResults(spList);
-          setSpareSearch(trimmed);
-          setPosItemTab('SPARE_PARTS');
-          setFrameQuery('');
-          setError('');
-          pushToast({
-            type: 'info',
-            title: 'Switched to Spare Parts',
-            message: `Found ${spList[0].name} (${spList[0].sku}) in Spare Parts.`,
-          });
-          return;
-        }
-      } catch {
-        // ignore if spare parts disabled or unavailable
+      const partialMatches = extractUnitsList(
+        await apiClient.get('/sales/available-units', { params: { q: trimmed } }).then((r) => r.data).catch(() => ({}))
+      );
+      if (partialMatches.length > 0 && !/^CP\|/i.test(trimmed)) {
+        setCycleTypeahead(partialMatches.slice(0, 8));
+        setCycleTypeaheadOpen(true);
+        setError('');
+        return;
       }
       let msg = `Frame number "${q}" is already SOLD, not available, or belongs to another shop.`;
       try {
@@ -786,6 +778,8 @@ function PosBillingContent({ activeShop, profile }) {
           spare_part_id: part.id,
           sku: part.sku,
           name: part.name,
+          hsn_code: part.hsn_code || '8714',
+          supplier_id: part.supplier_id || null,
           unit_code: part.unit_code || 'PC',
           unit_mode: part.unit_code || 'PC',
           qty: 1,
@@ -804,10 +798,12 @@ function PosBillingContent({ activeShop, profile }) {
       return;
     }
     const mobileVal = String(
-      customerMode === 'existing'
-        ? selectedCustomer?.mobile || selectedCustomer?.phone || ''
-        : newCustomer.mobile || editCustomerDetails.customer_mobile || ''
-    ).trim();
+      selectedCustomer?.mobile ||
+        selectedCustomer?.phone ||
+        newCustomer.mobile ||
+        editCustomerDetails.customer_mobile ||
+        ''
+    ).replace(/\D/g, '');
     if (!/^[6-9]\d{9}$/.test(mobileVal) || mobileVal === '0000000000') {
       setError('Valid 10-digit Indian customer mobile number is compulsory for saving a bill.');
       return;
@@ -817,6 +813,7 @@ function PosBillingContent({ activeShop, profile }) {
         ? selectedCustomer?.full_name || selectedCustomer?.name || ''
         : newCustomer.full_name || editCustomerDetails.customer_name || '';
 
+    setSubmitting(true);
     setSpareSaving(true);
     try {
       const idempKey =
@@ -827,6 +824,7 @@ function PosBillingContent({ activeShop, profile }) {
         customer_mobile: mobileVal,
         customer_name: custName || undefined,
         billing_mode: billingMode,
+        place_of_supply: targetState,
         discount_type: discountType,
         discount_value: Number(discountValue) || 0,
         additional_charges: Number(additionalCharges) || 0,
@@ -835,7 +833,9 @@ function PosBillingContent({ activeShop, profile }) {
         split_payments: {
           cash_amount: Number(splitPayments.cash_amount) || 0,
           upi_amount: Number(splitPayments.upi_amount) || 0,
+          upi_account_id: splitPayments.upi_account_id || undefined,
           bank_amount: Number(splitPayments.bank_amount) || 0,
+          bank_account_id: splitPayments.bank_account_id || undefined,
           card_amount: Number(splitPayments.card_amount) || 0,
         },
         idempotency_key: idempKey,
@@ -844,6 +844,7 @@ function PosBillingContent({ activeShop, profile }) {
           qty: Number(it.qty || 1),
           unit_mode: it.unit_mode,
           selling_price: Number(it.selling_price || 0),
+          hsn_code: it.hsn_code || '8714',
           gst_rate: billingMode === 'GST' ? Number(it.gst_rate || 0) : 0,
         })),
       });
@@ -852,23 +853,38 @@ function PosBillingContent({ activeShop, profile }) {
         title: 'Spare Parts Bill Saved',
         message: `Invoice ${data?.invoice?.invoice_no || ''} created.`,
       });
-      setSpareCart([]);
       if (data?.invoice?.id) {
         try {
           const fullRes = await apiClient.get(`/sales/invoices/${data.invoice.id}`);
           if (fullRes?.data?.invoice) {
-            setPrintInvoice(fullRes.data.invoice);
+            setCreatedInvoice(fullRes.data.invoice);
             setPrintOpen(true);
           }
         } catch {
           // fallback: toast already shown
         }
       }
-      await searchSpareParts(spareSearch);
+      setSpareCart([]);
+      setPaymentAutoSynced(true);
+      setSplitPayments((sp) => ({ ...sp, cash_amount: '', upi_amount: '', bank_amount: '', card_amount: '' }));
+      setDiscountValue('');
+      setAdditionalCharges('');
+      setRoundOff('');
+      setAdvanceAdjusted('');
+      setCustomFieldValues({});
+      setSelectedCustomer(null);
+      setCustomerMode('walkin');
+      setShowCustomerAddress(false);
+      setNewCustomer({ full_name: '', mobile: '', address: '', pincode: '', city: '', state: shopState, gstin: '' });
+      setCustomerQuery('');
+      emitDataUpdated('sales');
+      emitDataUpdated('stock');
+      await Promise.all([searchSpareParts(spareSearch), loadBillingContext(invoiceType)]);
     } catch (err) {
       setError(err?.response?.data?.error || 'Failed to save spare parts bill');
     } finally {
       setSpareSaving(false);
+      setSubmitting(false);
     }
   }
 
@@ -947,7 +963,8 @@ function PosBillingContent({ activeShop, profile }) {
   );
 
   // Live billing totals (Cycle cart or Spare Parts cart)
-  const isSparePartsMode = posItemTab === 'SPARE_PARTS' || (spareCart.length > 0 && activeRows.length === 0);
+  const isSparePartsMode = spareCart.length > 0 && (posItemTab === 'SPARE_PARTS' || activeRows.length === 0);
+  const hasBillItems = isSparePartsMode ? spareCart.length > 0 : activeRows.length > 0;
   let subtotal = 0;
   let itemDiscounts = 0;
   let rawGst = 0;
@@ -1227,8 +1244,12 @@ function PosBillingContent({ activeShop, profile }) {
   }
 
   async function handleSaveEstimation() {
-    if (activeRows.length === 0) {
-      setError('Enter at least one cycle selling price or select a cycle from stock');
+    if (!hasBillItems) {
+      setError(
+        isSparePartsMode
+          ? 'Add at least one spare part to save an estimation.'
+          : 'Enter at least one cycle selling price or select a cycle from stock'
+      );
       return;
     }
     setSubmitting(true);
@@ -1239,27 +1260,36 @@ function PosBillingContent({ activeShop, profile }) {
           ? selectedCustomer?.full_name || 'Customer'
           : customerMode === 'new'
           ? newCustomer.full_name || 'Customer'
-          : 'Customer';
+          : newCustomer.full_name || 'Customer';
       const custMobile =
         customerMode === 'existing'
           ? selectedCustomer?.mobile || ''
-          : customerMode === 'new'
-          ? newCustomer.mobile || ''
-          : '';
+          : newCustomer.mobile || '';
       const estPayload = {
         customer_id: customerMode === 'existing' ? selectedCustomer?.id : undefined,
         customer_name: custName,
         customer_mobile: custMobile,
         discount_amount: Number(itemDiscounts + billDisc || 0),
-        items: activeRows.map((row) => ({
-          unit_id: row.cycle_unit_id || undefined,
-          description: [row.brand_name, row.model_name].filter(Boolean).join(' ') || row.model_name || 'Cycle',
-          frame_number: row.frame_number || undefined,
-          qty: invoiceType === 'WHOLESALE' ? Math.max(1, parseInt(row.qty, 10) || 1) : 1,
-          unit_price: Number(row.selling_price || 0),
-          discount: Number(row.item_discount || 0),
-          gst_rate: Number(row.gst_rate ?? 5),
-        })),
+        items: isSparePartsMode
+          ? spareCart.map((sp) => ({
+              description: `${sp.name}${sp.sku ? ` (${sp.sku})` : ''} [${sp.unit_mode || 'PC'}]`,
+              hsn_code: sp.hsn_code || '8714',
+              frame_number: sp.sku || undefined,
+              qty: Math.max(1, parseInt(sp.qty, 10) || 1),
+              unit_price: Number(sp.selling_price || 0),
+              discount: 0,
+              gst_rate: billingMode === 'GST' ? Number(sp.gst_rate ?? 0) : 0,
+            }))
+          : activeRows.map((row) => ({
+              unit_id: row.cycle_unit_id || undefined,
+              description: [row.brand_name, row.model_name].filter(Boolean).join(' ') || row.model_name || 'Cycle',
+              hsn_code: row.hsn_code || '87120010',
+              frame_number: row.frame_number || undefined,
+              qty: invoiceType === 'WHOLESALE' ? Math.max(1, parseInt(row.qty, 10) || 1) : 1,
+              unit_price: Number(row.selling_price || 0),
+              discount: Number(row.item_discount || 0),
+              gst_rate: billingMode === 'GST' ? Number(row.gst_rate ?? 5) : 0,
+            })),
       };
       const { data } = await apiClient.post('/sales/estimations', estPayload);
       setCreatedEstimate(data.estimation);
@@ -1273,6 +1303,8 @@ function PosBillingContent({ activeShop, profile }) {
   function resetBillEntries() {
     setConfirmClearBill(false);
     setCart([createEmptyManualRow(billingMode)]);
+    setSpareCart([]);
+    setSpareSearch('');
     setSelectedCustomer(null);
     setCustomerMode('walkin');
     setCustomerQuery('');
@@ -1296,7 +1328,7 @@ function PosBillingContent({ activeShop, profile }) {
   }
 
   function handleNewBill() {
-    if (activeRows.length > 0 && !confirmClearBill) {
+    if ((activeRows.length > 0 || spareCart.length > 0) && !confirmClearBill) {
       setConfirmClearBill(true);
       return;
     }
@@ -1971,6 +2003,18 @@ function PosBillingContent({ activeShop, profile }) {
                   >
                     Search
                   </button>
+                  {spareSearch && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSpareSearch('');
+                        searchSpareParts('');
+                      }}
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      Clear Filter
+                    </button>
+                  )}
                 </div>
 
                 {sparePlanBlocked && (
@@ -2024,9 +2068,11 @@ function PosBillingContent({ activeShop, profile }) {
                       <thead className="bg-slate-50 border-b text-slate-600">
                         <tr>
                           <th className="text-left p-2">Spare Part</th>
+                          <th className="text-left p-2">HSN</th>
                           <th className="text-left p-2">Unit</th>
                           <th className="text-right p-2">Qty</th>
                           <th className="text-right p-2">Rate ₹</th>
+                          <th className="text-right p-2">GST %</th>
                           <th className="text-right p-2">Total</th>
                           <th className="p-2"></th>
                         </tr>
@@ -2035,6 +2081,7 @@ function PosBillingContent({ activeShop, profile }) {
                         {spareCart.map((it, idx) => (
                           <tr key={it.spare_part_id} className="border-b last:border-0">
                             <td className="p-2 font-medium">{it.name} <span className="text-slate-400">({it.sku})</span></td>
+                            <td className="p-2 font-mono text-[11px] text-slate-600">{it.hsn_code || '8714'}</td>
                             <td className="p-2">
                               <select
                                 value={it.unit_mode}
@@ -2070,6 +2117,9 @@ function PosBillingContent({ activeShop, profile }) {
                                 className="w-20 border rounded px-1.5 py-1 text-right"
                               />
                             </td>
+                            <td className="p-2 text-right tabular-nums text-slate-600">
+                              {billingMode === 'GST' ? `${Number(it.gst_rate || 0)}%` : '0%'}
+                            </td>
                             <td className="p-2 text-right font-semibold">{formatINR(Number(it.qty) * Number(it.selling_price))}</td>
                             <td className="p-2 text-right">
                               <button type="button" onClick={() => setSpareCart((prev) => prev.filter((_, i) => i !== idx))} className="text-red-500 cursor-pointer">
@@ -2080,18 +2130,13 @@ function PosBillingContent({ activeShop, profile }) {
                         ))}
                       </tbody>
                     </table>
-                    <div className="p-2.5 bg-slate-50 border-t flex items-center justify-between">
-                      <span className="text-xs font-bold text-slate-800">
-                        Total: {formatINR(spareCart.reduce((s, it) => s + Number(it.qty) * Number(it.selling_price), 0))}
+                    <div className="px-3 py-2 bg-blue-50/60 border-t flex items-center justify-between text-[11px] text-slate-700">
+                      <span className="font-semibold">
+                        {spareCart.length} item(s) · Taxable Subtotal: {formatINR(spareCart.reduce((s, it) => s + Number(it.qty) * Number(it.selling_price), 0))}
                       </span>
-                      <button
-                        type="button"
-                        disabled={spareSaving}
-                        onClick={handleSaveSparePartsSale}
-                        className="rounded-lg bg-[#0F3D91] px-4 py-1.5 text-xs font-semibold text-white disabled:opacity-50 cursor-pointer"
-                      >
-                        {spareSaving ? 'Saving...' : 'Save Spare Parts Bill'}
-                      </button>
+                      <span className="text-[#0F3D91] font-semibold">
+                        Use Bill Summary &amp; Split Payment → Preview / F8 / F4
+                      </span>
                     </div>
                   </div>
                 )}
@@ -2102,29 +2147,93 @@ function PosBillingContent({ activeShop, profile }) {
             <>
 
             {/* Instant QR / Barcode Scan Bar */}
-            <div className="px-4 py-2.5 bg-blue-50/60 border-b border-slate-200 flex flex-wrap items-center gap-2">
+            <div className="relative px-4 py-2.5 bg-blue-50/60 border-b border-slate-200 flex flex-wrap items-center gap-2">
               <QrCode className="w-4 h-4 text-[#0F3D91] shrink-0" />
-              <input
-                type="text"
-                value={frameQuery}
-                onChange={(e) => setFrameQuery(e.target.value)}
-                onKeyDown={handleBarcodeEnter}
-                onPaste={(e) => {
-                  const pasted = e.clipboardData?.getData('text') || '';
-                  if (/^CP\|/i.test(pasted.trim())) {
-                    e.preventDefault();
-                    setFrameQuery(pasted.trim());
-                    resolveScannedQrOrFrame(pasted.trim());
+              <div className="relative flex-1 min-w-[220px]">
+                <input
+                  type="text"
+                  value={frameQuery}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setFrameQuery(val);
+                    setError('');
+                    const qClean = val.trim().toLowerCase();
+                    if (!qClean || /^cp\|/i.test(qClean)) {
+                      setCycleTypeahead([]);
+                      setCycleTypeaheadOpen(false);
+                      return;
+                    }
+                    const matches = availableUnits.filter((u) => {
+                      const hay = [u.brand_name, u.model_name, u.sku, u.size, u.color, u.frame_number]
+                        .filter(Boolean)
+                        .join(' ')
+                        .toLowerCase();
+                      return hay.includes(qClean);
+                    });
+                    setCycleTypeahead(matches.slice(0, 8));
+                    setCycleTypeaheadOpen(true);
+                  }}
+                  onBlur={() => setTimeout(() => setCycleTypeaheadOpen(false), 180)}
+                  onKeyDown={handleBarcodeEnter}
+                  onPaste={(e) => {
+                    const pasted = e.clipboardData?.getData('text') || '';
+                    if (/^CP\|/i.test(pasted.trim())) {
+                      e.preventDefault();
+                      setFrameQuery(pasted.trim());
+                      setCycleTypeaheadOpen(false);
+                      resolveScannedQrOrFrame(pasted.trim());
+                    }
+                  }}
+                  placeholder={
+                    language === 'mr'
+                      ? 'QR कोड स्कॅन करा (CP|SHOP|FRAME) किंवा मॉडेल / फ्रेम नं. टाइप करा...'
+                      : 'Scan QR (CP|SHOP|FRAME) or type Model / Brand / SKU / Frame No...'
                   }
-                }}
-                placeholder={
-                  language === 'mr'
-                    ? 'QR कोड स्कॅन करा (CP|SHOP|FRAME) किंवा फ्रेम नं. टाइप करून Enter दाबा...'
-                    : 'Scan QR sticker (CP|SHOP|FRAME) or type Frame No. & press Enter...'
-                }
-                aria-label="QR or Frame Scanner"
-                className="flex-1 min-w-[220px] rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-mono focus:border-[#0F3D91] focus:outline-none"
-              />
+                  aria-label="QR or Frame Scanner"
+                  className="w-full rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-mono focus:border-[#0F3D91] focus:outline-none"
+                />
+                {cycleTypeaheadOpen && cycleTypeahead.length > 0 && (
+                  <div className="absolute left-0 right-0 z-40 mt-1 rounded-lg border border-slate-200 bg-white shadow-lg max-h-60 overflow-y-auto divide-y divide-slate-100">
+                    {cycleTypeahead.map((u) => (
+                      <button
+                        key={u.id}
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          addUnitToCart(u);
+                          setFrameQuery('');
+                          setCycleTypeahead([]);
+                          setCycleTypeaheadOpen(false);
+                        }}
+                        className="w-full text-left px-3 py-2 text-xs hover:bg-blue-50 flex items-center justify-between cursor-pointer"
+                      >
+                        <div>
+                          <div className="font-semibold text-slate-900">
+                            {u.brand_name ? `${u.brand_name} ` : ''}{u.model_name}
+                            <span className="ml-1 text-slate-500 font-normal">({u.size} / {u.color})</span>
+                          </div>
+                          <div className="text-[10px] font-mono text-[#0F3D91]">{u.frame_number}{u.sku ? ` · ${u.sku}` : ''}</div>
+                        </div>
+                        <span className="font-bold text-slate-900">{formatINR(u.selling_price || u.mrp)}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              {frameQuery && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFrameQuery('');
+                    setCycleTypeahead([]);
+                    setCycleTypeaheadOpen(false);
+                    setError('');
+                  }}
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  Clear Filter
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => resolveScannedQrOrFrame(frameQuery)}
@@ -3023,7 +3132,7 @@ function PosBillingContent({ activeShop, profile }) {
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  disabled={activeRows.length === 0}
+                  disabled={!hasBillItems}
                   onClick={() => setDraftPreviewOpen(true)}
                   className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#0F3D91] text-[#0F3D91] py-2.5 px-2 text-xs font-bold whitespace-nowrap hover:bg-blue-50 disabled:opacity-40 cursor-pointer"
                 >
@@ -3031,7 +3140,7 @@ function PosBillingContent({ activeShop, profile }) {
                 </button>
                 <button
                   type="button"
-                  disabled={submitting || activeRows.length === 0}
+                  disabled={submitting || !hasBillItems}
                   onClick={handleSaveEstimation}
                   className="inline-flex items-center justify-center rounded-xl border border-indigo-300 bg-indigo-50 text-indigo-800 py-2.5 px-2 text-xs font-bold whitespace-nowrap hover:bg-indigo-100 disabled:opacity-40 cursor-pointer"
                 >
@@ -3041,7 +3150,7 @@ function PosBillingContent({ activeShop, profile }) {
               <button
                 type="submit"
                 data-pos-nav="true"
-                disabled={submitting || activeRows.length === 0}
+                disabled={submitting || !hasBillItems}
                 className="w-full rounded-xl bg-[#0F3D91] py-2.5 px-3 text-xs font-bold text-white whitespace-nowrap hover:bg-[#0c3176] disabled:opacity-50 cursor-pointer"
               >
                 {submitting
@@ -3147,7 +3256,31 @@ function PosBillingContent({ activeShop, profile }) {
                   Number(splitPayments.upi_amount) > 0 && { id: 'du', payment_mode: 'UPI', amount: Number(splitPayments.upi_amount) },
                   Number(splitPayments.bank_amount) > 0 && { id: 'db', payment_mode: 'BANK', amount: Number(splitPayments.bank_amount) },
                 ].filter(Boolean),
-                items: activeRows.map((c, rIdx) => {
+                items: isSparePartsMode
+                  ? spareCart.map((sp, rIdx) => {
+                      const rowQty = Math.max(1, parseInt(sp.qty, 10) || 1);
+                      const rate = Math.max(0, Number(sp.selling_price) || 0);
+                      const net = rate * rowQty;
+                      const gstPct = billingMode === 'GST' ? Math.max(0, Number(sp.gst_rate) || 0) : 0;
+                      const gstAmt = (net * gstPct) / 100;
+                      return {
+                        id: sp.spare_part_id || rIdx,
+                        brand_name: 'Spare Part',
+                        model_name: sp.name || sp.sku || 'Spare Part',
+                        size: sp.unit_mode || 'PC',
+                        color: '',
+                        hsn_code: sp.hsn_code || '8714',
+                        frame_number_snapshot: sp.sku || '',
+                        mrp: rate,
+                        qty: rowQty,
+                        selling_price: rate,
+                        item_discount: 0,
+                        gst_rate: gstPct,
+                        gst_amount: gstAmt,
+                        line_total: net + gstAmt,
+                      };
+                    })
+                  : activeRows.map((c, rIdx) => {
                   const sp = Math.max(0, Number(c.selling_price) || 0);
                   const idisc = Math.min(sp, Math.max(0, Number(c.item_discount) || 0));
                   const net = sp - idisc;

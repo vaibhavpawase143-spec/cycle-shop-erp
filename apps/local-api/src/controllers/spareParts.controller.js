@@ -13,6 +13,7 @@ async function listSpareParts(req, res) {
   try {
     const items = await sparePartsService.listSpareParts({
       shopId: req.user.shop_id,
+      firmId: req.query.firm_id || req.user.firm_id || null,
       role: req.user.role,
       search: req.query.search,
     });
@@ -26,6 +27,7 @@ async function createSparePart(req, res) {
   try {
     const item = await sparePartsService.createSparePart({
       shopId: req.user.shop_id,
+      firmId: req.user.firm_id || null,
       role: req.user.role,
       payload: req.body,
     });
@@ -43,6 +45,7 @@ async function updateSparePart(req, res) {
   try {
     const item = await sparePartsService.updateSparePart({
       shopId: req.user.shop_id,
+      firmId: req.user.firm_id || null,
       role: req.user.role,
       sparePartId: id,
       payload: req.body,

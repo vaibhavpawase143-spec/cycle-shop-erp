@@ -1,7 +1,7 @@
 import { Share } from 'react-native';
 import * as Linking from 'expo-linking';
-import * as Print from 'expo-print';
-import * as Sharing from 'expo-sharing';
+import { buildBillHtml } from '../printing/billTemplate';
+import { printBill, shareBillPdf } from '../printing/printService';
 
 export function formatINR(amount) {
   const num = Number(amount || 0);
@@ -130,51 +130,16 @@ export async function shareReceiptWhatsApp({ phone, ...receiptProps }) {
   await Linking.openURL(url);
 }
 
-export async function shareReceiptPdf({ invoiceNo, shopName, customerName, items = [], grandTotal, paidAmount, balanceAmount, gstTotal = 0 }) {
-  const rowsHtml = items
-    .map(
-      (it, idx) => `
-      <tr>
-        <td style="padding:6px;border-bottom:1px solid #e2e8f0;">${idx + 1}</td>
-        <td style="padding:6px;border-bottom:1px solid #e2e8f0;">
-          <strong>${it.brand_name || ''} ${it.model_name || 'Cycle'}</strong><br/>
-          <small>Frame: ${it.frame_number || 'BULK'}${it.battery_no ? ` | Bat: ${it.battery_no}` : ''}</small>
-        </td>
-        <td style="padding:6px;border-bottom:1px solid #e2e8f0;text-align:right;">${formatINR(it.line_total || it.selling_price)}</td>
-      </tr>`
-    )
-    .join('');
+export function buildReceiptHtml(receiptProps = {}) {
+  return buildBillHtml(receiptProps, receiptProps.shopProfile || null, receiptProps.printSettings || {});
+}
 
-  const html = `
-    <html>
-      <body style="font-family:sans-serif;padding:24px;color:#0f172a;">
-        <h2 style="margin:0;color:#0f2b46;">${shopName || 'CyclePro ERP'}</h2>
-        <p style="margin:4px 0 16px;color:#64748b;">Digital Receipt • ${invoiceNo} • ${formatShortDate(new Date().toISOString())}</p>
-        <p><strong>Customer:</strong> ${customerName || 'Walk-in Customer'}</p>
-        <table style="width:100%;border-collapse:collapse;margin-top:12px;">
-          <thead>
-            <tr style="background:#f4f7fb;text-align:left;">
-              <th style="padding:8px;">#</th>
-              <th style="padding:8px;">Item / Frame</th>
-              <th style="padding:8px;text-align:right;">Amount</th>
-            </tr>
-          </thead>
-          <tbody>${rowsHtml}</tbody>
-        </table>
-        <div style="margin-top:16px;text-align:right;">
-          ${Number(gstTotal) > 0 ? `<p>GST Included: ${formatINR(gstTotal)}</p>` : ''}
-          <h3 style="margin:4px 0;color:#0f2b46;">Grand Total: ${formatINR(grandTotal)}</h3>
-          <p style="margin:2px 0;">Paid: ${formatINR(paidAmount)} | Due: ${formatINR(balanceAmount)}</p>
-        </div>
-      </body>
-    </html>
-  `;
+export async function printReceipt(receiptProps = {}) {
+  await printBill(receiptProps, receiptProps.shopProfile || null, receiptProps.printSettings || null);
+}
 
-  const { uri } = await Print.printToFileAsync({ html });
-  if (await Sharing.isAvailableAsync()) {
-    await Sharing.shareAsync(uri, { mimeType: 'application/pdf', dialogTitle: `Receipt ${invoiceNo}` });
-  }
-  return uri;
+export async function shareReceiptPdf(receiptProps = {}) {
+  return shareBillPdf(receiptProps, receiptProps.shopProfile || null, receiptProps.printSettings || null);
 }
 
 /**

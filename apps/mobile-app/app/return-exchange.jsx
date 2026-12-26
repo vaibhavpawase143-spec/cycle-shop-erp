@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -17,20 +17,34 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
 import { apiClient } from '../src/api/client';
-import { findUnitByFrameLocal } from '../src/db/sqlite';
+import { findUnitByFrameLocal, getCachedShopProfile } from '../src/db/sqlite';
+import BillPreviewModal from '../src/printing/BillPreviewModal';
 import { enqueueSyncTx, generateLocalRef } from '../src/db/syncQueue';
 import { runFullSync } from '../src/sync/syncEngine';
 import { getAuthSession } from '../src/storage/secure';
 import { setScanCallback } from '../src/utils/scanBus';
 import { formatINR } from '../src/utils/format';
 import StatusBadge from '../src/components/StatusBadge';
+import ModuleSwitch from '../src/components/ModuleSwitch';
+import SparePartsReturnPanel from '../src/components/spareParts/SparePartsReturnPanel';
 import { AnimatedPressable, FadeInView } from '../src/components/AnimatedUI';
 import { COLORS, MAX_FONT_SCALE, RADIUS, SHADOW, SPACING } from '../src/theme';
 
 export default function ReturnExchangeScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const [retModule, setRetModule] = useState('CYCLES'); // 'CYCLES' | 'SPARE'
+  const [isOwner, setIsOwner] = useState(false);
+  const [shopProfile, setShopProfile] = useState(null);
+  const [returnReceipt, setReturnReceipt] = useState(null);
   const [frameNo, setFrameNo] = useState('');
+
+  useEffect(() => {
+    Promise.all([getAuthSession(), getCachedShopProfile()]).then(([sess, sp]) => {
+      setIsOwner(String(sess?.role || '').toUpperCase() === 'OWNER');
+      setShopProfile(sp);
+    });
+  }, []);
   const [unit, setUnit] = useState(null);
   const [returnType, setReturnType] = useState('EXCHANGE');
   const [condition, setCondition] = useState('GOOD');
@@ -99,13 +113,38 @@ export default function ReturnExchangeScreen() {
       });
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       const res = await runFullSync().catch(() => ({ ok: false }));
-      Alert.alert(
-        'Return / Exchange Recorded',
-        res?.ok
-          ? 'Synced with CyclePro Desktop server.'
-          : `Saved offline (${localRefNo}). Will sync automatically when online.`,
-        [{ text: 'OK', onPress: () => router.back() }]
-      );
+      const amt = Number(refundAmount || 0);
+      setReturnReceipt({
+        invoiceNo: localRefNo,
+        invoiceDate: new Date().toISOString(),
+        docType: 'RETURN',
+        isReturn: true,
+        isOfflineDraft: !res?.ok,
+        invoiceType: returnType,
+        billingMode: 'NON_GST',
+        shopName: shopProfile?.name || 'CyclePro Shop',
+        customerName: `Return (${returnType.replace('_', ' ')})`,
+        items: [
+          {
+            brand_name: unit.brand_name || '',
+            model_name: unit.model_name || 'Cycle',
+            frame_number: unit.frame_number,
+            battery_no: unit.battery_no || '',
+            motor_no: unit.motor_no || '',
+            charger_no: unit.charger_no || '',
+            qty: 1,
+            selling_price: amt,
+            gst_rate: 0,
+            gst_amount: 0,
+            line_total: amt,
+          },
+        ],
+        subtotal: amt,
+        grandTotal: amt,
+        paidAmount: returnType === 'REFUND' ? amt : 0,
+        balanceAmount: returnType === 'CREDIT_NOTE' ? amt : 0,
+        paymentMode: `${returnType} • ${condition}`,
+      });
     } finally {
       setSaving(false);
     }
@@ -117,6 +156,13 @@ export default function ReturnExchangeScreen() {
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
     >
       <StatusBar style="light" />
+      <View style={{ paddingHorizontal: SPACING.screenH, paddingTop: SPACING.md, paddingBottom: SPACING.xs }}>
+        <ModuleSwitch value={retModule} onChange={setRetModule} />
+      </View>
+
+      {retModule === 'SPARE' ? (
+        <SparePartsReturnPanel isOwner={isOwner} />
+      ) : (
       <ScrollView
         contentContainerStyle={[
           styles.container,
@@ -268,6 +314,16 @@ export default function ReturnExchangeScreen() {
           </AnimatedPressable>
         </FadeInView>
       </ScrollView>
+      )}
+      <BillPreviewModal
+        visible={Boolean(returnReceipt)}
+        onClose={() => {
+          setReturnReceipt(null);
+          router.back();
+        }}
+        billData={returnReceipt}
+        shopProfile={shopProfile}
+      />
     </KeyboardAvoidingView>
   );
 }

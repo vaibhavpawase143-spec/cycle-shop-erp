@@ -265,12 +265,13 @@ async function pairingLogin(req, res) {
       }
 
       const fRes = await client.query(
-        `SELECT id, legal_name, gst_registration_type, gstin, state, state_code
-         FROM firms
-         WHERE owner_id = $1 AND is_active = TRUE
-         ORDER BY is_default DESC, created_at ASC
+        `SELECT f.id, f.legal_name, f.gst_registration_type, f.gstin, f.state, f.state_code
+         FROM shop_firm_map sfm
+         JOIN firms f ON f.id = sfm.firm_id
+         WHERE sfm.shop_id = $1 AND f.is_active = TRUE
+         ORDER BY sfm.is_default DESC, f.created_at ASC
          LIMIT 1`,
-        [shopRow.owner_id]
+        [shopId]
       );
       const firmRow = fRes.rows[0] || null;
 
@@ -763,6 +764,17 @@ async function syncPush(req, res) {
         serverEntityId = ret?.id || null;
         serverRefNo = ret?.return_no || `RET-${String(serverEntityId || '').slice(0, 6).toUpperCase()}`;
         extra = { sales_return: ret };
+      } else if (txType === 'ESTIMATION') {
+        const estOut = await salesService.createEstimation({
+          shopId,
+          userId,
+          firmId,
+          payload,
+        });
+        const est = estOut?.estimation || estOut;
+        serverEntityId = est?.id || null;
+        serverRefNo = est?.estimate_no || null;
+        extra = { estimation: est };
       } else {
         throw new Error(`Unsupported tx_type '${txType}'`);
       }
@@ -835,7 +847,8 @@ async function syncPull(req, res) {
                 COALESCE(v.sku_code, v.sku) AS sku,
                 COALESCE(v.size, v.wheel_size, m.variant_size) AS size,
                 COALESCE(v.color, m.variant_color) AS color,
-                v.default_gst_rate AS gst_rate,
+                COALESCE(m.gst_rate, v.default_gst_rate, 5.00) AS gst_rate,
+                FALSE AS tax_inclusive,
                 m.id AS model_id,
                 m.name AS model_name,
                 COALESCE(m.is_e_cycle, m.is_electric, FALSE) AS is_e_cycle,
@@ -856,7 +869,7 @@ async function syncPull(req, res) {
         `SELECT v.id, v.model_id, COALESCE(v.sku_code, v.sku) AS sku,
                 COALESCE(v.size, v.wheel_size, m.variant_size) AS size,
                 COALESCE(v.color, m.variant_color) AS color,
-                v.mrp, v.default_gst_rate, v.bulk_qty,
+                v.mrp, COALESCE(m.gst_rate, v.default_gst_rate, 5.00) AS default_gst_rate, v.bulk_qty,
                 m.name AS model_name, b.name AS brand_name
          FROM cycle_variants v
          JOIN cycle_models m ON m.id = v.model_id
@@ -960,12 +973,52 @@ async function syncPull(req, res) {
         ownerExtras = ownerData;
       }
 
+      const shopProfileRes = await client.query(
+        `SELECT s.id, s.name, s.legal_name, s.phone, s.whatsapp_no, s.email, s.address,
+                s.city, s.state, s.state_code, s.pincode, s.gst_status, s.gstin,
+                s.pan_number, s.logo_url,
+                f.id AS firm_id, f.legal_name AS firm_legal_name, f.trade_name AS firm_trade_name,
+                f.gst_registration_type AS firm_gst_type, f.gstin AS firm_gstin, f.pan AS firm_pan,
+                f.state AS firm_state, f.state_code AS firm_state_code, f.address AS firm_address,
+                f.bank_name AS firm_bank_name, f.account_no AS firm_account_no,
+                f.ifsc_code AS firm_ifsc_code, f.upi_id AS firm_upi_id,
+                f.jurisdiction_city AS firm_jurisdiction_city
+         FROM shops s
+         LEFT JOIN LATERAL (
+           SELECT f.*
+           FROM shop_firm_map sfm
+           JOIN firms f ON f.id = sfm.firm_id
+           WHERE sfm.shop_id = s.id AND COALESCE(f.is_active, TRUE) = TRUE
+           ORDER BY ($2::uuid IS NOT NULL AND f.id = $2::uuid) DESC, sfm.is_default DESC, f.created_at ASC
+           LIMIT 1
+         ) f ON TRUE
+         WHERE s.id = $1
+         LIMIT 1`,
+        [shopId, req.user.firm_id || null]
+      );
+
+      const paymentAccountsRes = await client.query(
+        `SELECT id,
+                COALESCE(account_name, name, 'Account') AS name,
+                UPPER(COALESCE(account_type, 'CASH')) AS account_type,
+                upi_id,
+                is_default
+         FROM accounts
+         WHERE shop_id = $1
+           AND COALESCE(is_active, TRUE) = TRUE
+           AND UPPER(COALESCE(account_type, '')) IN ('CASH', 'UPI', 'BANK')
+         ORDER BY is_default DESC, name ASC`,
+        [shopId]
+      );
+
       const units = owner ? unitsRes.rows : unitsRes.rows.map(maskUnitForEmployee);
 
       return {
         server_time: new Date().toISOString(),
         role: req.user.role,
         can_view_cost: owner,
+        shop_profile: shopProfileRes.rows[0] || null,
+        payment_accounts: paymentAccountsRes.rows || [],
         cycle_units: units,
         cycle_variants: variantsRes.rows,
         cycle_models: modelsRes.rows,

@@ -728,8 +728,8 @@ function MastersContent() {
               className="w-full text-sm outline-none bg-transparent"
             />
             {catalogSearch && (
-              <button type="button" onClick={() => setCatalogSearch('')} className="text-xs text-slate-400 hover:text-slate-600 cursor-pointer">
-                <X className="w-4 h-4" />
+              <button type="button" onClick={() => setCatalogSearch('')} className="text-xs font-semibold text-slate-600 hover:text-slate-900 border border-slate-300 rounded-md px-2 py-1 shrink-0 cursor-pointer">
+                Clear Filter
               </button>
             )}
           </div>
@@ -815,8 +815,8 @@ function MastersContent() {
               className="w-full text-sm outline-none bg-transparent"
             />
             {catalogSearch && (
-              <button type="button" onClick={() => setCatalogSearch('')} className="text-xs text-slate-400 hover:text-slate-600 cursor-pointer">
-                <X className="w-4 h-4" />
+              <button type="button" onClick={() => setCatalogSearch('')} className="text-xs font-semibold text-slate-600 hover:text-slate-900 border border-slate-300 rounded-md px-2 py-1 shrink-0 cursor-pointer">
+                Clear Filter
               </button>
             )}
           </div>
@@ -1040,13 +1040,24 @@ function MastersContent() {
                         />
                       ) : (
                         <div className="space-y-1.5">
-                          <input
-                            type="text"
-                            value={companySearch}
-                            onChange={(e) => setCompanySearch(e.target.value)}
-                            placeholder={language === 'mr' ? 'कंपनी शोधा...' : 'Search company...'}
-                            className="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-xs bg-slate-50"
-                          />
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={companySearch}
+                              onChange={(e) => setCompanySearch(e.target.value)}
+                              placeholder={language === 'mr' ? 'कंपनी शोधा...' : 'Search company...'}
+                              className="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-xs bg-slate-50"
+                            />
+                            {companySearch && (
+                              <button
+                                type="button"
+                                onClick={() => setCompanySearch('')}
+                                className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50 shrink-0 cursor-pointer"
+                              >
+                                Clear Filter
+                              </button>
+                            )}
+                          </div>
                           <select
                             required
                             value={form.company_id || ''}
@@ -1635,6 +1646,18 @@ function MastersContent() {
                       <option value="WARNING">WARNING</option>
                       <option value="ERROR">ERROR</option>
                     </select>
+                    {(csvSearchText || csvStatusFilter !== 'ALL') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCsvSearchText('');
+                          setCsvStatusFilter('ALL');
+                        }}
+                        className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      >
+                        Clear Filter
+                      </button>
+                    )}
                   </div>
                 </div>
 

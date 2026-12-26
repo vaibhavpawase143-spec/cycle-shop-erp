@@ -1,9 +1,17 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import apiClient from '../api/client';
+import apiClient, { getApiScopeEpoch } from '../api/client';
 import { getStoredToken } from '../utils/authStorage';
 
 const CACHE_KEY = 'cyclepro_settings_cache_v1';
 const THEME_STORAGE_KEY = 'cyclepro_theme_override';
+
+export function clearSettingsCache() {
+  try {
+    localStorage.removeItem(CACHE_KEY);
+  } catch (_e) {
+    // ignore storage errors
+  }
+}
 
 const FALLBACK_SETTINGS = {
   general: {
@@ -79,12 +87,14 @@ export function SettingsProvider({ children }) {
   const refreshSettings = useCallback(async () => {
     const token = getStoredToken();
     if (!token) return;
+    const reqEpoch = getApiScopeEpoch();
     setLoading(true);
     try {
       const [shopRes, prefRes] = await Promise.all([
         apiClient.get('/settings/shop'),
         apiClient.get('/settings/user-preferences').catch(() => ({ data: { preferences: FALLBACK_PREFS } })),
       ]);
+      if (reqEpoch !== getApiScopeEpoch()) return;
 
       const nextProfile = shopRes.data?.shop_profile || null;
       const nextSettings = shopRes.data?.settings || FALLBACK_SETTINGS;
@@ -121,6 +131,16 @@ export function SettingsProvider({ children }) {
 
   useEffect(() => {
     refreshSettings();
+  }, [refreshSettings]);
+
+  useEffect(() => {
+    const onScopeChanged = () => {
+      clearSettingsCache();
+      setTemplates([]);
+      refreshSettings();
+    };
+    window.addEventListener('cyclepro:scope-changed', onScopeChanged);
+    return () => window.removeEventListener('cyclepro:scope-changed', onScopeChanged);
   }, [refreshSettings]);
 
   const effectiveLanguage = userPrefs?.language || shopSettings?.regional?.language || 'en';

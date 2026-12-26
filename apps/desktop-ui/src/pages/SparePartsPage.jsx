@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -40,6 +40,8 @@ export default function SparePartsPage() {
 
   const [items, setItems] = useState([]);
   const [search, setSearch] = useState('');
+  const lastSearchRef = useRef('');
+  const searchTimerRef = useRef(null);
   const [loading, setLoading] = useState(true);
   const [planBlocked, setPlanBlocked] = useState(null);
   const [banner, setBanner] = useState(null);
@@ -53,6 +55,7 @@ export default function SparePartsPage() {
   const [editingPart, setEditingPart] = useState(null);
   const [editForm, setEditForm] = useState(null);
   const [savingEdit, setSavingEdit] = useState(false);
+  const [suppliers, setSuppliers] = useState([]);
 
   // Add part (Owner only)
   const [newPart, setNewPart] = useState({
@@ -61,7 +64,8 @@ export default function SparePartsPage() {
     alias: '',
     category: '',
     hsn_code: '',
-    gst_rate: '0',
+    gst_rate: '18',
+    supplier_id: '',
     mrp: '',
     reorder_level: '0',
     unit_code: 'PC',
@@ -86,6 +90,7 @@ export default function SparePartsPage() {
   const [submitting, setSubmitting] = useState(false);
 
   async function loadParts(q = search) {
+    lastSearchRef.current = q;
     setLoading(true);
     setPlanBlocked(null);
     try {
@@ -121,11 +126,34 @@ export default function SparePartsPage() {
     }
   }
 
+  async function loadSuppliersList() {
+    try {
+      const { data } = await apiClient.get('/suppliers');
+      setSuppliers(Array.isArray(data?.suppliers) ? data.suppliers : []);
+    } catch {
+      setSuppliers([]);
+    }
+  }
+
   useEffect(() => {
     loadParts('');
     loadPastReturns();
     loadStocktakes();
+    loadSuppliersList();
   }, []);
+
+  useEffect(() => {
+    if (search === lastSearchRef.current) return undefined;
+    searchTimerRef.current = setTimeout(() => {
+      loadParts(search);
+    }, 250);
+    return () => {
+      if (searchTimerRef.current) {
+        clearTimeout(searchTimerRef.current);
+        searchTimerRef.current = null;
+      }
+    };
+  }, [search]);
 
   async function handleCreatePart(e) {
     e.preventDefault();
@@ -133,6 +161,7 @@ export default function SparePartsPage() {
     try {
       await apiClient.post('/spare-parts', {
         ...newPart,
+        supplier_id: newPart.supplier_id || undefined,
         purchase_price: Number(newPart.purchase_price || 0),
         selling_price: Number(newPart.selling_price || 0),
         mrp: Number(newPart.mrp || newPart.selling_price || 0),
@@ -146,7 +175,8 @@ export default function SparePartsPage() {
         alias: '',
         category: '',
         hsn_code: '',
-        gst_rate: '0',
+        gst_rate: '18',
+        supplier_id: '',
         mrp: '',
         reorder_level: '0',
         unit_code: 'PC',
@@ -190,6 +220,7 @@ export default function SparePartsPage() {
       category: part.category || '',
       hsn_code: part.hsn_code || '',
       gst_rate: String(part.gst_rate ?? 0),
+      supplier_id: part.supplier_id || '',
       mrp: String(part.mrp ?? 0),
       purchase_price: String(part.purchase_price ?? 0),
       selling_price: String(part.selling_price ?? 0),
@@ -211,6 +242,7 @@ export default function SparePartsPage() {
         category: editForm.category,
         hsn_code: editForm.hsn_code,
         gst_rate: Number(editForm.gst_rate || 0),
+        supplier_id: editForm.supplier_id || null,
         mrp: Number(editForm.mrp || 0),
         purchase_price: Number(editForm.purchase_price || 0),
         selling_price: Number(editForm.selling_price || 0),
@@ -417,6 +449,10 @@ export default function SparePartsPage() {
             <form
               onSubmit={(e) => {
                 e.preventDefault();
+                if (searchTimerRef.current) {
+                  clearTimeout(searchTimerRef.current);
+                  searchTimerRef.current = null;
+                }
                 loadParts(search);
               }}
               className="flex items-center gap-2"
@@ -427,13 +463,29 @@ export default function SparePartsPage() {
                   type="text"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search SKU, name, or alias..."
-                  className="pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-lg w-64"
+                  placeholder="Search SKU, name, alias, HSN, or supplier..."
+                  className="pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-lg w-72"
                 />
               </div>
-              <button type="submit" className="px-3 py-1.5 text-sm font-medium bg-[#0F3D91] text-white rounded-lg">
+              <button type="submit" className="px-3 py-1.5 text-sm font-medium bg-[#0F3D91] text-white rounded-lg cursor-pointer">
                 Search
               </button>
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (searchTimerRef.current) {
+                      clearTimeout(searchTimerRef.current);
+                      searchTimerRef.current = null;
+                    }
+                    setSearch('');
+                    loadParts('');
+                  }}
+                  className="px-2.5 py-1.5 text-xs font-semibold border border-slate-300 bg-white text-slate-700 rounded-lg hover:bg-slate-50 cursor-pointer"
+                >
+                  Clear Filter
+                </button>
+              )}
             </form>
           </div>
         </div>
@@ -475,7 +527,7 @@ export default function SparePartsPage() {
         )}
 
         {isOwner && !planBlocked && pageMode === 'COUNTER' && (
-          <form onSubmit={handleCreatePart} className="bg-white border border-slate-200 rounded-xl p-3 grid grid-cols-2 md:grid-cols-8 gap-2 items-end">
+          <form onSubmit={handleCreatePart} className="bg-white border border-slate-200 rounded-xl p-3 grid grid-cols-2 md:grid-cols-12 gap-2 items-end">
             <div>
               <label className="block text-[11px] font-medium text-slate-600">SKU</label>
               <input required value={newPart.sku} onChange={(e) => setNewPart({ ...newPart, sku: e.target.value })} className="w-full border rounded-lg px-2 py-1 text-xs" placeholder="SP-001" />
@@ -483,6 +535,39 @@ export default function SparePartsPage() {
             <div className="md:col-span-2">
               <label className="block text-[11px] font-medium text-slate-600">Part Name</label>
               <input required value={newPart.name} onChange={(e) => setNewPart({ ...newPart, name: e.target.value })} className="w-full border rounded-lg px-2 py-1 text-xs" placeholder="Alloy Pedal Pair" />
+            </div>
+            <div className="md:col-span-2">
+              <label className="block text-[11px] font-medium text-slate-600 flex items-center justify-between">
+                <span>Supplier</span>
+                <Link to="/suppliers" className="text-[10px] text-[#0F3D91] hover:underline">+ Add</Link>
+              </label>
+              <select value={newPart.supplier_id} onChange={(e) => setNewPart({ ...newPart, supplier_id: e.target.value })} className="w-full border rounded-lg px-2 py-1 text-xs bg-white">
+                <option value="">-- Optional --</option>
+                {suppliers.map((sup) => (
+                  <option key={sup.id} value={sup.id}>{sup.name}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600">HSN / SAC</label>
+              <input list="sp-hsn-list" value={newPart.hsn_code} onChange={(e) => setNewPart({ ...newPart, hsn_code: e.target.value })} className="w-full border rounded-lg px-2 py-1 text-xs font-mono" placeholder="87149990" />
+              <datalist id="sp-hsn-list">
+                <option value="87149510" />
+                <option value="87149990" />
+                <option value="87149400" />
+                <option value="87149600" />
+                <option value="87149100" />
+              </datalist>
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600">GST %</label>
+              <select value={newPart.gst_rate} onChange={(e) => setNewPart({ ...newPart, gst_rate: e.target.value })} className="w-full border rounded-lg px-2 py-1 text-xs bg-white">
+                <option value="0">0%</option>
+                <option value="5">5%</option>
+                <option value="12">12%</option>
+                <option value="18">18%</option>
+                <option value="28">28%</option>
+              </select>
             </div>
             <div>
               <label className="block text-[11px] font-medium text-slate-600">Unit</label>
@@ -544,6 +629,7 @@ export default function SparePartsPage() {
                         </div>
                         <div className="text-[11px] text-slate-500">
                           {p.sku}
+                          {p.supplier_name ? ` · ${p.supplier_name}` : ''}
                           {p.category ? ` · ${p.category}` : ''}
                           {p.hsn_code ? ` · HSN ${p.hsn_code}` : ''}
                           {Number(p.gst_rate) > 0 ? ` · ${p.gst_rate}% GST` : ''}
@@ -878,7 +964,22 @@ export default function SparePartsPage() {
               </div>
               <div>
                 <label className="block font-medium text-slate-600">GST %</label>
-                <input type="number" min="0" step="0.01" value={editForm.gst_rate} onChange={(e) => setEditForm({ ...editForm, gst_rate: e.target.value })} className="w-full border rounded-lg px-2.5 py-1.5" />
+                <select value={editForm.gst_rate} onChange={(e) => setEditForm({ ...editForm, gst_rate: e.target.value })} className="w-full border rounded-lg px-2.5 py-1.5 bg-white">
+                  <option value="0">0%</option>
+                  <option value="5">5%</option>
+                  <option value="12">12%</option>
+                  <option value="18">18%</option>
+                  <option value="28">28%</option>
+                </select>
+              </div>
+              <div className="col-span-2">
+                <label className="block font-medium text-slate-600">Supplier (optional)</label>
+                <select value={editForm.supplier_id || ''} onChange={(e) => setEditForm({ ...editForm, supplier_id: e.target.value })} className="w-full border rounded-lg px-2.5 py-1.5 bg-white">
+                  <option value="">-- Unassigned --</option>
+                  {suppliers.map((sup) => (
+                    <option key={sup.id} value={sup.id}>{sup.name}</option>
+                  ))}
+                </select>
               </div>
               <div>
                 <label className="block font-medium text-slate-600">Purchase ₹</label>

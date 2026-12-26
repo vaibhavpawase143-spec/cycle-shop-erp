@@ -13,6 +13,8 @@ import {
 import AppShell from '../components/AppShell';
 import { emitDataUpdated } from '../utils/dataSync';
 import apiClient from '../api/client';
+import SearchableStateSelect from '../components/common/SearchableStateSelect';
+import SearchableBankSelect from '../components/common/SearchableBankSelect';
 import { sanitizeNumericInput } from '../utils/numericInput';
 import { useLanguage } from '../i18n/LanguageContext';
 import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
@@ -78,15 +80,23 @@ function PurchasesContent({ activeFirm }) {
   // Inline Custom Variant Modal
   const [customVarOpen, setCustomVarOpen] = useState(false);
   const [customVarModels, setCustomVarModels] = useState([]);
+  const [customVarBrands, setCustomVarBrands] = useState([]);
+  const [customVarCategories, setCustomVarCategories] = useState([]);
   const [customVarSaving, setCustomVarSaving] = useState(false);
   const [customVarLineIdx, setCustomVarLineIdx] = useState(0);
   const [customVarForm, setCustomVarForm] = useState({
     model_id: '',
+    model_name: '',
+    brand_name: '',
+    category_name: '',
+    hsn_code: '87120010',
+    gst_rate: '5',
     size: '26T',
     color: 'Black',
     sku_code: '',
     mrp: '',
     default_selling_price: '',
+    purchase_rate_hint: '',
     min_stock_alert: '2',
   });
 
@@ -269,28 +279,42 @@ function PurchasesContent({ activeFirm }) {
     setCustomVarLineIdx(lineIdx);
     setCustomVarOpen(true);
     try {
-      const { data } = await apiClient.get('/masters/models');
-      const modelsList = Array.isArray(data?.models) ? data.models : [];
-      setCustomVarModels(modelsList);
-      setCustomVarForm((prev) => ({
-        ...prev,
-        model_id: prev.model_id || modelsList[0]?.id || '',
-      }));
+      const [modRes, brRes, catRes] = await Promise.all([
+        apiClient.get('/masters/models'),
+        apiClient.get('/masters/brands'),
+        apiClient.get('/masters/categories'),
+      ]);
+      setCustomVarModels(Array.isArray(modRes.data?.models) ? modRes.data.models : []);
+      setCustomVarBrands(Array.isArray(brRes.data?.brands) ? brRes.data.brands : []);
+      setCustomVarCategories(Array.isArray(catRes.data?.categories) ? catRes.data.categories : []);
     } catch {
       setCustomVarModels([]);
+      setCustomVarBrands([]);
+      setCustomVarCategories([]);
     }
   }
 
   async function handleSaveCustomVariant(e) {
     e.preventDefault();
-    if (!customVarForm.model_id || !customVarForm.size.trim() || !customVarForm.color.trim()) {
-      notify('error', 'Model, size, and color are required.');
+    const typedModel = String(customVarForm.model_name || '').trim();
+    const matchedModel = customVarModels.find(
+      (m) =>
+        m.id === customVarForm.model_id ||
+        String(m.name || '').trim().toLowerCase() === typedModel.toLowerCase()
+    );
+    if ((!matchedModel && !typedModel) || !customVarForm.size.trim() || !customVarForm.color.trim()) {
+      notify('error', 'Cycle model name, size, and color are required.');
       return;
     }
     setCustomVarSaving(true);
     try {
       const { data } = await apiClient.post('/masters/variants', {
-        model_id: customVarForm.model_id,
+        model_id: matchedModel ? matchedModel.id : undefined,
+        model_name: !matchedModel ? typedModel : undefined,
+        brand_name: customVarForm.brand_name.trim() || undefined,
+        category_name: customVarForm.category_name.trim() || undefined,
+        hsn_code: customVarForm.hsn_code.trim() || undefined,
+        gst_rate: customVarForm.gst_rate !== '' ? Number(customVarForm.gst_rate) : undefined,
         size: customVarForm.size.trim(),
         color: customVarForm.color.trim(),
         sku_code: customVarForm.sku_code.trim() || undefined,
@@ -299,14 +323,21 @@ function PurchasesContent({ activeFirm }) {
         min_stock_alert: Number(customVarForm.min_stock_alert || 2),
       });
       const createdVariant = data?.variant;
+      const rateHint = String(customVarForm.purchase_rate_hint || '').trim();
       setCustomVarOpen(false);
       setCustomVarForm({
-        model_id: customVarForm.model_id,
+        model_id: '',
+        model_name: '',
+        brand_name: '',
+        category_name: '',
+        hsn_code: '87120010',
+        gst_rate: '5',
         size: '26T',
         color: 'Black',
         sku_code: '',
         mrp: '',
         default_selling_price: '',
+        purchase_rate_hint: '',
         min_stock_alert: '2',
       });
       emitDataUpdated('masters');
@@ -314,22 +345,32 @@ function PurchasesContent({ activeFirm }) {
       if (createdVariant?.id) {
         setLines((prev) => {
           if (prev.length === 0) {
-            return [{ ...createEmptyLine([createdVariant]), variant_id: createdVariant.id }];
+            return [{
+              ...createEmptyLine([createdVariant]),
+              variant_id: createdVariant.id,
+              ...(rateHint && Number(rateHint) > 0 ? { unit_price: rateHint } : {}),
+            }];
           }
           const targetIdx = Math.min(customVarLineIdx, prev.length - 1);
-          return prev.map((line, i) =>
-            i === targetIdx
-              ? {
-                  ...line,
-                  variant_id: createdVariant.id,
-                  hsn_code: createdVariant.is_electric ? '87116010' : '87120010',
-                  gst_rate: Number(createdVariant.gst_rate ?? line.gst_rate ?? 12),
-                }
-              : line
-          );
+          return prev.map((line, i) => {
+            if (i !== targetIdx) return line;
+            const hasManualRate = line.unit_price !== '' && line.unit_price !== null && Number(line.unit_price) > 0;
+            return {
+              ...line,
+              variant_id: createdVariant.id,
+              hsn_code: createdVariant.hsn_code || (createdVariant.is_electric ? '87116010' : '87120010'),
+              gst_rate: Number(createdVariant.gst_rate ?? line.gst_rate ?? 5),
+              unit_price: !hasManualRate && rateHint && Number(rateHint) > 0 ? rateHint : line.unit_price,
+            };
+          });
         });
       }
-      notify('success', `Custom variant "${createdVariant?.sku_code || createdVariant?.size || ''}" created and selected.`);
+      notify(
+        'success',
+        data?.model_created
+          ? `New model "${data.model?.name}" and variant "${createdVariant?.sku_code || ''}" created and synced to Masters.`
+          : `Custom variant "${createdVariant?.sku_code || createdVariant?.size || ''}" created and selected.`
+      );
     } catch (err) {
       notify('error', err.response?.data?.error || 'Failed to create custom variant');
     } finally {
@@ -649,14 +690,29 @@ function PurchasesContent({ activeFirm }) {
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Rate (₹)")}</label>
+                      <label
+                        className="block text-xs font-medium text-slate-700 mb-1"
+                        title="Supplier purchase rate per unit (separate from catalog MRP and retail Selling Price)"
+                      >
+                        {tr("Rate (₹)")} <span className="text-[10px] font-normal text-slate-400">(Purchase)</span>
+                      </label>
                       <input
                         type="number"
                         placeholder="0.00"
+                        title="Supplier purchase rate (separate from MRP & Selling Price)"
                         value={line.unit_price}
                         onChange={(e) => updateLine(lIdx, { unit_price: sanitizeNumericInput(e.target.value) })}
                         className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs bg-white"
                       />
+                      {variant && (Number(variant.last_purchase_rate || variant.purchase_price || 0) > 0 || Number(variant.mrp || 0) > 0) && (
+                        <p className="text-[10px] text-slate-500 mt-0.5 truncate">
+                          {Number(variant.last_purchase_rate || variant.purchase_price || 0) > 0
+                            ? `Last Rate: ₹${Number(variant.last_purchase_rate || variant.purchase_price).toLocaleString('en-IN')}`
+                            : ''}
+                          {Number(variant.last_purchase_rate || variant.purchase_price || 0) > 0 && Number(variant.mrp || 0) > 0 ? ' · ' : ''}
+                          {Number(variant.mrp || 0) > 0 ? `MRP: ₹${Number(variant.mrp).toLocaleString('en-IN')}` : ''}
+                        </p>
+                      )}
                     </div>
                     <div>
                       <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Disc % / GST %")}</label>
@@ -941,13 +997,24 @@ function PurchasesContent({ activeFirm }) {
       {/* TAB 2: Purchase Register */}
       {activeTab === 'register' && (
         <div className="space-y-4">
-          <input
-            type="text"
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder={tr("Search by PUR No, Supplier Invoice No, or Supplier Name...")}
-            className="w-full max-w-md rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm"
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder={tr("Search by PUR No, Supplier Invoice No, or Supplier Name...")}
+              className="w-full max-w-md rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm"
+            />
+            {searchTerm && (
+              <button
+                type="button"
+                onClick={() => setSearchTerm('')}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Clear Filter
+              </button>
+            )}
+          </div>
           <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
             <table className="w-full text-sm text-left">
               <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
@@ -1219,20 +1286,23 @@ function PurchasesContent({ activeFirm }) {
                 placeholder={tr("Branch (e.g. Pune Depot)")}
                 className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
-              <input
-                type="text"
+              <SearchableStateSelect
                 value={supForm.state}
-                onChange={(e) => setSupForm({ ...supForm, state: e.target.value })}
-                placeholder={tr("State (e.g. Maharashtra)")}
-                className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                onChange={(stateName) => setSupForm({ ...supForm, state: stateName })}
+                placeholder={tr("State (e.g. 27 - Maharashtra)")}
               />
             </div>
+            <SearchableBankSelect
+              value={supForm.bank_name || ''}
+              onChange={(bankName) => setSupForm({ ...supForm, bank_name: bankName })}
+              placeholder={tr("Bank Name (optional)")}
+            />
             <div className="grid grid-cols-2 gap-3">
               <input
                 type="text"
                 value={supForm.gstin}
                 onChange={(e) => setSupForm({ ...supForm, gstin: e.target.value.toUpperCase() })}
-                placeholder={tr("GSTIN")}
+                placeholder={tr("GSTIN (optional)")}
                 className="rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase"
               />
               <input
@@ -1321,22 +1391,93 @@ function PurchasesContent({ activeFirm }) {
             </div>
             <div className="grid grid-cols-2 gap-2.5 text-xs">
               <div className="col-span-2">
-                <label className="block font-medium text-slate-600 mb-1">Cycle Model *</label>
-                <select
+                <label className="block font-medium text-slate-600 mb-1">Cycle Model * (pick existing or type new)</label>
+                <input
                   required
-                  value={customVarForm.model_id}
-                  onChange={(e) => setCustomVarForm({ ...customVarForm, model_id: e.target.value })}
+                  type="text"
+                  list="custom-var-models-list"
+                  value={customVarForm.model_name}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    const hit = customVarModels.find(
+                      (m) => String(m.name || '').trim().toLowerCase() === val.trim().toLowerCase()
+                    );
+                    setCustomVarForm({
+                      ...customVarForm,
+                      model_name: val,
+                      model_id: hit ? hit.id : '',
+                      hsn_code: hit?.hsn_code || customVarForm.hsn_code,
+                      gst_rate: hit?.gst_rate !== undefined ? String(hit.gst_rate) : customVarForm.gst_rate,
+                    });
+                  }}
+                  placeholder="Type new model (e.g. Atlas Gold 26T) or pick from list"
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white"
+                />
+                <datalist id="custom-var-models-list">
+                  {customVarModels.map((m) => (
+                    <option key={m.id} value={m.name}>
+                      {m.brand_name ? `${m.brand_name} ` : ''}{m.name}
+                    </option>
+                  ))}
+                </datalist>
+              </div>
+              {!customVarForm.model_id && (
+                <>
+                  <div>
+                    <label className="block font-medium text-slate-600 mb-1">Brand (optional)</label>
+                    <input
+                      type="text"
+                      list="custom-var-brands-list"
+                      value={customVarForm.brand_name}
+                      onChange={(e) => setCustomVarForm({ ...customVarForm, brand_name: e.target.value })}
+                      placeholder="Pick or type brand (e.g. Hero)"
+                      className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white"
+                    />
+                    <datalist id="custom-var-brands-list">
+                      {customVarBrands.map((b) => (
+                        <option key={b.id || b.name} value={b.name} />
+                      ))}
+                    </datalist>
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-600 mb-1">Category (optional)</label>
+                    <input
+                      type="text"
+                      list="custom-var-categories-list"
+                      value={customVarForm.category_name}
+                      onChange={(e) => setCustomVarForm({ ...customVarForm, category_name: e.target.value })}
+                      placeholder="Pick or type category (e.g. MTB)"
+                      className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white"
+                    />
+                    <datalist id="custom-var-categories-list">
+                      {customVarCategories.map((c) => (
+                        <option key={c.id || c.name} value={c.name} />
+                      ))}
+                    </datalist>
+                  </div>
+                </>
+              )}
+              <div>
+                <label className="block font-medium text-slate-600 mb-1">HSN Code</label>
+                <input
+                  value={customVarForm.hsn_code}
+                  onChange={(e) => setCustomVarForm({ ...customVarForm, hsn_code: e.target.value })}
+                  placeholder="87120010"
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600 mb-1">GST %</label>
+                <select
+                  value={customVarForm.gst_rate}
+                  onChange={(e) => setCustomVarForm({ ...customVarForm, gst_rate: e.target.value })}
                   className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white"
                 >
-                  {customVarModels.length === 0 ? (
-                    <option value="">No models found — create a model in Masters first</option>
-                  ) : (
-                    customVarModels.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.brand_name ? `${m.brand_name} ` : ''}{m.name}
-                      </option>
-                    ))
-                  )}
+                  <option value="0">0%</option>
+                  <option value="5">5%</option>
+                  <option value="12">12%</option>
+                  <option value="18">18%</option>
+                  <option value="28">28%</option>
                 </select>
               </div>
               <div>
@@ -1369,7 +1510,7 @@ function PurchasesContent({ activeFirm }) {
                 />
               </div>
               <div>
-                <label className="block font-medium text-slate-600 mb-1">MRP ₹</label>
+                <label className="block font-medium text-slate-600 mb-1">MRP ₹ <span className="text-[10px] text-slate-400">(Catalog)</span></label>
                 <input
                   type="number"
                   min="0"
@@ -1379,12 +1520,28 @@ function PurchasesContent({ activeFirm }) {
                 />
               </div>
               <div>
-                <label className="block font-medium text-slate-600 mb-1">Selling Price ₹</label>
+                <label className="block font-medium text-slate-600 mb-1">Selling Price ₹ <span className="text-[10px] text-slate-400">(Retail)</span></label>
                 <input
                   type="number"
                   min="0"
                   value={customVarForm.default_selling_price}
                   onChange={(e) => setCustomVarForm({ ...customVarForm, default_selling_price: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
+                />
+              </div>
+              <div>
+                <label
+                  className="block font-medium text-slate-600 mb-1"
+                  title="Optional prefill for this purchase line's Rate (₹). Will not overwrite an existing manual rate."
+                >
+                  Purchase Rate ₹ <span className="text-[10px] text-slate-400">(Optional prefill)</span>
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  value={customVarForm.purchase_rate_hint}
+                  onChange={(e) => setCustomVarForm({ ...customVarForm, purchase_rate_hint: e.target.value })}
+                  placeholder="Prefills line Rate if blank"
                   className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
                 />
               </div>
@@ -1403,7 +1560,7 @@ function PurchasesContent({ activeFirm }) {
               <button type="button" onClick={() => setCustomVarOpen(false)} className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 cursor-pointer">
                 Cancel
               </button>
-              <button type="submit" disabled={customVarSaving || !customVarForm.model_id} className="px-4 py-1.5 text-xs font-semibold rounded-lg bg-[#0F3D91] text-white disabled:opacity-50 cursor-pointer">
+              <button type="submit" disabled={customVarSaving || (!customVarForm.model_id && !customVarForm.model_name.trim())} className="px-4 py-1.5 text-xs font-semibold rounded-lg bg-[#0F3D91] text-white disabled:opacity-50 cursor-pointer">
                 {customVarSaving ? 'Saving...' : 'Create & Select Variant'}
               </button>
             </div>

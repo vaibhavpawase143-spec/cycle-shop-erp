@@ -271,6 +271,42 @@ function calculateSalesTotals({
   };
 }
 
+function applyDefensivePaymentRounding(calc) {
+  const rawPaidOver = toNumber(calc.raw_total_settled - calc.grand_total);
+  if (rawPaidOver <= 0.01) return;
+
+  const activeModeKeys = ['cash_amount', 'upi_amount', 'bank_amount', 'card_amount'].filter(
+    (k) => toNumber(calc[k] || 0) > 0
+  );
+  const isTinyRounding = rawPaidOver <= 0.50;
+  const isSingleFullModeRounding = rawPaidOver <= 1.00 && activeModeKeys.length === 1;
+
+  if (isTinyRounding || isSingleFullModeRounding) {
+    let remaining = rawPaidOver;
+    for (const key of activeModeKeys) {
+      if (remaining <= 0) break;
+      const cur = toNumber(calc[key] || 0);
+      const deduct = Math.min(cur, remaining);
+      calc[key] = toNumber(cur - deduct);
+      remaining = toNumber(remaining - deduct);
+    }
+    calc.raw_total_settled = calc.grand_total;
+    calc.paid_amount = calc.grand_total;
+    calc.balance_amount = 0;
+    calc.payment_status = calc.grand_total > 0 ? 'PAID' : 'UNPAID';
+    return;
+  }
+
+  const appliedRates = Array.from(
+    new Set((calc.computedItems || []).map((it) => `${it.gst_rate}%`))
+  ).join(', ');
+  const err = new Error(
+    `Total paid amount (₹${calc.raw_total_settled.toFixed(2)}) cannot exceed Grand Total (₹${calc.grand_total.toFixed(2)}). Expected GST rate(s): ${appliedRates || '0%'}.`
+  );
+  err.statusCode = 400;
+  throw err;
+}
+
 async function getNextNumber({ shopId, firmId = null, type = 'RETAIL', date = null }) {
   return withShopRls(shopId, async (client) => {
     const [nextNo, shopRes, firm, accRes] = await Promise.all([
@@ -301,7 +337,7 @@ async function getNextNumber({ shopId, firmId = null, type = 'RETAIL', date = nu
   });
 }
 
-async function searchAvailableUnits({ shopId, userId, q = '' }) {
+async function searchAvailableUnits({ shopId, firmId = null, userId, q = '' }) {
   return withShopRls(shopId, async (client) => {
     const access = await getUserAccessContext(client, userId);
     const canSeeCost = access.canViewPurchasePrice || access.isOwner;
@@ -333,6 +369,8 @@ async function searchAvailableUnits({ shopId, userId, q = '' }) {
       exactFrame = '$2';
     }
 
+    const firmParamIdx = params.length + 1;
+    params.push(firmId || null);
     const res = await client.query(
       `SELECT cu.id, cu.variant_id, cu.frame_number, cu.battery_no, cu.charger_no, cu.motor_no,
               cu.selling_price, cu.mrp, cu.purchase_price, cu.landing_cost, cu.status,
@@ -344,7 +382,7 @@ async function searchAvailableUnits({ shopId, userId, q = '' }) {
               cm.id AS model_id, cm.name AS model_name,
               COALESCE(cm.is_electric, cm.is_e_cycle) AS is_electric,
               cm.hsn_code,
-              COALESCE(cm.gst_rate, cv.default_gst_rate, 12.00) AS gst_rate,
+              COALESCE(cm.gst_rate, cv.default_gst_rate, 5.00) AS gst_rate,
               COALESCE(cm.warranty_months, 12) AS warranty_months,
               b.name AS brand_name,
               c.name AS category_name
@@ -353,7 +391,7 @@ async function searchAvailableUnits({ shopId, userId, q = '' }) {
        LEFT JOIN cycle_models cm ON cm.id = cv.model_id
        LEFT JOIN brands b ON b.id = cm.brand_id
        LEFT JOIN categories c ON c.id = cm.category_id
-       WHERE cu.shop_id = $1 AND UPPER(COALESCE(cu.status, 'AVAILABLE')) IN ('AVAILABLE', 'IN_STOCK') ${filterClause}
+       WHERE cu.shop_id = $1 AND ($${firmParamIdx}::uuid IS NULL OR cu.firm_id = $${firmParamIdx}::uuid) AND UPPER(COALESCE(cu.status, 'AVAILABLE')) IN ('AVAILABLE', 'IN_STOCK') ${filterClause}
        ORDER BY CASE WHEN UPPER(cu.frame_number) = ${exactFrame} THEN 0 ELSE 1 END,
                 cu.created_at DESC
        LIMIT 200`,
@@ -514,7 +552,7 @@ async function resolveOrCreateManualCycleUnit(client, { shopId, firmId, item }) 
     const existing = await client.query(
       `SELECT cu.id, cu.variant_id, cu.frame_number, cu.battery_no, cu.charger_no, cu.motor_no,
               cu.status, cu.landing_cost, cu.selling_price, cu.mrp,
-              cm.hsn_code, COALESCE(cm.gst_rate, cv.default_gst_rate, 12.00) AS default_gst_rate,
+              cm.hsn_code, COALESCE(cm.gst_rate, cv.default_gst_rate, 5.00) AS default_gst_rate,
               COALESCE(cm.warranty_months, 12) AS warranty_months,
               COALESCE(cm.is_electric, cm.is_e_cycle) AS is_electric
        FROM cycle_units cu
@@ -785,7 +823,7 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
         const varRes = await client.query(
           `SELECT cv.id AS variant_id, COALESCE(cv.bulk_qty, 0)::int AS bulk_qty,
                   cv.default_selling_price, cv.mrp,
-                  cm.hsn_code, COALESCE(cm.gst_rate, cv.default_gst_rate, 12.00) AS default_gst_rate,
+                  cm.hsn_code, COALESCE(cm.gst_rate, cv.default_gst_rate, 5.00) AS default_gst_rate,
                   COALESCE(cm.warranty_months, 12) AS warranty_months,
                   COALESCE(cm.is_electric, cm.is_e_cycle) AS is_electric
            FROM cycle_variants cv
@@ -882,7 +920,7 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
         const unitRes = await client.query(
           `SELECT cu.id, cu.variant_id, cu.frame_number, cu.battery_no, cu.charger_no, cu.motor_no, cu.controller_no,
                   cu.status, cu.landing_cost, cu.selling_price, cu.mrp,
-                  cm.hsn_code, COALESCE(cm.gst_rate, cv.default_gst_rate, 12.00) AS default_gst_rate,
+                  cm.hsn_code, COALESCE(cm.gst_rate, cv.default_gst_rate, 5.00) AS default_gst_rate,
                   COALESCE(cm.warranty_months, 12) AS warranty_months,
                   COALESCE(cm.is_electric, cm.is_e_cycle) AS is_electric
            FROM cycle_units cu
@@ -946,7 +984,7 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
         unit = {
           ...uIns.rows[0],
           hsn_code: m.hsn_code || '87120010',
-          default_gst_rate: m.gst_rate ?? 12,
+          default_gst_rate: m.gst_rate ?? 5,
           warranty_months: m.warranty_months ?? 12,
           is_electric: Boolean(m.is_electric),
         };
@@ -1006,13 +1044,7 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
       throw err;
     }
 
-    if (calc.raw_total_settled > calc.grand_total + 0.01) {
-      const err = new Error(
-        `Total paid amount (₹${calc.raw_total_settled.toFixed(2)}) cannot exceed Grand Total (₹${calc.grand_total.toFixed(2)})`
-      );
-      err.statusCode = 400;
-      throw err;
-    }
+    applyDefensivePaymentRounding(calc);
 
     const invoiceDate = payload.invoice_date || new Date().toISOString();
     const dateOnly = String(invoiceDate).slice(0, 10);
@@ -1500,13 +1532,15 @@ async function listSalesInvoices({
     const invoices = hasMore ? listRes.rows.slice(0, safeLimit) : listRes.rows;
 
     // KPI summary across active non-cancelled invoices
+    const kpiParams = firmId ? [shopId, firmId] : [shopId];
+    const kpiFirmClause = firmId ? 'AND si.firm_id = $2' : '';
     const kpiRes = await client.query(
       `SELECT COUNT(*)::int AS invoices_count,
               COALESCE(SUM(COALESCE(si.grand_total, si.total_amount)), 0) AS total_sales,
               COALESCE(SUM(si.balance_amount), 0) AS new_credit_udhar
        FROM sales_invoices si
-       WHERE si.shop_id = $1 AND COALESCE(si.is_active, TRUE) = TRUE AND si.status <> 'CANCELLED'`,
-      [shopId]
+       WHERE si.shop_id = $1 ${kpiFirmClause} AND COALESCE(si.is_active, TRUE) = TRUE AND si.status <> 'CANCELLED'`,
+      kpiParams
     );
 
     const payAggRes = await client.query(
@@ -1693,6 +1727,8 @@ async function getSalesInvoiceById({ shopId, invoiceId }) {
       invoice.is_spare_parts = true;
       invoice.items = invoice.custom_field_values.spare_part_items.map((sp, idx) => ({
         id: sp.spare_part_id || `sp-${idx}`,
+        supplier_id: sp.supplier_id || null,
+        firm_id: sp.firm_id || invoice.firm_id || null,
         brand_name: 'Spare Part',
         model_name: sp.name || sp.sku || 'Spare Part',
         frame_number_snapshot: sp.sku || '',
@@ -2795,7 +2831,7 @@ async function updateSalesInvoice({ shopId, userId, invoiceId, payload = {}, ipA
         const unitRes = await client.query(
           `SELECT cu.id, cu.variant_id, cu.frame_number, cu.battery_no, cu.charger_no, cu.motor_no, cu.controller_no,
                   cu.status, cu.landing_cost, cu.selling_price, cu.mrp,
-                  cm.hsn_code, COALESCE(cm.gst_rate, cv.default_gst_rate, 12.00) AS default_gst_rate,
+                  cm.hsn_code, COALESCE(cm.gst_rate, cv.default_gst_rate, 5.00) AS default_gst_rate,
                   COALESCE(cm.warranty_months, 12) AS warranty_months,
                   COALESCE(cm.is_electric, cm.is_e_cycle) AS is_electric
            FROM cycle_units cu
@@ -2852,13 +2888,7 @@ async function updateSalesInvoice({ shopId, userId, invoiceId, payload = {}, ipA
       splitPayments: splitPayload,
     });
 
-    if (calc.raw_total_settled > calc.grand_total + 0.01) {
-      const err = new Error(
-        `Total paid amount (₹${calc.raw_total_settled.toFixed(2)}) cannot exceed Grand Total (₹${calc.grand_total.toFixed(2)})`
-      );
-      err.statusCode = 400;
-      throw err;
-    }
+    applyDefensivePaymentRounding(calc);
 
     const rawDate = payload.invoice_date || inv.invoice_date || new Date();
     const nextDate = rawDate instanceof Date ? rawDate.toISOString() : String(rawDate);
@@ -3453,6 +3483,7 @@ async function convertEstimationToInvoice({ shopId, userId, firmId = null, estim
 
 module.exports = {
   calculateSalesTotals,
+  applyDefensivePaymentRounding,
   getNextNumber,
   searchAvailableUnits,
   searchCustomersQuick,

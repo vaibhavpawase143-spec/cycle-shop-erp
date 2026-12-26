@@ -481,6 +481,23 @@ function SalesRegisterContent({ activeShop }) {
         <div className="md:col-span-2">
           <input type="date" value={to} onChange={(e) => setTo(e.target.value)} className="w-full rounded-lg border border-slate-300 px-2 py-2" />
         </div>
+        {(q || typeFilter !== 'ALL' || payFilter !== 'ALL' || from || to) && (
+          <div className="md:col-span-12 flex justify-end">
+            <button
+              type="button"
+              onClick={() => {
+                setQ('');
+                setTypeFilter('ALL');
+                setPayFilter('ALL');
+                setFrom('');
+                setTo('');
+              }}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              Clear Filter
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Invoices Table */}

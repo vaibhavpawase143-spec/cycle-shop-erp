@@ -2,6 +2,7 @@ import React, { useCallback, useState } from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   ScrollView,
   StyleSheet,
@@ -18,6 +19,7 @@ import * as Haptics from 'expo-haptics';
 import { useFocusEffect, useRouter } from 'expo-router';
 import {
   findUnitByFrameLocal,
+  getCachedShopProfile,
   listCachedCustomers,
   reserveLocalUnit,
   saveLocalDraftInvoice,
@@ -27,6 +29,10 @@ import { getConnectionStatus, onSyncComplete, runFullSync } from '../../src/sync
 import { getAuthSession } from '../../src/storage/secure';
 import { setScanCallback } from '../../src/utils/scanBus';
 import { formatINR } from '../../src/utils/format';
+import { calculateBillTotals, resolveUnitGstRate, toMoney } from '../../src/utils/tax';
+import { getPrintSettings, getTemplateById } from '../../src/printing/printSettings';
+import BillPreviewModal from '../../src/printing/BillPreviewModal';
+import PrinterSettingsCard from '../../src/printing/PrinterSettingsCard';
 import { showToast } from '../../src/components/Toast';
 import SyncBanner from '../../src/components/SyncBanner';
 import { AnimatedPressable, FadeInView } from '../../src/components/AnimatedUI';
@@ -50,18 +56,32 @@ export default function EmployeeQuickBillScreen() {
   const [payMode, setPayMode] = useState('CASH');
   const [discountPct, setDiscountPct] = useState('0');
   const [session, setSession] = useState(null);
+  const [shopProfile, setShopProfile] = useState(null);
+  const [printSettings, setPrintSettings] = useState(null);
+  const [invoiceType, setInvoiceType] = useState('RETAIL');
+  const [billingMode, setBillingMode] = useState('GST');
+  const [savedReceipt, setSavedReceipt] = useState(null);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
 
   const loadState = useCallback(async () => {
-    const [status, pending, custs, sess] = await Promise.all([
+    const [status, pending, custs, sess, sp, pSet] = await Promise.all([
       getConnectionStatus(),
       getPendingSyncCount(),
       listCachedCustomers(''),
       getAuthSession(),
+      getCachedShopProfile(),
+      getPrintSettings(),
     ]);
     setConn(status);
     setPendingCount(pending);
     setCustomers(custs.filter((c) => !c.is_walkin && String(c.phone || '').replace(/\D/g, '').length >= 10));
     setSession(sess);
+    setShopProfile(sp);
+    setPrintSettings(pSet);
+    const gstSt = String(sp?.firm_gst_type || sp?.gst_status || '').toUpperCase();
+    if (gstSt === 'NON_GST') {
+      setBillingMode('NON_GST');
+    }
   }, []);
 
   useFocusEffect(
@@ -109,12 +129,15 @@ export default function EmployeeQuickBillScreen() {
     setFrameQuery('');
   };
 
-  const subtotal = cart.reduce((s, u) => s + Number(u.selling_price || u.mrp || 0), 0);
   const cappedPct = Math.min(MAX_DISCOUNT_PCT, Math.max(0, Number(discountPct || 0)));
-  const discountAmt = Math.round((subtotal * cappedPct) / 100);
-  const taxable = Math.max(0, subtotal - discountAmt);
-  const gstAmt = Math.round(taxable * 0.12); // Locked 12% GST
-  const grandTotal = taxable + gstAmt;
+  const billTotals = calculateBillTotals({
+    items: cart,
+    billingMode,
+    discountType: 'PERCENT',
+    discountValue: cappedPct,
+  });
+  const gstAmt = billTotals.gstAmount;
+  const grandTotal = billTotals.grandTotal;
 
   const handleCreateQuickBill = async () => {
     if (cart.length === 0) {
@@ -140,16 +163,44 @@ export default function EmployeeQuickBillScreen() {
     }
 
     const paidAmount = payMode === 'UDHAARI' || payMode === 'DRAFT' ? 0 : grandTotal;
-    const balanceAmount = grandTotal - paidAmount;
+    const balanceAmount = toMoney(Math.max(0, grandTotal - paidAmount));
     const localRefNo = generateLocalRef('DRAFT');
     const cleanCustName = selectedCustomer?.name || newCustomerName.trim() || `Customer (${typedDigits})`;
+    const cleanCustPhone = selectedCustomer?.whatsapp_no || selectedCustomer?.phone || typedDigits;
+    const receiptItems = [...cart];
+    const receiptSnapshot = {
+      invoiceNo: localRefNo,
+      invoiceDate: new Date().toISOString(),
+      invoiceType,
+      billingMode,
+      shopName: shopProfile?.name || session?.shop?.name || 'CyclePro Shop',
+      customerName: cleanCustName,
+      phone: cleanCustPhone,
+      items: billTotals.computedItems,
+      subtotal: billTotals.subtotal,
+      discountAmount: billTotals.discountAmount,
+      grandTotal,
+      paidAmount,
+      balanceAmount,
+      gstTotal: gstAmt,
+      cgstAmount: billTotals.cgstAmount,
+      sgstAmount: billTotals.sgstAmount,
+      gstRateLabel: billTotals.gstRateLabel,
+      paymentMode: payMode,
+      splitPayments: {
+        cash_amount: payMode === 'CASH' ? paidAmount : 0,
+        upi_amount: payMode === 'UPI' ? paidAmount : 0,
+        bank_amount: 0,
+      },
+      isOfflineDraft: true,
+    };
 
     await enqueueSyncTx({
       txType: 'SALE',
       localRefNo,
       payload: {
-        invoice_type: 'RETAIL',
-        billing_mode: 'GST',
+        invoice_type: invoiceType,
+        billing_mode: billingMode,
         customer_id: selectedCustomer?.id || null,
         new_customer: selectedCustomer
           ? undefined
@@ -165,8 +216,8 @@ export default function EmployeeQuickBillScreen() {
           frame_number: u.frame_number,
           variant_id: u.variant_id,
           hsn_code: u.hsn_code || '87120010',
-          selling_price: Number(u.selling_price || u.mrp || 0),
-          gst_rate: Number(u.gst_rate || 12),
+          selling_price: toMoney(u.selling_price || u.mrp || 0),
+          gst_rate: resolveUnitGstRate(u, billingMode),
         })),
         payments: paidAmount > 0 ? [{ mode: payMode === 'UPI' ? 'UPI' : 'CASH', amount: paidAmount }] : [],
         split_payments: {
@@ -208,7 +259,13 @@ export default function EmployeeQuickBillScreen() {
     setSelectedCustomer(null);
     const syncRes = await runFullSync().catch((err) => ({ ok: false, error: err?.message }));
     await loadState();
-    if (syncRes?.ok && !(syncRes.failedCount > 0) && !(syncRes.conflictCount > 0)) {
+    const syncClean = syncRes?.ok && !(syncRes.failedCount > 0) && !(syncRes.conflictCount > 0);
+    setSavedReceipt({
+      ...receiptSnapshot,
+      invoiceNo: syncClean ? `${localRefNo} (Synced)` : localRefNo,
+      isOfflineDraft: !syncClean,
+    });
+    if (syncClean) {
       showToast('Bill saved & synced with desktop', 'success');
     } else if (syncRes?.failedCount > 0 || syncRes?.conflictCount > 0) {
       Alert.alert(
@@ -254,6 +311,37 @@ export default function EmployeeQuickBillScreen() {
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
+          <View style={styles.quickModeBar}>
+            {['RETAIL', 'WHOLESALE'].map((t) => {
+              const active = invoiceType === t;
+              return (
+                <TouchableOpacity
+                  key={t}
+                  style={[styles.qChip, active && styles.qChipActive]}
+                  onPress={() => setInvoiceType(t)}
+                >
+                  <Text style={[styles.qChipTxt, active && { color: COLORS.white }]} allowFontScaling={false}>
+                    {t === 'RETAIL' ? 'RET' : 'WHO'}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+            <TouchableOpacity
+              style={[styles.qChip, billingMode === 'NON_GST' && styles.qChipWarn]}
+              onPress={() => setBillingMode((m) => (m === 'GST' ? 'NON_GST' : 'GST'))}
+            >
+              <Text
+                style={[styles.qChipTxt, billingMode === 'NON_GST' && { color: COLORS.warningText }]}
+                allowFontScaling={false}
+              >
+                {billingMode === 'GST' ? 'GST Invoice' : 'Bill of Supply'}
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.qPrintIcon} onPress={() => setSettingsModalOpen(true)}>
+              <Ionicons name="print-outline" size={16} color={COLORS.navy} />
+            </TouchableOpacity>
+          </View>
+
           <FadeInView duration={220} style={[styles.card, SHADOW]}>
             <View style={styles.rowBetween}>
               <View style={styles.secHead}>
@@ -457,7 +545,7 @@ export default function EmployeeQuickBillScreen() {
             <View style={styles.gstLockStrip}>
               <Ionicons name="lock-closed-outline" size={14} color={COLORS.navyMid} />
               <Text style={styles.gstLockText} maxFontSizeMultiplier={MAX_FONT_SCALE}>
-                GST 12% locked ({formatINR(gstAmt)}) • HSN non-editable
+                {billTotals.gstRateLabel} locked ({formatINR(gstAmt)}) • HSN non-editable
               </Text>
             </View>
 
@@ -493,14 +581,68 @@ export default function EmployeeQuickBillScreen() {
               {formatINR(grandTotal)}
             </Text>
           </View>
+          <TouchableOpacity
+            style={styles.previewMiniBtn}
+            onPress={() => {
+              if (cart.length === 0) {
+                Alert.alert('Empty Cart', 'Add a cycle first to preview the bill.');
+                return;
+              }
+              setSavedReceipt({
+                invoiceNo: 'DRAFT-PREVIEW',
+                invoiceDate: new Date().toISOString(),
+                invoiceType,
+                billingMode,
+                shopName: shopProfile?.name || session?.shop?.name || 'CyclePro Shop',
+                customerName: selectedCustomer?.name || newCustomerName.trim() || 'Walk-in Customer',
+                phone: selectedCustomer?.phone || newCustomerMobile.trim() || '',
+                items: billTotals.computedItems,
+                subtotal: billTotals.subtotal,
+                discountAmount: billTotals.discountAmount,
+                grandTotal,
+                paidAmount: payMode === 'UDHAARI' || payMode === 'DRAFT' ? 0 : grandTotal,
+                balanceAmount: payMode === 'UDHAARI' || payMode === 'DRAFT' ? grandTotal : 0,
+                gstTotal: gstAmt,
+                paymentMode: payMode,
+                isOfflineDraft: true,
+              });
+            }}
+          >
+            <Ionicons name="eye-outline" size={18} color={COLORS.navy} />
+          </TouchableOpacity>
           <AnimatedPressable style={styles.checkoutBtn} onPress={handleCreateQuickBill}>
-            <Ionicons name="checkmark-circle-outline" size={19} color={COLORS.white} />
+            <Ionicons name="print-outline" size={18} color={COLORS.white} />
             <Text style={styles.checkoutText} allowFontScaling={false}>
-              Checkout
+              Save &amp; Print
             </Text>
           </AnimatedPressable>
         </View>
       </KeyboardAvoidingView>
+
+      <BillPreviewModal
+        visible={Boolean(savedReceipt)}
+        onClose={() => setSavedReceipt(null)}
+        billData={savedReceipt}
+        shopProfile={shopProfile}
+        initialSettings={printSettings}
+        onSettingsChanged={setPrintSettings}
+      />
+
+      <Modal visible={settingsModalOpen} transparent animationType="slide" onRequestClose={() => setSettingsModalOpen(false)}>
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalCard, SHADOW_LG, { paddingBottom: Math.max(insets.bottom + 16, 22), maxHeight: '85%' }]}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', width: '100%', marginBottom: 8 }}>
+              <Text style={styles.modalTitle}>Print Setup ({getTemplateById(printSettings?.templateId).shortName})</Text>
+              <TouchableOpacity onPress={() => setSettingsModalOpen(false)}>
+                <Ionicons name="close-outline" size={24} color={COLORS.textSecondary} />
+              </TouchableOpacity>
+            </View>
+            <ScrollView style={{ width: '100%' }}>
+              <PrinterSettingsCard />
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -699,10 +841,90 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
     backgroundColor: COLORS.teal,
-    paddingHorizontal: SPACING.xl,
+    paddingHorizontal: SPACING.lg,
     minHeight: SPACING.touchLg,
     borderRadius: RADIUS.md,
     justifyContent: 'center',
   },
+  quickModeBar: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  qChip: {
+    paddingHorizontal: 10,
+    minHeight: 32,
+    borderRadius: RADIUS.pill,
+    backgroundColor: COLORS.card,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  qChipActive: { backgroundColor: COLORS.navy, borderColor: COLORS.navy },
+  qChipWarn: { backgroundColor: COLORS.warningBg, borderColor: COLORS.warningBorder },
+  qChipTxt: { fontSize: 11.5, fontWeight: '800', color: COLORS.navyMid },
+  qPrintIcon: {
+    marginLeft: 'auto',
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: COLORS.card,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  previewMiniBtn: {
+    width: 44,
+    height: SPACING.touchLg,
+    borderRadius: RADIUS.md,
+    backgroundColor: COLORS.canvas,
+    borderWidth: 1,
+    borderColor: COLORS.borderStrong,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   checkoutText: { color: COLORS.white, fontSize: 14.5, fontWeight: '800' },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(9, 28, 47, 0.58)',
+    justifyContent: 'flex-end',
+  },
+  modalCard: {
+    backgroundColor: COLORS.card,
+    borderTopLeftRadius: RADIUS.xxl,
+    borderTopRightRadius: RADIUS.xxl,
+    paddingHorizontal: SPACING.xl,
+    paddingTop: SPACING.xl,
+    alignItems: 'center',
+  },
+  modalBadge: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: COLORS.success,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: SPACING.sm,
+  },
+  modalTitle: { fontSize: 20, fontWeight: '800', color: COLORS.navy },
+  modalSub: { fontSize: 15, fontWeight: '800', color: COLORS.tealDark, marginTop: 2, fontVariant: ['tabular-nums'] },
+  modalMeta: { fontSize: 12.5, color: COLORS.textSecondary, marginTop: 2 },
+  modalShareRow: { flexDirection: 'row', gap: SPACING.sm, width: '100%', marginTop: SPACING.sm },
+  modalBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    minHeight: SPACING.touchMin,
+    borderRadius: RADIUS.md,
+  },
+  modalBtnText: { color: COLORS.white, fontSize: 14, fontWeight: '800' },
+  modalOutlineBtn: {
+    width: '100%',
+    minHeight: SPACING.touchMin,
+    borderRadius: RADIUS.md,
+    borderWidth: 1.5,
+    borderColor: COLORS.navy,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalOutlineText: { color: COLORS.navy, fontSize: 14, fontWeight: '800' },
 });
