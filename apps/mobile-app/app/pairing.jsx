@@ -231,8 +231,15 @@ export default function PairingScreen() {
     setPingStatus(null);
     try {
       const fallbackUrl = mode === 'VPS' ? cleanLan : cleanVps;
+      let resPing = null;
+      let pingErr = null;
       try {
-        const resPing = await pingWithFallback(targetUrl, fallbackUrl);
+        resPing = await pingWithFallback(targetUrl, fallbackUrl);
+      } catch (err) {
+        pingErr = err;
+      }
+
+      if (resPing) {
         await savePairingConfig({
           mode: resPing.mode,
           lanUrl: cleanLan,
@@ -243,11 +250,15 @@ export default function PairingScreen() {
         });
         setApiBaseUrl(resPing.activeUrl);
         setPingStatus({ ok: true, label: `Reachable via ${resPing.mode}`, url: resPing.activeUrl });
-        await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        Alert.alert('Connected', `Verified via ${resPing.mode}:\n${resPing.activeUrl}`, [
-          { text: 'Continue to Login', onPress: () => router.replace('/login') },
-        ]);
-      } catch {
+        await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+        if (Platform.OS === 'web') {
+          router.replace('/login');
+        } else {
+          Alert.alert('Connected', `Verified via ${resPing.mode}:\n${resPing.activeUrl}`, [
+            { text: 'Continue to Login', onPress: () => router.replace('/login') },
+          ]);
+        }
+      } else {
         await savePairingConfig({
           mode,
           lanUrl: cleanLan,
@@ -257,15 +268,21 @@ export default function PairingScreen() {
           shopName: shopName.trim() || 'CyclePro Shop',
         });
         setApiBaseUrl(targetUrl);
-        setPingStatus({ ok: false, label: 'Offline — Neither LAN nor VPS responded' });
-        Alert.alert(
-          'Server Offline',
-          'Could not reach LAN or VPS. Save anyway for Offline mode?',
-          [
-            { text: 'Retry', style: 'cancel' },
-            { text: 'Save Offline', onPress: () => router.replace('/login') },
-          ]
-        );
+        const msg =
+          pingErr?.message && pingErr.message.includes('not a CyclePro API')
+            ? pingErr.message
+            : 'Offline — Neither LAN nor VPS responded';
+        setPingStatus({ ok: false, label: msg });
+        if (Platform.OS !== 'web') {
+          Alert.alert(
+            'Server Offline',
+            `${msg}\nSave anyway for Offline mode?`,
+            [
+              { text: 'Retry', style: 'cancel' },
+              { text: 'Save Offline', onPress: () => router.replace('/login') },
+            ]
+          );
+        }
       }
     } finally {
       setTesting(false);
