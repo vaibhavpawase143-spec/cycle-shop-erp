@@ -688,11 +688,13 @@ function LicenseContent({ reloadProfile }) {
                       setOtpSent(true);
                       setOtpCooldown(res.data?.cooldown_seconds || 60);
                       setConvertOtpFeedback({
-                        type: 'success',
+                        type: res.data?.delivery_mode === 'LOCAL_CONSOLE' && !res.data?.dev_otp ? 'error' : 'success',
                         text: res.data?.dev_otp
                           ? tr('Verification code sent (Local Console OTP: {{otp}})', {
                               otp: res.data.dev_otp,
                             })
+                          : res.data?.delivery_mode === 'LOCAL_CONSOLE'
+                          ? tr('Verification email was not sent (SMTP not configured on local server).')
                           : tr('6-digit verification code sent to {{email}}', {
                               email: convertForm.owner_email.trim(),
                             }),
@@ -703,7 +705,7 @@ function LicenseContent({ reloadProfile }) {
                       }
                       setConvertOtpFeedback({
                         type: 'error',
-                        text: err.response?.data?.error || 'Failed to send verification OTP',
+                        text: err.friendlyMessage || err.response?.data?.error || 'Failed to send verification OTP',
                       });
                     } finally {
                       setOtpSending(false);
@@ -754,7 +756,7 @@ function LicenseContent({ reloadProfile }) {
                       } catch (err) {
                         setConvertOtpFeedback({
                           type: 'error',
-                          text: err.response?.data?.error || 'Invalid verification code',
+                          text: err.friendlyMessage || err.response?.data?.error || 'Invalid verification code',
                         });
                       } finally {
                         setOtpVerifying(false);

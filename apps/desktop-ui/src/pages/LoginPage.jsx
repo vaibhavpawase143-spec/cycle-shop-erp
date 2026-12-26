@@ -361,7 +361,7 @@ export default function LoginPage() {
                     setError('');
                     alert(data.message);
                   } catch (err) {
-                    setForgotMsg({ type: 'error', text: err.response?.data?.error || 'Failed to reset password' });
+                    setForgotMsg({ type: 'error', text: err.friendlyMessage || err.response?.data?.error || 'Failed to reset password' });
                   } finally {
                     setForgotBusy(false);
                   }
@@ -412,7 +412,7 @@ export default function LoginPage() {
                         if (err.response?.data?.retry_after_seconds) {
                           setForgotCooldown(err.response.data.retry_after_seconds);
                         }
-                        setForgotMsg({ type: 'error', text: err.response?.data?.error || 'Failed to resend OTP' });
+                        setForgotMsg({ type: 'error', text: err.friendlyMessage || err.response?.data?.error || 'Failed to resend OTP' });
                       } finally {
                         setForgotBusy(false);
                       }

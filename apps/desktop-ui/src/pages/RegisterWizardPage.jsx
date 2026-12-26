@@ -139,12 +139,12 @@ export default function RegisterWizardPage() {
       if (data.delivery_mode === 'LOCAL_CONSOLE' && data.dev_otp) {
         setOtpInfo(`Dev mode (SMTP not configured): check server logs or use code ${data.dev_otp}`);
       } else if (data.delivery_mode === 'LOCAL_CONSOLE') {
-        setOtpInfo('Local console mode: verification code logged on local-api server.');
+        setOtpInfo('Local console mode: verification email was not sent (SMTP not configured).');
       } else {
         setOtpInfo(`Verification code sent to ${cleanEmail}`);
       }
     } catch (err) {
-      setError(err.response?.data?.error || tr('Failed to send email OTP'));
+      setError(err.friendlyMessage || err.response?.data?.error || tr('Failed to send email OTP'));
       if (err.response?.data?.retry_after_seconds) {
         setOtpCooldown(err.response.data.retry_after_seconds);
       }
@@ -170,7 +170,7 @@ export default function RegisterWizardPage() {
       setEmailVerificationToken(data.email_verification_token || '');
       setOtpInfo('');
     } catch (err) {
-      setError(err.response?.data?.error || tr('Invalid or expired OTP'));
+      setError(err.friendlyMessage || err.response?.data?.error || tr('Invalid or expired OTP'));
     } finally {
       setLoading(false);
     }
