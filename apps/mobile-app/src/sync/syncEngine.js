@@ -154,17 +154,19 @@ async function performFullSync() {
     }
   }
 
-  // Pull full dataset if SQLite cache is empty, shop changed, or Owner upgraded before ledger/accounts tables existed
+  // Pull full dataset if SQLite cache is empty, shop changed, or Owner upgraded before ledger/accounts/templates existed
   try {
-    const [since, counts, gstRatesSynced, shopProfileSynced] = await Promise.all([
+    const [since, counts, gstRatesSynced, shopProfileSynced, templatesSynced] = await Promise.all([
       getMeta('last_synced_at'),
       getCachedCounts(),
       getMeta('gst_rates_synced_v2'),
       getMeta('shop_profile_synced_v1'),
+      getMeta('templates_synced_v1'),
     ]);
     const forceFull =
       gstRatesSynced !== '1' ||
       shopProfileSynced !== '1' ||
+      templatesSynced !== '1' ||
       counts.units === 0 ||
       (isOwner && counts.accounts === 0 && counts.ledgerEntries === 0 && counts.payments === 0) ||
       (currentShopId && lastShopId !== currentShopId);
@@ -180,6 +182,7 @@ async function performFullSync() {
     await setMeta('last_synced_at', serverTime);
     await setMeta('gst_rates_synced_v2', '1');
     await setMeta('shop_profile_synced_v1', '1');
+    await setMeta('templates_synced_v1', '1');
     if (currentShopId) {
       await setMeta('last_synced_shop_id', currentShopId);
     }

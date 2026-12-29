@@ -167,6 +167,9 @@ export default function OwnerStockScreen() {
         <SparePartsStockPanel
           isOwner={true}
           onOpenStocktake={() => setSection('STOCKTAKE')}
+          onSelectForBill={(part) =>
+            router.push({ pathname: '/sales-entry', params: { module: 'SPARE', partId: part.id } })
+          }
         />
       ) : section === 'STOCKTAKE' ? (
         <View style={{ flex: 1 }}>

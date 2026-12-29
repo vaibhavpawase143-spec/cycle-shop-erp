@@ -183,11 +183,14 @@ export default function BillsReportsScreen() {
   const buildSelectedReceiptProps = () => {
     if (!selectedBill) return null;
     const gstTotal = selectedItems.reduce((s, it) => s + Number(it.gst_amount || 0), 0);
-    const subtotal = selectedItems.reduce(
+    const itemsSub = selectedItems.reduce(
       (s, it) => s + Number(it.selling_price || 0) * Math.max(1, Number(it.qty || 1)),
       0
     );
-    const discountAmount = selectedItems.reduce((s, it) => s + Number(it.discount_amount || 0), 0);
+    const itemsDisc = selectedItems.reduce((s, it) => s + Number(it.discount_amount || 0), 0);
+    const subtotal = Number(selectedBill.subtotal || 0) > 0 ? Number(selectedBill.subtotal) : itemsSub;
+    const discountAmount =
+      Number(selectedBill.discount_amount || 0) > 0 ? Number(selectedBill.discount_amount) : itemsDisc;
     return {
       phone: selectedBill.customer_phone || '',
       invoiceNo: selectedBill.invoice_no,
@@ -196,13 +199,28 @@ export default function BillsReportsScreen() {
       billingMode: selectedBill.billing_mode,
       isOfflineDraft: Boolean(selectedBill.is_offline_draft),
       shopName,
+      salesmanName: selectedBill.staff_name || '',
       customerName: selectedBill.customer_name || 'Walk-in',
+      customerAddress: selectedBill.customer_address || '',
+      customerCity: selectedBill.customer_city || '',
+      customerState: selectedBill.customer_state || '',
+      customerStateCode: selectedBill.customer_state_code || '',
+      customerGstin: selectedBill.customer_gstin || '',
+      customerCurrentBalance: Number(selectedBill.customer_current_balance || 0),
+      deliveryNote: selectedBill.delivery_note || '',
+      termsSnapshot: selectedBill.terms_snapshot || '',
       items: selectedItems,
       subtotal,
       discountAmount,
+      additionalCharges: Number(selectedBill.additional_charges || 0),
+      cgstAmount: Number(selectedBill.cgst_amount || 0),
+      sgstAmount: Number(selectedBill.sgst_amount || 0),
+      igstAmount: Number(selectedBill.igst_amount || 0),
+      roundOff: Number(selectedBill.round_off || 0),
       grandTotal: selectedBill.grand_total,
       paidAmount: selectedBill.paid_amount,
       balanceAmount: selectedBill.balance_amount,
+      paymentStatus: selectedBill.payment_status,
       gstTotal,
       payments: selectedPayments,
       paymentMode: selectedModeBadge?.label || 'CASH',

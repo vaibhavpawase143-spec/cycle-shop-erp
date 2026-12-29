@@ -1,7 +1,20 @@
 import { buildBillHtml } from './billTemplate';
-import { getPrintSettings } from './printSettings';
+import { getPrintSettings, resolveActiveTemplate } from './printSettings';
+import { getCachedInvoiceTemplates } from '../db/sqlite';
 
 let printInFlight = false;
+
+async function buildEffectiveSettings(overrideSettings = null) {
+  const [saved, syncedTemplates] = await Promise.all([
+    getPrintSettings(),
+    getCachedInvoiceTemplates().catch(() => []),
+  ]);
+  const settings = overrideSettings ? { ...saved, ...overrideSettings } : saved;
+  if (!settings.templateConfig) {
+    settings.templateConfig = resolveActiveTemplate(settings, syncedTemplates);
+  }
+  return settings;
+}
 
 export async function printBill(billData, shopProfile = null, overrideSettings = null) {
   if (printInFlight) {
@@ -9,8 +22,7 @@ export async function printBill(billData, shopProfile = null, overrideSettings =
   }
   printInFlight = true;
   try {
-    const saved = await getPrintSettings();
-    const settings = overrideSettings ? { ...saved, ...overrideSettings } : saved;
+    const settings = await buildEffectiveSettings(overrideSettings);
     const html = buildBillHtml(billData, shopProfile, settings);
     if (typeof window !== 'undefined') {
       const win = window.open('', '_blank', 'width=860,height=920');

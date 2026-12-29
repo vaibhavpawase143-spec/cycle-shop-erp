@@ -1,15 +1,17 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Platform, StyleSheet, Switch, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import {
   PAPER_FORMATS,
-  PRINT_TEMPLATES,
+  PRINT_LANGUAGES,
+  buildTemplateChoices,
   getPrintSettings,
+  resolveActiveTemplate,
   savePrintSettings,
 } from './printSettings';
 import { pickSystemPrinter } from './printService';
-import { getCachedShopProfile } from '../db/sqlite';
+import { getCachedInvoiceTemplates, getCachedShopProfile } from '../db/sqlite';
 import BillPreviewModal from './BillPreviewModal';
 import { showToast } from '../components/Toast';
 import { AnimatedPressable } from '../components/AnimatedUI';
@@ -22,47 +24,91 @@ const SAMPLE_BILL = {
   billingMode: 'GST',
   customerName: 'Aarav Deshmukh',
   phone: '9823011223',
-  customerAddress: 'MG Road, Sangamner',
+  customerAddress: '42, MG Road, Near Bus Stand',
+  customerCity: 'Sangamner',
+  salesmanName: 'Showroom Staff',
+  customerCurrentBalance: 3500,
   items: [
     {
-      brand_name: 'Hero',
-      model_name: 'Meraki 27.5T',
+      brand_name: 'Hero Lectro',
+      model_name: 'C5X Alloy E-Cycle',
       size: '27.5T',
-      frame_number: 'MERAKI-SAMPLE-371',
-      hsn_code: '87120010',
+      color: 'Matte Black',
+      frame_number: 'LECTRO-C5X-26001',
+      e_cycle_serials_json: { battery_no: 'BAT-99201', motor_no: 'MOT-55102', charger_no: 'CHG-1102' },
+      hsn_code: '87116010',
+      mrp: 29999,
       qty: 1,
-      selling_price: 7800,
+      selling_price: 28000,
+      item_discount: 1000,
+      gst_rate: 5,
+      gst_amount: 1285.71,
+      line_total: 27000,
+    },
+    {
+      brand_name: 'Hero',
+      model_name: 'Sprint Junior 16T',
+      size: '16T',
+      color: 'Blue',
+      frame_number: 'HERO-SJ16-00419',
+      hsn_code: '87120010',
+      mrp: 3990,
+      qty: 1,
+      selling_price: 1500,
       item_discount: 0,
       gst_rate: 5,
-      gst_amount: 390,
-      line_total: 8190,
+      gst_amount: 71.43,
+      line_total: 1500,
     },
   ],
-  subtotal: 7800,
-  discountAmount: 0,
-  additionalCharges: 0,
-  gstTotal: 390,
+  subtotal: 29500,
+  discountAmount: 1000,
+  additionalCharges: 250,
+  cgstAmount: 684.52,
+  sgstAmount: 684.53,
+  igstAmount: 0,
   roundOff: 0,
-  grandTotal: 8190,
-  paidAmount: 8190,
-  balanceAmount: 0,
-  splitPayments: { cash_amount: 8190, upi_amount: 0, bank_amount: 0 },
+  grandTotal: 28750,
+  paidAmount: 25250,
+  balanceAmount: 3500,
+  payments: [
+    { payment_mode: 'UPI', amount: 15250 },
+    { payment_mode: 'CASH', amount: 10000 },
+  ],
 };
 
 export default function PrinterSettingsCard() {
   const [settings, setSettings] = useState(null);
   const [shopProfile, setShopProfile] = useState(null);
+  const [syncedTemplates, setSyncedTemplates] = useState([]);
   const [previewOpen, setPreviewOpen] = useState(false);
 
   useEffect(() => {
     (async () => {
-      const [saved, sp] = await Promise.all([getPrintSettings(), getCachedShopProfile()]);
+      const [saved, sp, tpls] = await Promise.all([
+        getPrintSettings(),
+        getCachedShopProfile(),
+        getCachedInvoiceTemplates().catch(() => []),
+      ]);
       setSettings(saved);
       setShopProfile(sp);
+      setSyncedTemplates(Array.isArray(tpls) ? tpls : []);
     })();
   }, []);
 
+  const templateChoices = useMemo(
+    () => buildTemplateChoices(syncedTemplates),
+    [syncedTemplates]
+  );
+
+  const activeTemplate = useMemo(
+    () => (settings ? resolveActiveTemplate(settings, syncedTemplates) : null),
+    [settings, syncedTemplates]
+  );
+
   if (!settings) return null;
+
+  const activeId = activeTemplate?.id ? String(activeTemplate.id) : settings.templateId;
 
   const update = async (patch) => {
     Haptics.selectionAsync().catch(() => {});
@@ -88,9 +134,34 @@ export default function PrinterSettingsCard() {
         <View style={styles.iconBox}>
           <Ionicons name="print-outline" size={16} color={COLORS.teal} />
         </View>
-        <Text style={styles.title} maxFontSizeMultiplier={MAX_FONT_SCALE}>
-          Printer &amp; Bill Format
-        </Text>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={styles.title} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+            Printer &amp; Bill Format
+          </Text>
+          {syncedTemplates.length > 0 ? (
+            <Text style={styles.syncedNote}>
+              {syncedTemplates.length} Desktop EXE template{syncedTemplates.length === 1 ? '' : 's'} synced
+            </Text>
+          ) : null}
+        </View>
+      </View>
+
+      <Text style={styles.label}>Bill Print Language</Text>
+      <View style={[styles.chipRow, { marginBottom: SPACING.md }]}>
+        {PRINT_LANGUAGES.map((l) => {
+          const active = settings.printLanguage === l.key;
+          return (
+            <TouchableOpacity
+              key={l.key}
+              style={[styles.chip, active && styles.chipActive]}
+              onPress={() => update({ printLanguage: l.key })}
+            >
+              <Text style={[styles.chipText, active && { color: COLORS.white }]} allowFontScaling={false}>
+                {l.label}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
       </View>
 
       <Text style={styles.label}>Paper Format</Text>
@@ -113,8 +184,8 @@ export default function PrinterSettingsCard() {
 
       <Text style={[styles.label, { marginTop: SPACING.md }]}>Bill Template</Text>
       <View style={styles.tplList}>
-        {PRINT_TEMPLATES.map((t) => {
-          const active = settings.templateId === t.id;
+        {templateChoices.map((t) => {
+          const active = activeId === t.id;
           return (
             <TouchableOpacity
               key={t.id}
@@ -125,6 +196,13 @@ export default function PrinterSettingsCard() {
               <Text style={[styles.tplText, active && { color: COLORS.navy, fontWeight: '800' }]} numberOfLines={1}>
                 {t.name}
               </Text>
+              {t.isDefault ? (
+                <View style={styles.defaultTag}>
+                  <Text style={styles.defaultTagTxt} allowFontScaling={false}>
+                    {t.isSyncedExe ? 'EXE DEFAULT' : 'DEFAULT'}
+                  </Text>
+                </View>
+              ) : null}
               {active ? <Ionicons name="checkmark-circle" size={18} color={COLORS.teal} /> : null}
             </TouchableOpacity>
           );
@@ -222,6 +300,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   title: { fontSize: 14.5, fontWeight: '800', color: COLORS.navy },
+  syncedNote: { fontSize: 11, fontWeight: '600', color: COLORS.tealDark, marginTop: 1 },
   label: { fontSize: 12, fontWeight: '700', color: COLORS.textSecondary, marginBottom: 6 },
   chipRow: { flexDirection: 'row', gap: 6 },
   chip: {
@@ -251,6 +330,13 @@ const styles = StyleSheet.create({
   tplRowActive: { backgroundColor: COLORS.tealSoft, borderColor: COLORS.tealBorder },
   tplDot: { width: 10, height: 10, borderRadius: 5 },
   tplText: { flex: 1, fontSize: 12.5, fontWeight: '600', color: COLORS.navyMid },
+  defaultTag: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
+    backgroundColor: COLORS.navy,
+  },
+  defaultTagTxt: { color: COLORS.white, fontSize: 9, fontWeight: '800', letterSpacing: 0.3 },
   rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   copiesRow: { flexDirection: 'row', gap: 6 },
   copyChip: {

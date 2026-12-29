@@ -2,9 +2,22 @@ import { Platform } from 'react-native';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import { buildBillHtml } from './billTemplate';
-import { getPrintSettings } from './printSettings';
+import { getPrintSettings, resolveActiveTemplate } from './printSettings';
+import { getCachedInvoiceTemplates } from '../db/sqlite';
 
 let printInFlight = false;
+
+async function buildEffectiveSettings(overrideSettings = null) {
+  const [saved, syncedTemplates] = await Promise.all([
+    getPrintSettings(),
+    getCachedInvoiceTemplates().catch(() => []),
+  ]);
+  const settings = overrideSettings ? { ...saved, ...overrideSettings } : saved;
+  if (!settings.templateConfig) {
+    settings.templateConfig = resolveActiveTemplate(settings, syncedTemplates);
+  }
+  return settings;
+}
 
 export async function printBill(billData, shopProfile = null, overrideSettings = null) {
   if (printInFlight) {
@@ -12,8 +25,7 @@ export async function printBill(billData, shopProfile = null, overrideSettings =
   }
   printInFlight = true;
   try {
-    const saved = await getPrintSettings();
-    const settings = overrideSettings ? { ...saved, ...overrideSettings } : saved;
+    const settings = await buildEffectiveSettings(overrideSettings);
     const html = buildBillHtml(billData, shopProfile, settings);
     const options = { html };
     if (Platform.OS === 'ios' && settings.selectedPrinter?.url) {
@@ -27,8 +39,7 @@ export async function printBill(billData, shopProfile = null, overrideSettings =
 }
 
 export async function shareBillPdf(billData, shopProfile = null, overrideSettings = null) {
-  const saved = await getPrintSettings();
-  const settings = overrideSettings ? { ...saved, ...overrideSettings } : saved;
+  const settings = await buildEffectiveSettings(overrideSettings);
   const html = buildBillHtml(billData, shopProfile, settings);
   const { uri } = await Print.printToFileAsync({ html });
   if (await Sharing.isAvailableAsync()) {

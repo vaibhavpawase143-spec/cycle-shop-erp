@@ -9,6 +9,11 @@ export const PAPER_FORMATS = [
   { key: 'THERMAL_58', label: '58mm', sub: 'Compact Thermal' },
 ];
 
+export const PRINT_LANGUAGES = [
+  { key: 'en', label: 'English' },
+  { key: 'mr', label: 'मराठी' },
+];
+
 export const PRINT_TEMPLATES = [
   {
     id: 'classic_boxed_gst_a4',
@@ -16,7 +21,9 @@ export const PRINT_TEMPLATES = [
     name: 'Classic Boxed GST A4',
     shortName: 'Classic Boxed A4',
     defaultPaperFormat: 'A4',
+    paper_size: 'A4',
     layoutStyle: 'CLASSIC_BOXED',
+    layout_style: 'CLASSIC_BOXED',
     accentColor: '#0F3D91',
     borderStyle: 'SOLID',
     fontFamily: 'SANS',
@@ -36,7 +43,9 @@ export const PRINT_TEMPLATES = [
     name: 'Traditional Vyapari Stationery A4',
     shortName: 'Vyapari A4',
     defaultPaperFormat: 'A4',
+    paper_size: 'A4',
     layoutStyle: 'TRADITIONAL_VYAPARI',
+    layout_style: 'TRADITIONAL_VYAPARI',
     accentColor: '#7C2D12',
     borderStyle: 'DOUBLE',
     fontFamily: 'SERIF',
@@ -56,7 +65,9 @@ export const PRINT_TEMPLATES = [
     name: '80mm Thermal POS Receipt',
     shortName: 'Thermal 80mm',
     defaultPaperFormat: 'THERMAL_80',
+    paper_size: 'THERMAL_80MM',
     layoutStyle: 'MODERN_CLEAN',
+    layout_style: 'MODERN_CLEAN',
     accentColor: '#0F172A',
     borderStyle: 'NONE',
     fontFamily: 'MONO',
@@ -74,6 +85,7 @@ export const PRINT_TEMPLATES = [
 export const DEFAULT_PRINT_SETTINGS = {
   paperFormat: 'A4',
   templateId: 'classic_boxed_gst_a4',
+  printLanguage: 'en',
   selectedPrinter: null,
   showEcycleSerials: true,
   showGstBreakup: true,
@@ -81,8 +93,64 @@ export const DEFAULT_PRINT_SETTINGS = {
   copies: 1,
 };
 
+export function mapDesktopPaperSize(paperSize) {
+  const s = String(paperSize || 'A4').toUpperCase();
+  if (s === '58MM' || s === 'THERMAL_58') return 'THERMAL_58';
+  if (s === 'THERMAL_80MM' || s === '80MM' || s === 'THERMAL_80') return 'THERMAL_80';
+  if (s === 'A5') return 'A5';
+  return 'A4';
+}
+
 export function getTemplateById(templateId) {
   return PRINT_TEMPLATES.find((t) => t.id === templateId || t.desktopKey === templateId) || PRINT_TEMPLATES[0];
+}
+
+export function buildTemplateChoices(syncedTemplates = []) {
+  if (Array.isArray(syncedTemplates) && syncedTemplates.length > 0) {
+    return syncedTemplates.map((st) => {
+      const accent = st?.config_json?.branding?.accent_color || '#0F3D91';
+      return {
+        id: String(st.id),
+        name: st.template_name || 'Saved EXE Template',
+        shortName: String(st.template_name || 'EXE Template').replace(/\s+Stationery|\s+GST|\s+POS Receipt/gi, '').trim(),
+        defaultPaperFormat: mapDesktopPaperSize(st.paper_size),
+        layoutStyle: String(st.layout_style || 'CLASSIC_BOXED').toUpperCase(),
+        accentColor: accent,
+        isDefault: Boolean(st.is_default),
+        isSyncedExe: true,
+        raw: st,
+      };
+    });
+  }
+  return PRINT_TEMPLATES.map((t) => ({
+    ...t,
+    isDefault: t.id === 'classic_boxed_gst_a4',
+    isSyncedExe: false,
+    raw: null,
+  }));
+}
+
+export function resolveActiveTemplate(settings = {}, syncedTemplates = []) {
+  const targetId = settings?.templateId ? String(settings.templateId) : '';
+  if (Array.isArray(syncedTemplates) && syncedTemplates.length > 0) {
+    const exact = syncedTemplates.find((t) => String(t.id) === targetId);
+    if (exact) return exact;
+    const byName = syncedTemplates.find((t) => {
+      const fallback = getTemplateById(targetId);
+      return (
+        String(t.layout_style || '').toUpperCase() === fallback.layoutStyle ||
+        String(t.template_name || '').toLowerCase() === fallback.name.toLowerCase()
+      );
+    });
+    if (targetId && !PRINT_TEMPLATES.some((p) => p.id === targetId || p.desktopKey === targetId) && byName) {
+      return byName;
+    }
+    const def = syncedTemplates.find((t) => t.is_default) || syncedTemplates[0];
+    if (def && (!targetId || targetId === 'classic_boxed_gst_a4')) return def;
+    if (byName) return byName;
+    return def;
+  }
+  return getTemplateById(targetId);
 }
 
 export async function getPrintSettings() {
@@ -93,12 +161,14 @@ export async function getPrintSettings() {
     const validFormat = PAPER_FORMATS.some((f) => f.key === parsed.paperFormat)
       ? parsed.paperFormat
       : DEFAULT_PRINT_SETTINGS.paperFormat;
-    const validTemplate = getTemplateById(parsed.templateId).id;
+    const validLang = parsed.printLanguage === 'mr' ? 'mr' : 'en';
+    const rawTplId = parsed.templateId ? String(parsed.templateId) : DEFAULT_PRINT_SETTINGS.templateId;
     return {
       ...DEFAULT_PRINT_SETTINGS,
       ...parsed,
       paperFormat: validFormat,
-      templateId: validTemplate,
+      templateId: rawTplId,
+      printLanguage: validLang,
       copies: Number(parsed.copies) === 2 ? 2 : 1,
       showEcycleSerials: parsed.showEcycleSerials !== false,
       showGstBreakup: parsed.showGstBreakup !== false,
@@ -122,7 +192,8 @@ export async function savePrintSettings(patch) {
   if (!PAPER_FORMATS.some((f) => f.key === next.paperFormat)) {
     next.paperFormat = DEFAULT_PRINT_SETTINGS.paperFormat;
   }
-  next.templateId = getTemplateById(next.templateId).id;
+  next.templateId = next.templateId ? String(next.templateId) : DEFAULT_PRINT_SETTINGS.templateId;
+  next.printLanguage = next.printLanguage === 'mr' ? 'mr' : 'en';
   next.copies = Number(next.copies) === 2 ? 2 : 1;
   next.showEcycleSerials = next.showEcycleSerials !== false;
   next.showGstBreakup = next.showGstBreakup !== false;
