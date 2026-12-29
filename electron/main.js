@@ -363,6 +363,11 @@ function startLocalApi(userDataDir, envPath, envValues) {
     USER_DATA_DIR: userDataDir,
     CYCLEPRO_DATA_DIR: userDataDir,
     PORT: String(activeApiPort),
+    APP_VERSION: app.getVersion(),
+    CLOUD_AUTH_API_URL:
+      envValues.CLOUD_AUTH_API_URL ||
+      process.env.CLOUD_AUTH_API_URL ||
+      'https://cycle.anvisoftwaresolutions.in/api',
     ELECTRON_RUN_AS_NODE: '1',
     ELECTRON_PACKAGED: app.isPackaged ? '1' : '0',
   };

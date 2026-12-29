@@ -2,11 +2,13 @@ import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
+  Bike,
   CheckCircle2,
   Eye,
   Plus,
   Trash2,
   Truck,
+  Wrench,
   X,
   Zap,
 } from 'lucide-react';
@@ -45,6 +47,28 @@ function createEmptyLine(variants) {
   };
 }
 
+function createEmptySpareLine(defaultSupplierId = '') {
+  return {
+    spare_part_id: '',
+    sku: '',
+    name: '',
+    supplier_id: defaultSupplierId || '',
+    hsn_code: '87149990',
+    gst_rate: '18',
+    unit_code: 'PC',
+    purchase_price: '',
+    selling_price: '',
+    stock_qty: '1',
+  };
+}
+
+function makeGrnIdempKey() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `pur-sp-${crypto.randomUUID()}`;
+  }
+  return `pur-sp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
 function PurchasesContent({ activeFirm }) {
   const { language } = useLanguage();
   const s = REMAINING_STRINGS[language].purchases;
@@ -75,6 +99,7 @@ function PurchasesContent({ activeFirm }) {
     state: 'Maharashtra',
     phone: '',
     credit_days: 45,
+    supply_scope: 'CYCLE',
   });
 
   // Inline Custom Variant Modal
@@ -114,6 +139,11 @@ function PurchasesContent({ activeFirm }) {
     paid_amount: '',
   });
   const [lines, setLines] = useState([]);
+  const [entryMode, setEntryMode] = useState('CYCLE'); // 'CYCLE' | 'SPARE_PART'
+  const [spareLines, setSpareLines] = useState([createEmptySpareLine('')]);
+  const [spareCatalog, setSpareCatalog] = useState([]);
+  const [sparePlanBlocked, setSparePlanBlocked] = useState('');
+  const [enablingSupplierScope, setEnablingSupplierScope] = useState(false);
   const [transport, setTransport] = useState({
     transporter_name: '',
     gr_rr_gcn_no: '',
@@ -161,11 +191,15 @@ function PurchasesContent({ activeFirm }) {
       setReturnsList(retRes.data.returns || []);
 
       if (!header.supplier_id && m.suppliers?.length > 0) {
+        const firstSupId = m.suppliers[0].id;
         setHeader((prev) => ({
           ...prev,
-          supplier_id: m.suppliers[0].id,
+          supplier_id: firstSupId,
           credit_days: m.suppliers[0].credit_days || 45,
         }));
+        setSpareLines((prev) =>
+          prev.map((sl) => (sl.supplier_id ? sl : { ...sl, supplier_id: firstSupId }))
+        );
       }
       if (lines.length === 0 && m.variants?.length > 0) {
         setLines([createEmptyLine(m.variants)]);
@@ -183,8 +217,24 @@ function PurchasesContent({ activeFirm }) {
     }
   }
 
+  async function loadSparePartsCatalog() {
+    setSparePlanBlocked('');
+    try {
+      const { data } = await apiClient.get('/spare-parts');
+      setSpareCatalog(Array.isArray(data?.items) ? data.items : []);
+    } catch (err) {
+      if (err?.response?.status === 403 && err?.response?.data?.code === 'PLAN_UPGRADE_REQUIRED') {
+        setSparePlanBlocked(err.response.data.error || 'Upgrade to Full Suite to stock-in Spare Parts.');
+        setSpareCatalog([]);
+      } else {
+        setSpareCatalog([]);
+      }
+    }
+  }
+
   useEffect(() => {
     loadAll();
+    loadSparePartsCatalog();
   }, [activeFirm?.id]);
 
   useEffect(() => {
@@ -230,7 +280,50 @@ function PurchasesContent({ activeFirm }) {
     );
   }
 
+  function updateSpareLine(idx, patch) {
+    setSpareLines((prev) => prev.map((line, i) => (i === idx ? { ...line, ...patch } : line)));
+  }
+
+  function handleSpareSkuChange(idx, rawSku) {
+    const skuClean = String(rawSku || '').trim().toLowerCase();
+    const match = skuClean
+      ? spareCatalog.find((p) => String(p.sku || '').trim().toLowerCase() === skuClean)
+      : null;
+    if (match) {
+      updateSpareLine(idx, {
+        spare_part_id: match.id,
+        sku: match.sku,
+        name: match.name || '',
+        supplier_id: match.supplier_id || header.supplier_id || '',
+        hsn_code: match.hsn_code || '87149990',
+        gst_rate: String(match.gst_rate ?? 18),
+        unit_code: match.unit_code || 'PC',
+        purchase_price: match.purchase_price !== undefined ? String(match.purchase_price) : '',
+        selling_price: match.selling_price !== undefined ? String(match.selling_price) : '',
+      });
+    } else {
+      updateSpareLine(idx, { spare_part_id: '', sku: rawSku });
+    }
+  }
+
+  async function handleEnableSupplierBothScope() {
+    if (!header.supplier_id) return;
+    setEnablingSupplierScope(true);
+    try {
+      await apiClient.put(`/suppliers/${header.supplier_id}`, { supply_scope: 'BOTH' });
+      await loadAll();
+      notify('success', 'Supplier updated to BOTH (Cycle & Spare Parts) scope.');
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Failed to update supplier supply scope');
+    } finally {
+      setEnablingSupplierScope(false);
+    }
+  }
+
   const selectedSupplier = meta.suppliers.find((s) => s.id === header.supplier_id);
+  const supplierSupportsSpareParts =
+    !selectedSupplier ||
+    ['SPARE_PARTS', 'BOTH'].includes(String(selectedSupplier.supply_scope || 'CYCLE').toUpperCase());
   const firmState = meta.active_firm?.state || activeFirm?.state || 'Maharashtra';
   const isIntraState =
     (selectedSupplier?.state || '').trim().toLowerCase() === firmState.trim().toLowerCase();
@@ -238,14 +331,25 @@ function PurchasesContent({ activeFirm }) {
   // Compute totals
   let subtotal = 0;
   let gstTotal = 0;
-  for (const line of lines) {
-    const invQty = Number(line.invoiced_qty) || 0;
-    const rate = Number(line.unit_price) || 0;
-    const disc = Number(line.discount_percent) || 0;
-    const gstRate = Number(line.gst_rate) || 0;
-    const taxable = rate * (1 - disc / 100) * invQty;
-    subtotal += taxable;
-    gstTotal += (taxable * gstRate) / 100;
+  if (entryMode === 'SPARE_PART') {
+    for (const sl of spareLines) {
+      const qty = Math.max(0, Number(sl.stock_qty) || 0);
+      const rate = Math.max(0, Number(sl.purchase_price) || 0);
+      const gstRate = Math.max(0, Number(sl.gst_rate) || 0);
+      const taxable = rate * qty;
+      subtotal += taxable;
+      gstTotal += (taxable * gstRate) / 100;
+    }
+  } else {
+    for (const line of lines) {
+      const invQty = Number(line.invoiced_qty) || 0;
+      const rate = Number(line.unit_price) || 0;
+      const disc = Number(line.discount_percent) || 0;
+      const gstRate = Number(line.gst_rate) || 0;
+      const taxable = rate * (1 - disc / 100) * invQty;
+      subtotal += taxable;
+      gstTotal += (taxable * gstRate) / 100;
+    }
   }
   const freightTotal = Number(transport.freight_amount) || 0;
   const grandTotal = subtotal + gstTotal + freightTotal;
@@ -262,6 +366,7 @@ function PurchasesContent({ activeFirm }) {
         state: 'Maharashtra',
         phone: '',
         credit_days: 45,
+        supply_scope: entryMode === 'SPARE_PART' ? 'SPARE_PARTS' : 'CYCLE',
       });
       await loadAll();
       setHeader((prev) => ({
@@ -269,6 +374,9 @@ function PurchasesContent({ activeFirm }) {
         supplier_id: data.supplier.id,
         credit_days: data.supplier.credit_days || 45,
       }));
+      setSpareLines((prev) =>
+        prev.map((sl) => (!sl.supplier_id || sl.supplier_id === header.supplier_id ? { ...sl, supplier_id: data.supplier.id } : sl))
+      );
       notify('success', tr('Supplier "{{name}}" added.', { name: data.supplier.name }));
     } catch (err) {
       notify('error', err.response?.data?.error || tr("Failed to add supplier"));
@@ -383,6 +491,126 @@ function PurchasesContent({ activeFirm }) {
     setSaving(true);
     setFeedback({ type: '', text: '' });
     try {
+      if (entryMode === 'SPARE_PART') {
+        if (sparePlanBlocked) {
+          notify('error', sparePlanBlocked);
+          return;
+        }
+        if (!header.supplier_id) {
+          notify('error', 'Please select a supplier before saving.');
+          return;
+        }
+        if (!supplierSupportsSpareParts) {
+          notify(
+            'error',
+            'Selected supplier is CYCLE-only. Click "Enable BOTH Scope" above or choose a SPARE_PARTS / BOTH supplier.'
+          );
+          return;
+        }
+        if (!String(header.invoice_number || '').trim()) {
+          notify('error', 'Supplier Invoice No is required.');
+          return;
+        }
+        if (spareLines.length === 0) {
+          notify('error', 'Add at least one spare part line item.');
+          return;
+        }
+        const preparedGrnItems = [];
+        const currentCatalog = [...spareCatalog];
+        for (let i = 0; i < spareLines.length; i += 1) {
+          const sl = spareLines[i];
+          const sku = String(sl.sku || '').trim();
+          const name = String(sl.name || '').trim();
+          const qty = Number(sl.stock_qty);
+          const purchasePrice = Number(sl.purchase_price || 0);
+          const sellingPrice = Number(sl.selling_price || 0);
+          const gstRate = Number(sl.gst_rate || 0);
+          const unitCode = String(sl.unit_code || 'PC').trim().toUpperCase();
+          if (!sku || !name) {
+            notify('error', `Spare part row ${i + 1}: SKU and Part Name are required.`);
+            return;
+          }
+          if (!Number.isInteger(qty) || qty <= 0) {
+            notify('error', `Spare part row ${i + 1}: Qty must be a positive integer.`);
+            return;
+          }
+          if (purchasePrice < 0 || sellingPrice < 0) {
+            notify('error', `Spare part row ${i + 1}: Purchase ₹ and Selling ₹ must be non-negative.`);
+            return;
+          }
+
+          let partId = sl.spare_part_id;
+          if (!partId) {
+            const existing = currentCatalog.find(
+              (p) => String(p.sku || '').trim().toLowerCase() === sku.toLowerCase()
+            );
+            if (existing) {
+              partId = existing.id;
+            } else {
+              const createRes = await apiClient.post('/spare-parts', {
+                sku,
+                name,
+                supplier_id: sl.supplier_id || header.supplier_id || undefined,
+                hsn_code: String(sl.hsn_code || '').trim() || undefined,
+                gst_rate: gstRate,
+                unit_code: unitCode,
+                purchase_price: purchasePrice,
+                selling_price: sellingPrice,
+                mrp: sellingPrice,
+                stock_qty: 0,
+              });
+              const createdItem = createRes.data?.item;
+              partId = createdItem?.id;
+              if (createdItem) currentCatalog.push(createdItem);
+            }
+          }
+          if (!partId) {
+            throw new Error(`Could not resolve spare part ID for SKU ${sku}`);
+          }
+          preparedGrnItems.push({
+            spare_part_id: partId,
+            unit_code: unitCode,
+            qty,
+            free_qty: 0,
+            purchase_price: purchasePrice,
+            discount_amount: 0,
+            gst_rate: gstRate,
+            hsn_code: String(sl.hsn_code || '').trim() || undefined,
+          });
+        }
+
+        const { data } = await apiClient.post('/spare-parts/grns', {
+          supplier_id: header.supplier_id,
+          invoice_number: String(header.invoice_number).trim(),
+          invoice_date: header.invoice_date,
+          received_date: header.invoice_date,
+          gst_mode: 'REGULAR',
+          freight_total: freightTotal,
+          paid_amount: Number(header.paid_amount) || 0,
+          idempotency_key: makeGrnIdempKey(),
+          notes: header.shipped_to_address ? `Shipped to: ${header.shipped_to_address}` : undefined,
+          items: preparedGrnItems,
+        });
+        notify(
+          'success',
+          `Spare Parts GRN ${data.grn?.grn_no || ''} posted with ${preparedGrnItems.length} item(s).`
+        );
+        setHeader((prev) => ({
+          ...prev,
+          invoice_number: '',
+          irn: '',
+          ack_no: '',
+          eway_bill_no: '',
+          paid_amount: 0,
+        }));
+        setSpareLines([createEmptySpareLine(header.supplier_id)]);
+        emitDataUpdated('purchases');
+        emitDataUpdated('stock');
+        emitDataUpdated('spare-parts');
+        await Promise.all([loadAll(), loadSparePartsCatalog()]);
+        return;
+      }
+
       const { data } = await apiClient.post('/purchases', {
         ...header,
         items: lines.map((line) => (
@@ -518,7 +746,13 @@ function PurchasesContent({ activeFirm }) {
               <h3 className="text-sm font-bold text-slate-900">{tr("Supplier & Tax Invoice Details")}</h3>
               <button
                 type="button"
-                onClick={() => setSupModalOpen(true)}
+                onClick={() => {
+                  setSupForm((prev) => ({
+                    ...prev,
+                    supply_scope: entryMode === 'SPARE_PART' ? 'SPARE_PARTS' : 'CYCLE',
+                  }));
+                  setSupModalOpen(true);
+                }}
                 className="inline-flex items-center gap-1 rounded-lg border border-[#0F3D91] px-2.5 py-1 text-xs font-semibold text-[#0F3D91] hover:bg-blue-50 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />{tr("Add Supplier")}</button>
@@ -531,12 +765,17 @@ function PurchasesContent({ activeFirm }) {
                   required
                   value={header.supplier_id}
                   onChange={(e) => {
-                    const sup = meta.suppliers.find((s) => s.id === e.target.value);
+                    const nextSupId = e.target.value;
+                    const prevSupId = header.supplier_id;
+                    const sup = meta.suppliers.find((s) => s.id === nextSupId);
                     setHeader({
                       ...header,
-                      supplier_id: e.target.value,
+                      supplier_id: nextSupId,
                       credit_days: sup?.credit_days || 45,
                     });
+                    setSpareLines((prev) =>
+                      prev.map((sl) => (!sl.supplier_id || sl.supplier_id === prevSupId ? { ...sl, supplier_id: nextSupId } : sl))
+                    );
                   }}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
                 >
@@ -622,27 +861,284 @@ function PurchasesContent({ activeFirm }) {
             </div>
           </div>
 
-          {/* Line Items & Frame Numbers */}
+          {/* Line Items & Frame Numbers / Spare Parts */}
           <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-bold text-slate-900">{tr("Cycle Line Items & Frame / E-Cycle Serials (Unit: PCS)")}</h3>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => openCustomVariantModal(lines.length ? lines.length - 1 : 0)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[#0F3D91] bg-blue-50 px-3 py-1.5 text-xs font-semibold text-[#0F3D91] hover:bg-blue-100 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />{tr("Add Custom Variant")}</button>
-                <button
-                  type="button"
-                  onClick={() => setLines([...lines, createEmptyLine(meta.variants)])}
-                  className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-200 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />{tr("Add Cycle Variant")}</button>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="inline-flex rounded-lg bg-slate-100 p-1 text-xs font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setEntryMode('CYCLE')}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 transition cursor-pointer ${
+                      entryMode === 'CYCLE'
+                        ? 'bg-white text-[#0F3D91] shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Bike className="w-3.5 h-3.5" />
+                    Cycle
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEntryMode('SPARE_PART');
+                      setSpareLines((prev) =>
+                        prev.map((sl) => (sl.supplier_id ? sl : { ...sl, supplier_id: header.supplier_id || '' }))
+                      );
+                      if (spareCatalog.length === 0 && !sparePlanBlocked) {
+                        loadSparePartsCatalog();
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 transition cursor-pointer ${
+                      entryMode === 'SPARE_PART'
+                        ? 'bg-white text-[#0F3D91] shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Wrench className="w-3.5 h-3.5" />
+                    Spare Part ({spareLines.length})
+                  </button>
+                </div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  {entryMode === 'SPARE_PART'
+                    ? 'Spare Parts Line Items (Stock-In / GRN)'
+                    : tr("Cycle Line Items & Frame / E-Cycle Serials (Unit: PCS)")}
+                </h3>
               </div>
+
+              {entryMode === 'CYCLE' ? (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openCustomVariantModal(lines.length ? lines.length - 1 : 0)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#0F3D91] bg-blue-50 px-3 py-1.5 text-xs font-semibold text-[#0F3D91] hover:bg-blue-100 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />{tr("Add Custom Variant")}</button>
+                  <button
+                    type="button"
+                    onClick={() => setLines([...lines, createEmptyLine(meta.variants)])}
+                    className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-200 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />{tr("Add Cycle Variant")}</button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setSpareLines((prev) => [...prev, createEmptySpareLine(header.supplier_id)])}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#0F3D91] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Add Spare Part
+                </button>
+              )}
             </div>
 
-            {lines.map((line, lIdx) => {
+            {entryMode === 'SPARE_PART' && (
+              <div className="space-y-3">
+                {sparePlanBlocked && (
+                  <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 font-medium">
+                    {sparePlanBlocked}
+                  </div>
+                )}
+
+                {!sparePlanBlocked && selectedSupplier && !supplierSupportsSpareParts && (
+                  <div className="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900">
+                    <span>
+                      Supplier <strong>{selectedSupplier.name}</strong> is currently set to <strong>CYCLE</strong> scope only. Spare parts GRN requires <strong>SPARE_PARTS</strong> or <strong>BOTH</strong> scope.
+                    </span>
+                    <button
+                      type="button"
+                      disabled={enablingSupplierScope}
+                      onClick={handleEnableSupplierBothScope}
+                      className="rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-800 disabled:opacity-50 cursor-pointer"
+                    >
+                      {enablingSupplierScope ? 'Updating...' : 'Enable BOTH Scope'}
+                    </button>
+                  </div>
+                )}
+
+                <datalist id="pur-sp-sku-list">
+                  {spareCatalog.map((p) => (
+                    <option key={p.id} value={p.sku}>
+                      {p.name}
+                    </option>
+                  ))}
+                </datalist>
+                <datalist id="pur-sp-hsn-list">
+                  <option value="87149510" />
+                  <option value="87149990" />
+                  <option value="87149400" />
+                  <option value="87149600" />
+                  <option value="87149100" />
+                </datalist>
+
+                {spareLines.map((sl, sIdx) => {
+                  const matchedExisting = Boolean(sl.spare_part_id);
+                  const qtyNum = Math.max(0, Number(sl.stock_qty) || 0);
+                  const lineTaxable = Math.max(0, Number(sl.purchase_price) || 0) * qtyNum;
+                  const lineGst = (lineTaxable * Math.max(0, Number(sl.gst_rate) || 0)) / 100;
+                  return (
+                    <div key={sIdx} className="rounded-xl border border-slate-200 p-3.5 bg-slate-50/40 space-y-2.5">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-semibold text-slate-700">
+                          Spare Part #{sIdx + 1}{' '}
+                          {matchedExisting ? (
+                            <span className="ml-1 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                              Existing SKU (Stock-In)
+                            </span>
+                          ) : sl.sku ? (
+                            <span className="ml-1 rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-bold text-[#0F3D91]">
+                              New SKU (Create + Stock-In)
+                            </span>
+                          ) : null}
+                        </span>
+                        <div className="flex items-center gap-3">
+                          <span className="font-semibold text-slate-600 tabular-nums">
+                            Line Total: ₹{(lineTaxable + lineGst).toFixed(2)}
+                          </span>
+                          {spareLines.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => setSpareLines((prev) => prev.filter((_, i) => i !== sIdx))}
+                              className="text-red-500 hover:text-red-700 cursor-pointer"
+                              title="Remove spare part row"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 md:grid-cols-12 gap-2 items-end">
+                        <div className="md:col-span-1">
+                          <label className="block text-[11px] font-medium text-slate-600 mb-0.5">SKU *</label>
+                          <input
+                            required
+                            list="pur-sp-sku-list"
+                            value={sl.sku}
+                            onChange={(e) => handleSpareSkuChange(sIdx, e.target.value)}
+                            className="w-full border border-slate-300 rounded-lg px-2 py-1.5 text-xs bg-white font-mono"
+                            placeholder="SP-001"
+                          />
+                        </div>
+                        <div className="md:col-span-2">
+                          <label className="block text-[11px] font-medium text-slate-600 mb-0.5">Part Name *</label>
+                          <input
+                            required
+                            value={sl.name}
+                            onChange={(e) => updateSpareLine(sIdx, { name: e.target.value })}
+                            className="w-full border border-slate-300 rounded-lg px-2 py-1.5 text-xs bg-white"
+                            placeholder="Alloy Pedal Pair"
+                          />
+                        </div>
+                        <div className="md:col-span-2">
+                          <label className="flex items-center justify-between text-[11px] font-medium text-slate-600 mb-0.5">
+                            <span>Supplier</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSupForm((prev) => ({ ...prev, supply_scope: 'SPARE_PARTS' }));
+                                setSupModalOpen(true);
+                              }}
+                              className="text-[10px] text-[#0F3D91] hover:underline cursor-pointer"
+                            >
+                              + Add
+                            </button>
+                          </label>
+                          <select
+                            value={sl.supplier_id}
+                            onChange={(e) => updateSpareLine(sIdx, { supplier_id: e.target.value })}
+                            className="w-full border border-slate-300 rounded-lg px-2 py-1.5 text-xs bg-white"
+                          >
+                            <option value="">-- Optional --</option>
+                            {meta.suppliers.map((sup) => (
+                              <option key={sup.id} value={sup.id}>
+                                {sup.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="md:col-span-1">
+                          <label className="block text-[11px] font-medium text-slate-600 mb-0.5">HSN / SAC</label>
+                          <input
+                            list="pur-sp-hsn-list"
+                            value={sl.hsn_code}
+                            onChange={(e) => updateSpareLine(sIdx, { hsn_code: e.target.value })}
+                            className="w-full border border-slate-300 rounded-lg px-2 py-1.5 text-xs bg-white font-mono"
+                            placeholder="87149990"
+                          />
+                        </div>
+                        <div className="md:col-span-1">
+                          <label className="block text-[11px] font-medium text-slate-600 mb-0.5">GST %</label>
+                          <select
+                            value={sl.gst_rate}
+                            onChange={(e) => updateSpareLine(sIdx, { gst_rate: e.target.value })}
+                            className="w-full border border-slate-300 rounded-lg px-2 py-1.5 text-xs bg-white"
+                          >
+                            <option value="0">0%</option>
+                            <option value="5">5%</option>
+                            <option value="12">12%</option>
+                            <option value="18">18%</option>
+                            <option value="28">28%</option>
+                          </select>
+                        </div>
+                        <div className="md:col-span-1">
+                          <label className="block text-[11px] font-medium text-slate-600 mb-0.5">Unit</label>
+                          <select
+                            value={sl.unit_code}
+                            onChange={(e) => updateSpareLine(sIdx, { unit_code: e.target.value })}
+                            className="w-full border border-slate-300 rounded-lg px-2 py-1.5 text-xs bg-white"
+                          >
+                            <option value="PC">PC (1)</option>
+                            <option value="PR">PR (2)</option>
+                            <option value="ST">ST (Set)</option>
+                            <option value="UNIT">UNIT (Unit/Box)</option>
+                          </select>
+                        </div>
+                        <div className="md:col-span-1">
+                          <label className="block text-[11px] font-medium text-slate-600 mb-0.5">Purchase ₹</label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={sl.purchase_price}
+                            onChange={(e) => updateSpareLine(sIdx, { purchase_price: e.target.value })}
+                            className="w-full border border-slate-300 rounded-lg px-2 py-1.5 text-xs bg-white tabular-nums"
+                          />
+                        </div>
+                        <div className="md:col-span-1">
+                          <label className="block text-[11px] font-medium text-slate-600 mb-0.5">Selling ₹</label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={sl.selling_price}
+                            onChange={(e) => updateSpareLine(sIdx, { selling_price: e.target.value })}
+                            className="w-full border border-slate-300 rounded-lg px-2 py-1.5 text-xs bg-white tabular-nums"
+                          />
+                        </div>
+                        <div className="md:col-span-2">
+                          <label className="block text-[11px] font-medium text-slate-600 mb-0.5">
+                            {sl.unit_code === 'PR' ? `Qty (Pairs) = ${qtyNum * 2} PC` : 'Base Qty *'}
+                          </label>
+                          <input
+                            type="number"
+                            required
+                            min="1"
+                            step="1"
+                            value={sl.stock_qty}
+                            onChange={(e) => updateSpareLine(sIdx, { stock_qty: e.target.value })}
+                            className="w-full border border-slate-300 rounded-lg px-2 py-1.5 text-xs bg-white tabular-nums"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {entryMode === 'CYCLE' && lines.map((line, lIdx) => {
               const variant = meta.variants.find((v) => v.id === line.variant_id);
               const shortQty = Math.max(
                 0,
@@ -987,7 +1483,13 @@ function PurchasesContent({ activeFirm }) {
                 disabled={saving}
                 className="rounded-lg bg-[#0F3D91] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#0c3176] disabled:opacity-60 cursor-pointer"
               >
-                {saving ? tr("Saving Purchase...") : tr("Save Purchase Invoice")}
+                {saving
+                  ? entryMode === 'SPARE_PART'
+                    ? 'Saving Spare Parts GRN...'
+                    : tr("Saving Purchase...")
+                  : entryMode === 'SPARE_PART'
+                  ? 'Save Spare Parts Stock-In (GRN)'
+                  : tr("Save Purchase Invoice")}
               </button>
             </div>
           </div>
@@ -1312,6 +1814,18 @@ function PurchasesContent({ activeFirm }) {
                 placeholder={tr("Phone")}
                 className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Supply Scope</label>
+              <select
+                value={supForm.supply_scope || 'CYCLE'}
+                onChange={(e) => setSupForm({ ...supForm, supply_scope: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+              >
+                <option value="CYCLE">Cycle Only</option>
+                <option value="SPARE_PARTS">Spare Parts Only</option>
+                <option value="BOTH">Both (Cycle &amp; Spare Parts)</option>
+              </select>
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button

@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const pool = require('../db/pool');
+const CURRENT_VERSION = require('../config/appVersion');
 const { withShopRls } = require('../middleware/authRls');
 const { recordAuditLog, enqueueSync } = require('../utils/auditLogger');
 const {
@@ -1642,16 +1643,7 @@ async function createUserFeedback({ shopId, userId, data, ipAddress, deviceId })
 }
 
 function getAppVersionInfo() {
-  const pkgPath = path.resolve(__dirname, '../../package.json');
-  let pkgVersion = '0.1.0';
-  try {
-    const raw = fs.readFileSync(pkgPath, 'utf8');
-    pkgVersion = JSON.parse(raw).version || '0.1.0';
-  } catch (_err) {
-    // Fallback
-  }
-
-  const currentVersion = process.env.APP_VERSION || pkgVersion;
+  const currentVersion = CURRENT_VERSION;
   const latestVersion = process.env.LATEST_APP_VERSION || currentVersion;
   const updateAvailable = currentVersion !== latestVersion;
 

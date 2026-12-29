@@ -2,11 +2,11 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const pool = require('../db/pool');
+const CURRENT_VERSION = require('../config/appVersion');
 const { withShopRls } = require('../middleware/authRls');
 const { getUpdatesDir } = require('../config/paths');
 const { createEncryptedDatabaseSnapshot } = require('../db/safetyBackup');
 
-const CURRENT_VERSION = process.env.APP_VERSION || '1.0.0';
 const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000; // 4 hours
 const STARTUP_DELAY_MS = 15 * 1000; // 15 seconds
 
@@ -251,6 +251,7 @@ function getAutoUpdaterStatus() {
   return {
     ...updaterState,
     manifest_configured: Boolean(String(process.env.UPDATE_MANIFEST_URL || '').trim()),
+    check_in_progress: checkInProgress,
   };
 }
 

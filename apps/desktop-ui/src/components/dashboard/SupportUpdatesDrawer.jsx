@@ -8,6 +8,7 @@ export default function SupportUpdatesDrawer({ open, onClose, shopId }) {
   const [appInfo, setAppInfo] = useState(null);
   const [supportData, setSupportData] = useState({ tickets: [], feedback: [] });
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateCheckResult, setUpdateCheckResult] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
 
@@ -30,6 +31,33 @@ export default function SupportUpdatesDrawer({ open, onClose, shopId }) {
       setSupportData(sRes.data);
     } catch (_err) {
       // ignore
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }
+
+  async function handleCheckForUpdates() {
+    setCheckingUpdate(true);
+    setUpdateCheckResult(null);
+    try {
+      const { data } = await apiClient.post('/dashboard/app-version/check-update');
+      const status = data.check_status;
+      const version = data.staged_version || data.current_version;
+      const messages = {
+        UPDATE_AVAILABLE: `Version ${version} is available and will install when CyclePro restarts.`,
+        UP_TO_DATE: `CyclePro ${data.current_version} is up to date.`,
+        NOT_CONFIGURED: 'Automatic updates are not configured on this installation.',
+        CHECK_IN_PROGRESS: 'An update check is already in progress. Please try again shortly.',
+      };
+      setUpdateCheckResult({
+        status,
+        message: messages[status] || `Update check status: ${status || 'unknown'}.`,
+      });
+    } catch (err) {
+      setUpdateCheckResult({
+        status: 'CHECK_FAILED',
+        message: err.response?.data?.error || 'Could not check for Electron updates.',
+      });
     } finally {
       setCheckingUpdate(false);
     }
@@ -119,7 +147,7 @@ export default function SupportUpdatesDrawer({ open, onClose, shopId }) {
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-slate-800">{appInfo?.app_name || 'CyclePro India Desktop ERP'}</span>
                   <span className="rounded-full bg-emerald-50 text-emerald-700 px-2 py-0.5 text-[11px] font-bold">
-                    v{appInfo?.current_version || '0.1.0'}
+                    v{appInfo?.current_version || '0.0.0'}
                   </span>
                 </div>
                 <p className="text-xs text-slate-600">{appInfo?.release_notes || 'Checking version...'}</p>
@@ -127,10 +155,24 @@ export default function SupportUpdatesDrawer({ open, onClose, shopId }) {
                   Channel: {appInfo?.channel || 'stable'} &bull;{' '}
                   {appInfo?.checked_at ? `Checked ${formatDateTime(appInfo.checked_at)}` : ''}
                 </p>
+                {updateCheckResult && (
+                  <p
+                    role="status"
+                    className={`text-xs ${
+                      updateCheckResult.status === 'UPDATE_AVAILABLE'
+                        ? 'text-emerald-700'
+                        : updateCheckResult.status === 'UP_TO_DATE'
+                          ? 'text-slate-600'
+                          : 'text-amber-700'
+                    }`}
+                  >
+                    {updateCheckResult.message}
+                  </p>
+                )}
                 <button
                   type="button"
                   disabled={checkingUpdate}
-                  onClick={loadAll}
+                  onClick={handleCheckForUpdates}
                   className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
