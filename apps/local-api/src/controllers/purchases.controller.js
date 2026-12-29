@@ -43,11 +43,13 @@ async function getPurchaseMeta(req, res) {
     const data = await withShopRls(shopId, async (client) => {
       const firm = await resolveActiveFirm(client, shopId, tokenFirmId);
       const suppliersRes = await client.query(
-        `SELECT id, name, branch_name, gstin, state, state_code, phone, address, credit_days, current_balance
+        `SELECT id, name, branch_name, gstin, state, state_code, phone, address, credit_days, current_balance,
+                COALESCE(supply_scope, 'CYCLE') AS supply_scope
          FROM suppliers
          WHERE shop_id = $1 AND is_active = TRUE
+           AND ($2::uuid IS NULL OR firm_id = $2::uuid OR firm_id IS NULL)
          ORDER BY name ASC`,
-        [shopId]
+        [shopId, firm?.id || null]
       );
       const variantsRes = await client.query(
         `SELECT v.id, COALESCE(v.sku_code, v.sku) AS sku_code,
@@ -90,7 +92,7 @@ async function getPurchaseMeta(req, res) {
 }
 
 async function createSupplier(req, res) {
-  const { shop_id: shopId } = req.user;
+  const { shop_id: shopId, firm_id: tokenFirmId } = req.user;
   const {
     name,
     branch_name = '',
@@ -99,25 +101,33 @@ async function createSupplier(req, res) {
     phone = '',
     address = '',
     credit_days = 45,
+    supply_scope = 'CYCLE',
   } = req.body || {};
 
   const cleanName = String(name || '').trim();
   if (!cleanName) {
     return res.status(400).json({ error: 'Supplier name is required' });
   }
+  const cleanScope = String(supply_scope || 'CYCLE').trim().toUpperCase();
+  if (!['CYCLE', 'SPARE_PARTS', 'BOTH'].includes(cleanScope)) {
+    return res.status(400).json({ error: 'supply_scope must be CYCLE, SPARE_PARTS, or BOTH' });
+  }
 
   const id = crypto.randomUUID();
   try {
     const supplier = await withShopRls(shopId, async (client) => {
+      const firm = await resolveActiveFirm(client, shopId, tokenFirmId);
       const r = await client.query(
-        `INSERT INTO suppliers (id, shop_id, name, supplier_name, branch_name, supplier_type, gstin, state, phone, mobile, address, credit_days)
-         VALUES ($1, $2, $3, $3, $4, 'Distributor', $5, $6, $7, $7, $8, $9)
+        `INSERT INTO suppliers (id, shop_id, firm_id, name, supplier_name, branch_name, supplier_type, supply_scope, gstin, state, phone, mobile, address, credit_days)
+         VALUES ($1, $2, $3, $4, $4, $5, 'Distributor', $6, $7, $8, $9, $9, $10, $11)
          RETURNING *`,
         [
           id,
           shopId,
+          firm?.id || null,
           cleanName,
           String(branch_name || '').trim() || null,
+          cleanScope,
           String(gstin || '').trim().toUpperCase() || null,
           String(state || 'Maharashtra').trim(),
           String(phone || '').trim() || null,

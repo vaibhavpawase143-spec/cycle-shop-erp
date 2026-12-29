@@ -41,5 +41,6 @@ router.post('/support', controller.createSupportTicket);
 router.post('/support/tickets', controller.createSupportTicket);
 router.post('/support/feedback', controller.createUserFeedback);
 router.get('/app-version', controller.getAppVersion);
+router.post('/app-version/check-update', controller.checkAppVersionUpdate);
 
 module.exports = router;

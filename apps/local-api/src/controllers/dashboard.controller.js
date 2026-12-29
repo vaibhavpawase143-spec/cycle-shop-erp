@@ -1,4 +1,5 @@
 const dashboardService = require('../services/dashboard.service');
+const { checkForBackgroundUpdate } = require('../services/autoUpdater.service');
 const { withShopRls } = require('../middleware/authRls');
 const { resolveAuthorizedShopId, UUID_REGEX } = require('../utils/schemaHelpers');
 
@@ -541,6 +542,20 @@ async function getAppVersion(_req, res) {
   }
 }
 
+async function checkAppVersionUpdate(_req, res) {
+  try {
+    const updaterStatus = await checkForBackgroundUpdate();
+    const checkStatus = updaterStatus.check_in_progress
+      ? 'CHECK_IN_PROGRESS'
+      : updaterStatus.last_check_status === 'UPDATE_STAGED'
+        ? 'UPDATE_AVAILABLE'
+        : updaterStatus.last_check_status;
+    return res.json({ ...updaterStatus, check_status: checkStatus });
+  } catch (err) {
+    return handleError(res, err, 'Failed to check for Electron updates');
+  }
+}
+
 async function getNotifications(req, res) {
   const shopId = req.user.shop_id;
   try {
@@ -751,4 +766,5 @@ module.exports = {
   createSupportTicket,
   createUserFeedback,
   getAppVersion,
+  checkAppVersionUpdate,
 };
