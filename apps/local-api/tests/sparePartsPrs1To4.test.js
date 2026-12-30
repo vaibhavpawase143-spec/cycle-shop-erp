@@ -162,8 +162,8 @@ test('PR 1: PATCH /api/spare-parts/:id updates catalogue fields & GRN PC-on-PR n
   // GRN receiving PR part in PC units (55/PC) should store pair purchase_price = 110 (not 55!)
   const supId = (
     await pool.query(
-      `INSERT INTO suppliers (id, shop_id, name, phone, supply_scope)
-       VALUES ($1,$2,'Test SP Supplier','9811111111','SPARE_PARTS') RETURNING id`,
+      `INSERT INTO suppliers (id, shop_id, name, supplier_name, phone, state, supply_scope)
+       VALUES ($1,$2,'Test SP Supplier','Test SP Supplier','9811111111','Maharashtra','SPARE_PARTS') RETURNING id`,
       [crypto.randomUUID(), s.shopId]
     )
   ).rows[0].id;

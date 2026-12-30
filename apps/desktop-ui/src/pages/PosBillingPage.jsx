@@ -117,6 +117,7 @@ function PosBillingContent({ activeShop, profile }) {
   const [posItemTab, setPosItemTab] = useState('CYCLE'); // 'CYCLE' | 'SPARE_PARTS'
   const [spareSearch, setSpareSearch] = useState('');
   const [spareResults, setSpareResults] = useState([]);
+  const [spareCatalogCount, setSpareCatalogCount] = useState(0);
   const [spareShowAll, setSpareShowAll] = useState(false);
   const [spareLoading, setSpareLoading] = useState(false);
   const [cycleTypeahead, setCycleTypeahead] = useState([]);
@@ -756,7 +757,11 @@ function PosBillingContent({ activeShop, profile }) {
     setSparePlanBlocked('');
     try {
       const { data } = await apiClient.get('/spare-parts', { params: q ? { search: q } : {} });
-      setSpareResults(Array.isArray(data?.items) ? data.items : []);
+      const itemsList = Array.isArray(data?.items) ? data.items : [];
+      setSpareResults(itemsList);
+      if (!String(q || '').trim()) {
+        setSpareCatalogCount(itemsList.length);
+      }
       setSpareActiveIdx(0);
     } catch (err) {
       if (err?.response?.status === 403 && err?.response?.data?.code === 'PLAN_UPGRADE_REQUIRED') {
@@ -976,6 +981,11 @@ function PosBillingContent({ activeShop, profile }) {
       Number(row.selling_price) > 0 &&
       Number(row.purchase_price) > 0 &&
       Number(row.selling_price) < Number(row.purchase_price)
+  );
+
+  const cycleCartPcs = activeRows.reduce(
+    (sum, row) => sum + (invoiceType === 'WHOLESALE' ? Math.max(1, parseInt(row.qty, 10) || 1) : 1),
+    0
   );
 
   // Live billing totals (Cycle cart or Spare Parts cart)
@@ -1941,7 +1951,7 @@ function PosBillingContent({ activeShop, profile }) {
                     }`}
                   >
                     <Bike className="w-3.5 h-3.5" />
-                    Cycle ({totalCartPcs})
+                    Cycle ({cycleCartPcs})
                   </button>
                   <button
                     type="button"
@@ -1980,7 +1990,7 @@ function PosBillingContent({ activeShop, profile }) {
                     }`}
                   >
                     <PackageSearch className="w-3.5 h-3.5" />
-                    Select from Stock ({spareResults.length})
+                    Select from Stock ({spareCatalogCount || spareResults.length})
                   </button>
                 </div>
               )}
@@ -2184,6 +2194,7 @@ function PosBillingContent({ activeShop, profile }) {
                                 setSpareDropdownOpen(false);
                               } else if (e.key === 'Enter') {
                                 e.preventDefault();
+                                e.stopPropagation();
                                 const picked = visible[spareActiveIdx] || visible[0];
                                 if (picked) {
                                   addSparePartToCart(picked);
