@@ -1,11 +1,15 @@
 const express = require('express');
 const { authenticateJwt } = require('../middleware/authRls');
+const { requireOwner } = require('../middleware/roleGuard');
+const { avatarUploadMiddleware } = require('../utils/avatarUpload');
 const {
   listStaff,
   createStaff,
   updateStaff,
   deleteStaff,
   toggleStaffStatus,
+  uploadStaffPhoto,
+  updateStaffDiscountSettings,
   listRoles,
   createRole,
   updateRole,
@@ -65,5 +69,7 @@ router.post('/', createStaff);
 router.put('/:id', updateStaff);
 router.delete('/:id', deleteStaff);
 router.patch('/:id/status', toggleStaffStatus);
+router.post('/:id/photo', avatarUploadMiddleware, uploadStaffPhoto);
+router.put('/:id/discount-settings', requireOwner, updateStaffDiscountSettings);
 
 module.exports = router;

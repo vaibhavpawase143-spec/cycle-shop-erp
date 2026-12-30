@@ -626,6 +626,47 @@ ipcMain.handle('open-user-manual', async () => {
   return { ok: true, path: manualPath };
 });
 
+ipcMain.handle('export-invoice-pdf', async (_event, payload = {}) => {
+  const html = String(payload?.html || '').trim();
+  if (!html) return { ok: false, error: 'Invoice HTML is required' };
+  const rawName = String(payload?.filename || 'CyclePro_Invoice.pdf').replace(/[^A-Za-z0-9._-]/g, '_');
+  const safeName = rawName.toLowerCase().endsWith('.pdf') ? rawName : `${rawName}.pdf`;
+  const downloadsDir = app.getPath('downloads');
+  const outPath = path.join(downloadsDir, safeName);
+
+  const pdfWin = new BrowserWindow({
+    show: false,
+    width: 900,
+    height: 1200,
+    webPreferences: {
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  try {
+    await pdfWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+    await new Promise((r) => setTimeout(r, 250));
+    const pdfBuffer = await pdfWin.webContents.printToPDF({
+      printBackground: true,
+      pageSize: 'A4',
+      margins: { marginType: 'default' },
+    });
+    fs.writeFileSync(outPath, pdfBuffer);
+    if (payload?.revealInFolder !== false) {
+      shell.showItemInFolder(outPath);
+    }
+    return { ok: true, filePath: outPath, filename: safeName };
+  } catch (err) {
+    return { ok: false, error: err.message || 'PDF export failed' };
+  } finally {
+    if (!pdfWin.isDestroyed()) {
+      pdfWin.destroy();
+    }
+  }
+});
+
 app.on('child-process-gone', (_event, details) => {
   const userDataDir = getUserDataDir();
   appendLog(userDataDir, `Child process gone: ${details?.type || 'unknown'} (${details?.reason || 'unknown'})`);

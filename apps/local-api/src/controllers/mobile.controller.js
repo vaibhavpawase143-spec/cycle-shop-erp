@@ -385,7 +385,10 @@ async function listDevices(req, res) {
         `SELECT ud.id, ud.user_id, ud.device_name, ud.user_agent, ud.ip_address,
                 ud.is_active, COALESCE(ud.approval_status, 'APPROVED') AS approval_status,
                 ud.approved_at, ud.last_login_at, ud.logged_out_at, ud.created_at,
-                u.full_name AS user_name, u.phone AS user_phone, r.name AS role_name
+                u.full_name AS user_name, u.phone AS user_phone, u.profile_photo_url,
+                COALESCE(u.discount_limit_type, 'PERCENT') AS discount_limit_type,
+                COALESCE(u.discount_limit_value, 10)::numeric AS discount_limit_value,
+                r.name AS role_name
          FROM user_devices ud
          JOIN users u ON u.id = ud.user_id
          JOIN roles r ON r.id = u.role_id
@@ -494,7 +497,10 @@ async function getDeviceReport(req, res) {
         `SELECT ud.id, ud.user_id, ud.device_name, ud.ip_address, ud.is_active,
                 COALESCE(ud.approval_status, 'APPROVED') AS approval_status,
                 ud.last_login_at, ud.created_at,
-                u.full_name AS user_name, u.phone AS user_phone, r.name AS role_name
+                u.full_name AS user_name, u.phone AS user_phone, u.profile_photo_url,
+                COALESCE(u.discount_limit_type, 'PERCENT') AS discount_limit_type,
+                COALESCE(u.discount_limit_value, 10)::numeric AS discount_limit_value,
+                r.name AS role_name
          FROM user_devices ud
          JOIN users u ON u.id = ud.user_id
          JOIN roles r ON r.id = u.role_id
@@ -974,12 +980,41 @@ async function syncPush(req, res) {
       const totalDisc = itemDiscTotal + billDisc;
       const effectivePct = grossTotal > 0 ? (totalDisc / grossTotal) * 100 : discType === 'PERCENT' ? rawDiscVal : 0;
 
-      if ((discType === 'PERCENT' && rawDiscVal > 10) || effectivePct > 10.001) {
+      let staffDiscType = 'PERCENT';
+      let staffDiscVal = 10;
+      try {
+        const uLim = await withShopRls(shopId, async (c) =>
+          c.query(
+            `SELECT COALESCE(discount_limit_type, 'PERCENT') AS discount_limit_type,
+                    COALESCE(discount_limit_value, 10)::numeric AS discount_limit_value
+             FROM users WHERE id = $1 LIMIT 1`,
+            [userId]
+          )
+        );
+        if (uLim.rows[0]) {
+          staffDiscType = String(uLim.rows[0].discount_limit_type || 'PERCENT').toUpperCase();
+          staffDiscVal = Number(uLim.rows[0].discount_limit_value ?? 10);
+        }
+      } catch {
+        // fallback to default 10%
+      }
+
+      if (staffDiscType === 'AMOUNT') {
+        if (totalDisc > staffDiscVal + 0.01) {
+          results.push({
+            client_tx_id: clientTxId,
+            status: 'FAILED',
+            code: 'DISCOUNT_CAP_EXCEEDED',
+            error: `Forbidden: Staff discount (₹${totalDisc.toFixed(0)}) exceeds allowed limit (₹${staffDiscVal})`,
+          });
+          continue;
+        }
+      } else if ((discType === 'PERCENT' && rawDiscVal > staffDiscVal) || effectivePct > staffDiscVal + 0.001) {
         results.push({
           client_tx_id: clientTxId,
           status: 'FAILED',
           code: 'DISCOUNT_CAP_EXCEEDED',
-          error: 'Forbidden: Employees cannot apply discount above 10%',
+          error: `Forbidden: Employees cannot apply discount above ${staffDiscVal}%`,
         });
         continue;
       }

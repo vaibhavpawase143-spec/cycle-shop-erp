@@ -146,6 +146,64 @@ export function buildWhatsAppInvoiceUrl(invoice, shopNameFallback = 'CyclePro Sh
   return phonePrefix ? `https://wa.me/${phonePrefix}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
 }
 
+export function buildPrintableInvoiceHtml(printableElement, title = 'CyclePro Invoice') {
+  if (!printableElement || typeof document === 'undefined') return '';
+  const styleTags = Array.from(document.querySelectorAll('style, link[rel="stylesheet"]'))
+    .map((el) => el.outerHTML)
+    .join('\n');
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>${String(title).replace(/[<>]/g, '')}</title>
+  ${styleTags}
+  <style>
+    body { margin: 0; padding: 12px; background: #ffffff; }
+    @page { size: auto; margin: 6mm; }
+  </style>
+</head>
+<body>
+  ${printableElement.outerHTML}
+</body>
+</html>`;
+}
+
+/**
+ * Opens WhatsApp with the formatted bill text AND exports the bill PDF
+ * (direct PDF file in Downloads via Electron IPC, or browser print-to-PDF fallback).
+ */
+export async function shareInvoiceWhatsAppWithPdf({
+  invoice,
+  shopNameFallback = 'CyclePro Showroom',
+  printableElement = null,
+}) {
+  const waUrl = buildWhatsAppInvoiceUrl(invoice, shopNameFallback);
+  const invoiceNo = String(invoice?.invoice_no || invoice?.invoice_number || invoice?.estimate_no || 'Invoice')
+    .replace(/[^A-Za-z0-9_-]/g, '_');
+
+  let pdfResult = { ok: false, mode: 'TEXT_ONLY', filePath: null };
+
+  if (printableElement) {
+    const html = buildPrintableInvoiceHtml(printableElement, `Invoice_${invoiceNo}`);
+    if (window?.cycleproDesktop?.exportInvoicePdf && html) {
+      pdfResult = await window.cycleproDesktop.exportInvoicePdf({
+        html,
+        filename: `CyclePro_${invoiceNo}.pdf`,
+        revealInFolder: true,
+      });
+      pdfResult.mode = pdfResult.ok ? 'ELECTRON_PDF' : 'TEXT_ONLY';
+    } else if (typeof window !== 'undefined') {
+      pdfResult = { ok: true, mode: 'BROWSER_PRINT', filePath: null };
+    }
+  }
+
+  if (typeof window !== 'undefined') {
+    window.open(waUrl, '_blank', 'noopener,noreferrer');
+  }
+
+  return { waUrl, ...pdfResult };
+}
+
 /**
  * Formats a standard `sms:` URI pre-filled with the plain-text invoice summary.
  */

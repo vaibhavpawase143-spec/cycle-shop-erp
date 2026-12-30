@@ -83,6 +83,8 @@ function StaffManagementContent({ profile, activeShop }) {
     notes: '',
   });
   const [historyStaffFilter, setHistoryStaffFilter] = useState('ALL');
+  const [staffPhotoFile, setStaffPhotoFile] = useState(null);
+  const [staffPhotoPreview, setStaffPhotoPreview] = useState('');
 
   async function loadPayrollAndAttendance(monthVal = payrollMonth, dateVal = payrollDate) {
     try {
@@ -225,11 +227,21 @@ function StaffManagementContent({ profile, activeShop }) {
     e.preventDefault();
     setCreatingStaff(true);
     try {
-      await apiClient.post('/staff', {
+      const res = await apiClient.post('/staff', {
         ...newStaff,
         base_salary: Number(newStaff.base_salary) || 0,
       });
+      const createdId = res?.data?.staff?.id;
+      if (createdId && staffPhotoFile) {
+        const fd = new FormData();
+        fd.append('photo', staffPhotoFile);
+        await apiClient.post(`/staff/${createdId}/photo`, fd, {
+          headers: { 'Content-Type': 'multipart/form-data' },
+        }).catch(() => {});
+      }
       setAddDrawerOpen(false);
+      setStaffPhotoFile(null);
+      setStaffPhotoPreview('');
       setNewStaff((prev) => ({
         ...prev,
         full_name: '',
@@ -962,6 +974,38 @@ function StaffManagementContent({ profile, activeShop }) {
               </div>
 
               <form id="add-staff-form" onSubmit={handleCreateStaff} className="mt-4 space-y-3.5">
+                <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  {staffPhotoPreview ? (
+                    <img
+                      src={staffPhotoPreview}
+                      alt="Staff Preview"
+                      className="w-12 h-12 rounded-full object-cover border border-slate-300 shrink-0"
+                    />
+                  ) : (
+                    <div className="w-12 h-12 rounded-full bg-[#0F3D91]/10 text-[#0F3D91] font-bold text-sm flex items-center justify-center shrink-0">
+                      {(newStaff.full_name || 'ST').slice(0, 2).toUpperCase()}
+                    </div>
+                  )}
+                  <div className="flex-1 min-w-0">
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      {tr("Staff Photo (Optional)")}
+                    </label>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0] || null;
+                        setStaffPhotoFile(file);
+                        if (file) {
+                          setStaffPhotoPreview(URL.createObjectURL(file));
+                        } else {
+                          setStaffPhotoPreview('');
+                        }
+                      }}
+                      className="block w-full text-xs text-slate-600 file:mr-2 file:rounded-md file:border file:border-slate-300 file:bg-white file:px-2.5 file:py-1 file:text-xs file:font-semibold file:text-slate-700 hover:file:bg-slate-100"
+                    />
+                  </div>
+                </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Full Name *")}</label>
                   <input

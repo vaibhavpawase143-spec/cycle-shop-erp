@@ -124,6 +124,7 @@ function PosBillingContent({ activeShop, profile }) {
   const [spareCart, setSpareCart] = useState([]);
   const [sparePlanBlocked, setSparePlanBlocked] = useState('');
   const [spareSaving, setSpareSaving] = useState(false);
+  const [spareActiveIdx, setSpareActiveIdx] = useState(0);
 
   // Inline Cart + Stock & Master Catalog Autocomplete
   const [showStockPicker, setShowStockPicker] = useState(false);
@@ -754,6 +755,7 @@ function PosBillingContent({ activeShop, profile }) {
     try {
       const { data } = await apiClient.get('/spare-parts', { params: q ? { search: q } : {} });
       setSpareResults(Array.isArray(data?.items) ? data.items : []);
+      setSpareActiveIdx(0);
     } catch (err) {
       if (err?.response?.status === 403 && err?.response?.data?.code === 'PLAN_UPGRADE_REQUIRED') {
         setSparePlanBlocked(err.response.data.error || 'Upgrade to Full Suite to bill Spare Parts.');
@@ -765,8 +767,19 @@ function PosBillingContent({ activeShop, profile }) {
     }
   }
 
+  useEffect(() => {
+    if (posItemTab !== 'SPARE_PARTS') return undefined;
+    focusElementBySelector('[data-spare-search="true"]');
+    const timer = setTimeout(() => {
+      searchSpareParts(spareSearch);
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [posItemTab, spareSearch]);
+
   function addSparePartToCart(part) {
     setError('');
+    const existingIdx = spareCart.findIndex((x) => x.spare_part_id === part.id);
+    const targetIdx = existingIdx >= 0 ? existingIdx : spareCart.length;
     setSpareCart((prev) => {
       const idx = prev.findIndex((x) => x.spare_part_id === part.id);
       if (idx >= 0) {
@@ -789,6 +802,7 @@ function PosBillingContent({ activeShop, profile }) {
         },
       ];
     });
+    focusElementBySelector(`[data-spare-qty="${targetIdx}"]`);
   }
 
   async function handleSaveSparePartsSale() {
@@ -1984,16 +1998,37 @@ function PosBillingContent({ activeShop, profile }) {
                     <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
                     <input
                       type="text"
+                      data-pos-nav="true"
+                      data-spare-search="true"
                       value={spareSearch}
-                      onChange={(e) => setSpareSearch(e.target.value)}
+                      onChange={(e) => {
+                        setSpareSearch(e.target.value);
+                        setSpareActiveIdx(0);
+                      }}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
+                        const visible = spareShowAll ? spareResults : spareResults.slice(0, 20);
+                        if (e.key === 'ArrowDown') {
                           e.preventDefault();
-                          searchSpareParts(spareSearch);
+                          if (visible.length > 0) {
+                            setSpareActiveIdx((prev) => (prev + 1) % visible.length);
+                          }
+                        } else if (e.key === 'ArrowUp') {
+                          e.preventDefault();
+                          if (visible.length > 0) {
+                            setSpareActiveIdx((prev) => (prev - 1 + visible.length) % visible.length);
+                          }
+                        } else if (e.key === 'Enter') {
+                          e.preventDefault();
+                          const picked = visible[spareActiveIdx] || visible[0];
+                          if (picked) {
+                            addSparePartToCart(picked);
+                          } else {
+                            searchSpareParts(spareSearch);
+                          }
                         }
                       }}
-                      placeholder="Search spare parts by SKU, name, or alias..."
-                      className="w-full rounded-lg border border-slate-300 pl-9 pr-3 py-1.5 text-xs"
+                      placeholder="Type SKU/name · ↑/↓ + Enter to add & jump to Qty..."
+                      className="w-full rounded-lg border border-slate-300 pl-9 pr-3 py-1.5 text-xs focus:border-[#0F3D91] focus:outline-none"
                     />
                   </div>
                   <button
@@ -2030,12 +2065,17 @@ function PosBillingContent({ activeShop, profile }) {
                     ) : spareResults.length === 0 ? (
                       <p className="text-xs text-slate-400 col-span-2 py-2 text-center">No matching spare parts found.</p>
                     ) : (
-                      (spareShowAll ? spareResults : spareResults.slice(0, 20)).map((p) => (
+                      (spareShowAll ? spareResults : spareResults.slice(0, 20)).map((p, pIdx) => (
                         <button
                           key={p.id}
                           type="button"
                           onClick={() => addSparePartToCart(p)}
-                          className="text-left rounded-lg border border-slate-200 bg-slate-50 p-2 hover:border-[#0F3D91] hover:bg-blue-50/40 flex items-center justify-between cursor-pointer"
+                          onMouseEnter={() => setSpareActiveIdx(pIdx)}
+                          className={`text-left rounded-lg border p-2 flex items-center justify-between cursor-pointer transition-colors ${
+                            pIdx === spareActiveIdx
+                              ? 'border-[#0F3D91] bg-blue-50/70 ring-1 ring-[#0F3D91]/30'
+                              : 'border-slate-200 bg-slate-50 hover:border-[#0F3D91] hover:bg-blue-50/40'
+                          }`}
                         >
                           <div>
                             <div className="font-semibold text-slate-900 text-xs">{p.name}</div>
@@ -2084,9 +2124,12 @@ function PosBillingContent({ activeShop, profile }) {
                             <td className="p-2 font-mono text-[11px] text-slate-600">{it.hsn_code || '8714'}</td>
                             <td className="p-2">
                               <select
+                                data-pos-nav="true"
+                                data-spare-unit={idx}
                                 value={it.unit_mode}
+                                onKeyDown={handleGenericEnterJump}
                                 onChange={(e) => setSpareCart((prev) => prev.map((x, i) => (i === idx ? { ...x, unit_mode: e.target.value } : x)))}
-                                className="border rounded px-1.5 py-1"
+                                className="border rounded px-1.5 py-1 focus:border-[#0F3D91] focus:outline-none"
                               >
                                 {it.unit_code === 'PR' ? (
                                   <>
@@ -2102,9 +2145,12 @@ function PosBillingContent({ activeShop, profile }) {
                               <input
                                 type="number"
                                 min="1"
+                                data-pos-nav="true"
+                                data-spare-qty={idx}
                                 value={it.qty}
+                                onKeyDown={handleGenericEnterJump}
                                 onChange={(e) => setSpareCart((prev) => prev.map((x, i) => (i === idx ? { ...x, qty: Math.max(1, Number(e.target.value) || 1) } : x)))}
-                                className="w-16 border rounded px-1.5 py-1 text-right"
+                                className="w-16 border rounded px-1.5 py-1 text-right focus:border-[#0F3D91] focus:outline-none"
                               />
                             </td>
                             <td className="p-2 text-right">
@@ -2112,9 +2158,12 @@ function PosBillingContent({ activeShop, profile }) {
                                 type="number"
                                 min="0"
                                 step="0.01"
+                                data-pos-nav="true"
+                                data-spare-rate={idx}
                                 value={it.selling_price}
+                                onKeyDown={handleGenericEnterJump}
                                 onChange={(e) => setSpareCart((prev) => prev.map((x, i) => (i === idx ? { ...x, selling_price: Math.max(0, Number(e.target.value) || 0) } : x)))}
-                                className="w-20 border rounded px-1.5 py-1 text-right"
+                                className="w-20 border rounded px-1.5 py-1 text-right focus:border-[#0F3D91] focus:outline-none"
                               />
                             </td>
                             <td className="p-2 text-right tabular-nums text-slate-600">

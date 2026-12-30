@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import { Edit3, Eye, LayoutTemplate, MessageCircle, MessageSquare, Printer, X } from 'lucide-react';
 import apiClient from '../../api/client';
 import DynamicInvoiceRenderer from './DynamicInvoiceRenderer';
-import { buildSmsInvoiceUrl, buildWhatsAppInvoiceUrl } from '../../utils/barcodeAndWhatsapp';
+import { buildSmsInvoiceUrl, shareInvoiceWhatsAppWithPdf } from '../../utils/barcodeAndWhatsapp';
 
 function getSavedPrintLanguage() {
   try {
@@ -79,7 +79,31 @@ export default function InvoicePrintModal({
     return invoice?.default_template || invoice?.invoice_template || null;
   }, [templates, selectedTplId, invoice]);
 
+  const [whatsappNotice, setWhatsappNotice] = useState('');
+  const [sharingWhatsapp, setSharingWhatsapp] = useState(false);
+
   if (!open || !invoice) return null;
+
+  const handleShareWhatsApp = async () => {
+    setSharingWhatsapp(true);
+    setWhatsappNotice('');
+    try {
+      const res = await shareInvoiceWhatsAppWithPdf({
+        invoice,
+        printableElement: printRef.current,
+      });
+      if (res.mode === 'ELECTRON_PDF' && res.filePath) {
+        setWhatsappNotice(`WhatsApp opened with bill text + PDF saved: ${res.filePath} (drag & drop to attach).`);
+      } else if (res.mode === 'BROWSER_PRINT') {
+        setWhatsappNotice('WhatsApp opened with bill text! Save as PDF in the print dialog to attach the PDF.');
+        setTimeout(() => window.print(), 350);
+      } else {
+        setWhatsappNotice('WhatsApp opened with bill text.');
+      }
+    } finally {
+      setSharingWhatsapp(false);
+    }
+  };
 
   const effectivePaper = paperOverride || activeTemplate?.paper_size || 'A4';
 
@@ -255,14 +279,15 @@ export default function InvoicePrintModal({
 
             {!isDraftPreview && (
               <>
-                <a
-                  href={buildWhatsAppInvoiceUrl(invoice)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+                <button
+                  type="button"
+                  disabled={sharingWhatsapp}
+                  onClick={handleShareWhatsApp}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
                 >
-                  <MessageCircle className="w-3.5 h-3.5" /> WhatsApp
-                </a>
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  {sharingWhatsapp ? 'Preparing PDF...' : 'WhatsApp (PDF + Text)'}
+                </button>
                 <a
                   href={buildSmsInvoiceUrl(invoice)}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 font-semibold text-white hover:bg-sky-700 cursor-pointer"
@@ -297,6 +322,19 @@ export default function InvoicePrintModal({
             </button>
           </div>
         </div>
+
+        {whatsappNotice && (
+          <div className="no-print bg-emerald-50 border-b border-emerald-200 px-5 py-2 text-xs font-medium text-emerald-800 flex items-center justify-between gap-2">
+            <span>{whatsappNotice}</span>
+            <button
+              type="button"
+              onClick={() => setWhatsappNotice('')}
+              className="text-emerald-700 hover:text-emerald-900 font-bold cursor-pointer"
+            >
+              ×
+            </button>
+          </div>
+        )}
 
         {/* Scrollable Paper Sheet Preview */}
         <div className="print-modal-scroll flex-1 overflow-y-auto p-6 bg-slate-200/80 flex justify-center items-start">

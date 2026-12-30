@@ -7,4 +7,5 @@ contextBridge.exposeInMainWorld('cycleproDesktop', {
   platform: process.platform,
   apiBaseUrl,
   openUserManual: () => ipcRenderer.invoke('open-user-manual'),
+  exportInvoicePdf: (payload) => ipcRenderer.invoke('export-invoice-pdf', payload),
 });

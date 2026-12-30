@@ -152,63 +152,6 @@ export default function AppShell({ children }) {
   const [mobileBillAlerts, setMobileBillAlerts] = useState([]);
   const lastBillPollRef = useRef(new Date().toISOString());
 
-  useEffect(() => {
-    if (profile?.user?.role !== 'OWNER') return undefined;
-    let active = true;
-    const fetchCounts = async () => {
-      try {
-        const res = await apiClient.get('/mobile/devices');
-        if (!active) return;
-        const list = (res?.data?.devices || []).filter(
-          (d) => !String(d.device_name || '').toLowerCase().startsWith('desktop')
-        );
-        setMobileDeviceCounts({
-          total: list.length,
-          pending: list.filter((d) => d.approval_status === 'PENDING').length,
-        });
-      } catch {
-        // ignore
-      }
-    };
-    fetchCounts();
-    const t = setInterval(fetchCounts, 15000);
-    return () => {
-      active = false;
-      clearInterval(t);
-    };
-  }, [profile?.user?.role]);
-
-  useEffect(() => {
-    if (profile?.user?.role !== 'OWNER' || !billAlertsEnabled) return undefined;
-    let active = true;
-    const pollMobileBills = async () => {
-      try {
-        const res = await apiClient.get('/mobile/recent-bills', {
-          params: { since: lastBillPollRef.current },
-        });
-        if (!active) return;
-        const incoming = res?.data?.bills || [];
-        if (res?.data?.server_time) {
-          lastBillPollRef.current = res.data.server_time;
-        }
-        if (incoming.length > 0) {
-          setMobileBillAlerts((prev) => {
-            const seen = new Set(prev.map((b) => b.id));
-            const fresh = incoming.filter((b) => !seen.has(b.id));
-            return fresh.length > 0 ? [...prev, ...fresh] : prev;
-          });
-        }
-      } catch {
-        // ignore transient poll errors
-      }
-    };
-    const t = setInterval(pollMobileBills, 5000);
-    return () => {
-      active = false;
-      clearInterval(t);
-    };
-  }, [profile?.user?.role, billAlertsEnabled]);
-
   function handleToggleBillAlerts(nextVal) {
     setBillAlertsEnabled(Boolean(nextVal));
     try {
@@ -305,6 +248,63 @@ export default function AppShell({ children }) {
   const [licenseInfo, setLicenseInfo] = useState(() => (hasWarmCache ? shellCache.licenseInfo : null));
   const [loading, setLoading] = useState(() => !initialProfile);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (profile?.user?.role !== 'OWNER') return undefined;
+    let active = true;
+    const fetchCounts = async () => {
+      try {
+        const res = await apiClient.get('/mobile/devices');
+        if (!active) return;
+        const list = (res?.data?.devices || []).filter(
+          (d) => !String(d.device_name || '').toLowerCase().startsWith('desktop')
+        );
+        setMobileDeviceCounts({
+          total: list.length,
+          pending: list.filter((d) => d.approval_status === 'PENDING').length,
+        });
+      } catch {
+        // ignore
+      }
+    };
+    fetchCounts();
+    const t = setInterval(fetchCounts, 15000);
+    return () => {
+      active = false;
+      clearInterval(t);
+    };
+  }, [profile?.user?.role]);
+
+  useEffect(() => {
+    if (profile?.user?.role !== 'OWNER' || !billAlertsEnabled) return undefined;
+    let active = true;
+    const pollMobileBills = async () => {
+      try {
+        const res = await apiClient.get('/mobile/recent-bills', {
+          params: { since: lastBillPollRef.current },
+        });
+        if (!active) return;
+        const incoming = res?.data?.bills || [];
+        if (res?.data?.server_time) {
+          lastBillPollRef.current = res.data.server_time;
+        }
+        if (incoming.length > 0) {
+          setMobileBillAlerts((prev) => {
+            const seen = new Set(prev.map((b) => b.id));
+            const fresh = incoming.filter((b) => !seen.has(b.id));
+            return fresh.length > 0 ? [...prev, ...fresh] : prev;
+          });
+        }
+      } catch {
+        // ignore transient poll errors
+      }
+    };
+    const t = setInterval(pollMobileBills, 5000);
+    return () => {
+      active = false;
+      clearInterval(t);
+    };
+  }, [profile?.user?.role, billAlertsEnabled]);
 
   async function refreshUserProfile() {
     try {

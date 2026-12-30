@@ -1024,16 +1024,42 @@ async function createSalesInvoice({ shopId, userId, firmId, payload, ipAddress, 
       splitPayments: payload.split_payments || {},
     });
 
-    // Staff discount threshold / owner approval check
-    const maxStaffDiscPct = Number(shopRow.approval_rules_json?.max_staff_discount_percent ?? 10);
+    // Staff discount threshold / owner approval check (per-user Percent or Money limit)
     const hasUnlimitedDiscount =
       access.isOwner || access.permissions?.all === true || access.permissions?.sales?.unlimited_discount === true;
-    if (!hasUnlimitedDiscount && calc.effective_discount_percent > maxStaffDiscPct) {
-      const err = new Error(
-        `Total discount (${calc.effective_discount_percent.toFixed(1)}%) exceeds staff limit (${maxStaffDiscPct}%). Owner approval required.`
-      );
-      err.statusCode = 403;
-      throw err;
+    if (!hasUnlimitedDiscount) {
+      let discLimitType = 'PERCENT';
+      let discLimitVal = Number(shopRow.approval_rules_json?.max_staff_discount_percent ?? 10);
+      try {
+        const uDiscRes = await client.query(
+          `SELECT COALESCE(discount_limit_type, 'PERCENT') AS discount_limit_type,
+                  discount_limit_value
+           FROM users WHERE id = $1 LIMIT 1`,
+          [userId]
+        );
+        if (uDiscRes.rows[0] && uDiscRes.rows[0].discount_limit_value !== null) {
+          discLimitType = String(uDiscRes.rows[0].discount_limit_type || 'PERCENT').toUpperCase();
+          discLimitVal = Number(uDiscRes.rows[0].discount_limit_value);
+        }
+      } catch {
+        // fallback to shop approval rule
+      }
+
+      if (discLimitType === 'AMOUNT') {
+        if (calc.total_discount > discLimitVal + 0.01) {
+          const err = new Error(
+            `Total discount (₹${calc.total_discount.toFixed(0)}) exceeds staff limit (₹${discLimitVal}). Owner approval required.`
+          );
+          err.statusCode = 403;
+          throw err;
+        }
+      } else if (calc.effective_discount_percent > discLimitVal + 0.001) {
+        const err = new Error(
+          `Total discount (${calc.effective_discount_percent.toFixed(1)}%) exceeds staff limit (${discLimitVal}%). Owner approval required.`
+        );
+        err.statusCode = 403;
+        throw err;
+      }
     }
 
     // Verify customer advance balance if advance_adjusted > 0
