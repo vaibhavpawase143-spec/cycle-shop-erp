@@ -85,18 +85,18 @@ export default function InvoicePrintModal({
   if (!open || !invoice) return null;
 
   const handleShareWhatsApp = async () => {
+    const resPromise = shareInvoiceWhatsAppWithPdf({
+      invoice,
+      printableElement: printRef.current,
+    });
     setSharingWhatsapp(true);
     setWhatsappNotice('');
     try {
-      const res = await shareInvoiceWhatsAppWithPdf({
-        invoice,
-        printableElement: printRef.current,
-      });
+      const res = await resPromise;
       if (res.mode === 'ELECTRON_PDF' && res.filePath) {
         setWhatsappNotice(`WhatsApp opened with bill text + PDF saved: ${res.filePath} (drag & drop to attach).`);
       } else if (res.mode === 'BROWSER_PRINT') {
-        setWhatsappNotice('WhatsApp opened with bill text! Save as PDF in the print dialog to attach the PDF.');
-        setTimeout(() => window.print(), 350);
+        setWhatsappNotice('WhatsApp opened with bill text! Click "Print / Save PDF" to save the PDF and attach it on WhatsApp.');
       } else {
         setWhatsappNotice('WhatsApp opened with bill text.');
       }

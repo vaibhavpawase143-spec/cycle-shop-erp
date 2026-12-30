@@ -181,6 +181,12 @@ export async function shareInvoiceWhatsAppWithPdf({
   const invoiceNo = String(invoice?.invoice_no || invoice?.invoice_number || invoice?.estimate_no || 'Invoice')
     .replace(/[^A-Za-z0-9_-]/g, '_');
 
+  // Open WhatsApp synchronously in the user-gesture tick so browser popup blockers never block it
+  let openedWin = null;
+  if (typeof window !== 'undefined') {
+    openedWin = window.open(waUrl, '_blank', 'noopener,noreferrer');
+  }
+
   let pdfResult = { ok: false, mode: 'TEXT_ONLY', filePath: null };
 
   if (printableElement) {
@@ -197,11 +203,7 @@ export async function shareInvoiceWhatsAppWithPdf({
     }
   }
 
-  if (typeof window !== 'undefined') {
-    window.open(waUrl, '_blank', 'noopener,noreferrer');
-  }
-
-  return { waUrl, ...pdfResult };
+  return { waUrl, popupBlocked: !openedWin, ...pdfResult };
 }
 
 /**
