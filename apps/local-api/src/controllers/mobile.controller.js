@@ -1194,8 +1194,50 @@ async function fetchOwnerAccountingData(client, shopId, sinceDate = null) {
     [shopId, sinceDate]
   );
 
+  const spareItemsRes = await client.query(
+    `SELECT (inv.id::text || ':sp:' || COALESCE(elem->>'spare_part_id', ord::text) || ':' || ord::text) AS id,
+            inv.id AS invoice_id,
+            NULL::uuid AS cycle_unit_id,
+            NULL::uuid AS variant_id,
+            COALESCE(elem->>'sku', 'SP') || ' (' || COALESCE(elem->>'unit_mode', 'PC') || ')' AS frame_number,
+            COALESCE(elem->>'hsn_code', '8714') AS hsn_code,
+            NULL::jsonb AS e_cycle_serials_json,
+            0::numeric AS mrp,
+            COALESCE(elem->>'unit_mode', 'PC') AS size,
+            ''::text AS color,
+            COALESCE(elem->>'sku', '') AS sku,
+            COALESCE(NULLIF(elem->>'qty', '')::int, 1) AS qty,
+            COALESCE(NULLIF(elem->>'unit_price', '')::numeric, 0) AS selling_price,
+            0::numeric AS discount_amount,
+            COALESCE(NULLIF(elem->>'gst_rate', '')::numeric, 0) AS gst_rate,
+            COALESCE(NULLIF(elem->>'gst_amount', '')::numeric, 0) AS gst_amount,
+            COALESCE(NULLIF(elem->>'line_total', '')::numeric, 0) AS line_total,
+            CASE
+              WHEN COALESCE(NULLIF(elem->>'qty', '')::numeric, 1) > 0
+                THEN COALESCE(NULLIF(elem->>'cost_snapshot', '')::numeric, 0) / COALESCE(NULLIF(elem->>'qty', '')::numeric, 1)
+              ELSE 0
+            END AS cost_price,
+            COALESCE(elem->>'name', 'Spare Part') AS model_name,
+            'Spare Part'::text AS brand_name,
+            COALESCE(inv.updated_at, inv.created_at) AS updated_at
+     FROM sales_invoices inv,
+          LATERAL jsonb_array_elements(
+            CASE
+              WHEN jsonb_typeof(inv.custom_field_values->'spare_part_items') = 'array'
+                THEN inv.custom_field_values->'spare_part_items'
+              ELSE '[]'::jsonb
+            END
+          ) WITH ORDINALITY AS t(elem, ord)
+     WHERE inv.shop_id = $1
+       AND COALESCE(inv.is_active, TRUE) = TRUE
+       AND ($2::timestamptz IS NULL OR COALESCE(inv.updated_at, inv.created_at) >= $2::timestamptz)
+     ORDER BY COALESCE(inv.updated_at, inv.created_at) DESC
+     LIMIT 300`,
+    [shopId, sinceDate]
+  );
+
   return {
-    sales_items: salesItemsRes.rows,
+    sales_items: [...salesItemsRes.rows, ...spareItemsRes.rows],
     accounts: accountsRes.rows,
     payments: paymentsRes.rows,
     ledger_entries: ledgerRes.rows,

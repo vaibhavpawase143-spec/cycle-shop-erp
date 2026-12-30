@@ -22,7 +22,8 @@ import {
   listSparePartReturns,
   listSpareParts,
 } from '../../api/spareParts';
-import { formatShortDate } from '../../utils/format';
+import { listCachedInvoices } from '../../db/sqlite';
+import { formatINR, formatShortDate } from '../../utils/format';
 import SparePartsLockedCard from '../SparePartsLockedCard';
 import { showToast } from '../Toast';
 import { AnimatedPressable } from '../AnimatedUI';
@@ -35,6 +36,7 @@ export default function SparePartsReturnPanel({ isOwner = false }) {
   const insets = useSafeAreaInsets();
   const [returns, setReturns] = useState([]);
   const [parts, setParts] = useState([]);
+  const [recentSpBills, setRecentSpBills] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [planLocked, setPlanLocked] = useState(null);
@@ -53,9 +55,14 @@ export default function SparePartsReturnPanel({ isOwner = false }) {
   const loadData = useCallback(async () => {
     try {
       setPlanLocked(null);
-      const [retRows, partRows] = await Promise.all([listSparePartReturns(), listSpareParts('')]);
+      const [retRows, partRows, invRows] = await Promise.all([
+        listSparePartReturns(),
+        listSpareParts(''),
+        listCachedInvoices({ limit: 150 }).catch(() => []),
+      ]);
       setReturns(retRows);
       setParts(partRows);
+      setRecentSpBills((invRows || []).filter((i) => /^SP-/i.test(String(i.invoice_no || ''))).slice(0, 10));
     } catch (err) {
       const locked = isPlanLockedError(err);
       if (locked.locked) setPlanLocked(locked);
@@ -158,6 +165,33 @@ export default function SparePartsReturnPanel({ isOwner = false }) {
               <Ionicons name="alert-circle-outline" size={17} color={COLORS.warningText} />
               <Text style={styles.warnText}>{windowError}</Text>
             </View>
+          ) : null}
+
+          {recentSpBills.length > 0 ? (
+            <>
+              <Text style={styles.label}>Quick-Pick Recent Spare Parts Bill</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: SPACING.sm }}>
+                {recentSpBills.map((inv) => {
+                  const active = invoiceId.trim() === String(inv.id);
+                  return (
+                    <TouchableOpacity
+                      key={inv.id}
+                      style={[styles.chip, active && styles.chipActive]}
+                      onPress={() => {
+                        setInvoiceId(String(inv.id));
+                        if (inv.customer_phone) {
+                          setMobile(String(inv.customer_phone).replace(/\D/g, '').slice(0, 10));
+                        }
+                      }}
+                    >
+                      <Text style={[styles.chipText, active && { color: COLORS.white }]} numberOfLines={1}>
+                        {inv.invoice_no} • {formatINR(inv.grand_total)}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+            </>
           ) : null}
 
           <Text style={styles.label}>Original Invoice ID (UUID) *</Text>

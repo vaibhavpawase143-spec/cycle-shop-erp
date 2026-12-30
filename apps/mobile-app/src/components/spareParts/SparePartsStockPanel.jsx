@@ -51,9 +51,14 @@ export default function SparePartsStockPanel({
     sku: '',
     name: '',
     alias: '',
+    category: '',
+    hsn_code: '8714',
+    gst_rate: '18',
+    reorder_level: '2',
     unit_code: 'PC',
     allow_pair_split: true,
     purchase_price: '',
+    mrp: '',
     selling_price: '',
     stock_qty: '',
   });
@@ -162,9 +167,14 @@ export default function SparePartsStockPanel({
         sku: form.sku.trim(),
         name: form.name.trim(),
         alias: form.alias.trim() || undefined,
+        category: form.category.trim() || undefined,
+        hsn_code: form.hsn_code.trim() || '8714',
+        gst_rate: Math.max(0, Number(form.gst_rate || 0)),
+        reorder_level: Math.max(0, parseInt(form.reorder_level || '0', 10) || 0),
         unit_code: form.unit_code,
         allow_pair_split: form.unit_code === 'PR' ? form.allow_pair_split : false,
         purchase_price: Number(form.purchase_price || 0),
+        mrp: Number(form.mrp || form.selling_price || 0),
         selling_price: Number(form.selling_price || 0),
         stock_qty: qty,
       });
@@ -174,9 +184,14 @@ export default function SparePartsStockPanel({
         sku: '',
         name: '',
         alias: '',
+        category: '',
+        hsn_code: '8714',
+        gst_rate: '18',
+        reorder_level: '2',
         unit_code: 'PC',
         allow_pair_split: true,
         purchase_price: '',
+        mrp: '',
         selling_price: '',
         stock_qty: '',
       });
@@ -432,6 +447,17 @@ export default function SparePartsStockPanel({
                 <Text style={styles.inputLbl}>Alias / Short Name</Text>
                 <TextInput style={styles.input} value={form.alias} onChangeText={(v) => setForm({ ...form, alias: v })} placeholder="Optional" placeholderTextColor={COLORS.textMuted} />
 
+                <View style={styles.twoCol}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.inputLbl}>Category</Text>
+                    <TextInput style={styles.input} value={form.category} onChangeText={(v) => setForm({ ...form, category: v })} placeholder="e.g. Pedal, Tube" placeholderTextColor={COLORS.textMuted} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.inputLbl}>HSN Code</Text>
+                    <TextInput style={styles.input} keyboardType="number-pad" value={form.hsn_code} onChangeText={(v) => setForm({ ...form, hsn_code: v })} placeholder="8714" placeholderTextColor={COLORS.textMuted} />
+                  </View>
+                </View>
+
                 <Text style={styles.inputLbl}>Unit Type</Text>
                 <View style={styles.unitRow}>
                   {['PC', 'PR'].map((u) => {
@@ -467,13 +493,32 @@ export default function SparePartsStockPanel({
                     <TextInput style={styles.input} keyboardType="numeric" value={form.purchase_price} onChangeText={(v) => setForm({ ...form, purchase_price: v })} placeholder="0" placeholderTextColor={COLORS.textMuted} />
                   </View>
                   <View style={{ flex: 1 }}>
-                    <Text style={styles.inputLbl}>Selling Price (INR)</Text>
-                    <TextInput style={styles.input} keyboardType="numeric" value={form.selling_price} onChangeText={(v) => setForm({ ...form, selling_price: v })} placeholder="0" placeholderTextColor={COLORS.textMuted} />
+                    <Text style={styles.inputLbl}>MRP (INR)</Text>
+                    <TextInput style={styles.input} keyboardType="numeric" value={form.mrp} onChangeText={(v) => setForm({ ...form, mrp: v })} placeholder="0" placeholderTextColor={COLORS.textMuted} />
                   </View>
                 </View>
 
-                <Text style={styles.inputLbl}>Opening Stock Qty (Base PC)</Text>
-                <TextInput style={styles.input} keyboardType="number-pad" value={form.stock_qty} onChangeText={(v) => setForm({ ...form, stock_qty: v.replace(/\D/g, '') })} placeholder="0" placeholderTextColor={COLORS.textMuted} />
+                <View style={styles.twoCol}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.inputLbl}>Selling Price (INR)</Text>
+                    <TextInput style={styles.input} keyboardType="numeric" value={form.selling_price} onChangeText={(v) => setForm({ ...form, selling_price: v })} placeholder="0" placeholderTextColor={COLORS.textMuted} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.inputLbl}>GST %</Text>
+                    <TextInput style={styles.input} keyboardType="numeric" value={form.gst_rate} onChangeText={(v) => setForm({ ...form, gst_rate: v })} placeholder="18" placeholderTextColor={COLORS.textMuted} />
+                  </View>
+                </View>
+
+                <View style={styles.twoCol}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.inputLbl}>Opening Stock (Base PC)</Text>
+                    <TextInput style={styles.input} keyboardType="number-pad" value={form.stock_qty} onChangeText={(v) => setForm({ ...form, stock_qty: v.replace(/\D/g, '') })} placeholder="0" placeholderTextColor={COLORS.textMuted} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.inputLbl}>Reorder Level (PC)</Text>
+                    <TextInput style={styles.input} keyboardType="number-pad" value={form.reorder_level} onChangeText={(v) => setForm({ ...form, reorder_level: v.replace(/\D/g, '') })} placeholder="2" placeholderTextColor={COLORS.textMuted} />
+                  </View>
+                </View>
               </ScrollView>
 
               <AnimatedPressable style={styles.saveBtn} onPress={handleCreatePart} disabled={saving}>
