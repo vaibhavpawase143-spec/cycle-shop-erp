@@ -687,8 +687,8 @@ export default function AppShell({ children }) {
   return (
     <div className="app-shell-root h-screen overflow-hidden overflow-x-hidden bg-slate-50 flex flex-col">
       {/* Top Header — Single Compact Horizontal Row */}
-      <header className="sticky top-0 shrink-0 z-30 w-full bg-white border-b border-slate-200 px-3 py-1.5 flex flex-wrap lg:flex-nowrap items-center justify-between gap-2">
-        <div className="flex flex-nowrap items-center gap-2 min-w-0">
+      <header className="sticky top-0 shrink-0 z-30 w-full bg-white border-b border-slate-200 px-2.5 py-1.5 flex flex-nowrap items-center justify-between gap-2">
+        <div className="flex flex-nowrap items-center gap-1.5 shrink-0">
           <div className="flex items-center gap-1.5 shrink-0 min-w-0">
             <button
               type="button"
@@ -706,11 +706,11 @@ export default function AppShell({ children }) {
               <Bike className="w-4 h-4" />
             </Link>
             <div className="min-w-0 leading-tight">
-              <h1 className="text-xs sm:text-sm font-bold text-slate-900 truncate max-w-[120px] xl:max-w-[155px]">
+              <h1 className="text-xs sm:text-sm font-bold text-slate-900 truncate max-w-[95px] xl:max-w-[125px]">
                 {activeShop?.name || 'CyclePro India'}
               </h1>
               {activeShop?.shop_code && (
-                <p className="text-[10px] text-slate-500 font-mono whitespace-nowrap truncate max-w-[120px] xl:max-w-[155px]">
+                <p className="text-[10px] text-slate-500 font-mono whitespace-nowrap truncate max-w-[95px] xl:max-w-[125px]">
                   {activeShop.shop_code}
                 </p>
               )}
@@ -725,7 +725,7 @@ export default function AppShell({ children }) {
               disabled={switchingShop}
               value={selectedShopId}
               onChange={(e) => handleShopSwitch(e.target.value)}
-              className="rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-medium text-slate-800 focus:border-[#0F3D91] focus:outline-none disabled:opacity-60 max-w-[110px] xl:max-w-[135px]"
+              className="rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-medium text-slate-800 focus:border-[#0F3D91] focus:outline-none disabled:opacity-60 max-w-[95px] xl:max-w-[115px]"
             >
               {(profile?.shops || []).map((shop) => (
                 <option key={shop.id} value={shop.id}>
@@ -743,7 +743,7 @@ export default function AppShell({ children }) {
               disabled={switchingFirm}
               value={activeFirmId}
               onChange={(e) => handleFirmSwitch(e.target.value)}
-              className="rounded-lg border border-blue-200 bg-blue-50/60 px-1.5 py-1 text-[11px] font-semibold text-[#0F3D91] focus:border-[#0F3D91] focus:outline-none disabled:opacity-60 max-w-[110px] xl:max-w-[135px]"
+              className="rounded-lg border border-blue-200 bg-blue-50/60 px-1.5 py-1 text-[11px] font-semibold text-[#0F3D91] focus:border-[#0F3D91] focus:outline-none disabled:opacity-60 max-w-[95px] xl:max-w-[115px]"
             >
               {(profile?.firms || []).map((firm) => (
                 <option key={firm.id} value={firm.id}>
@@ -754,7 +754,7 @@ export default function AppShell({ children }) {
           </div>
         </div>
 
-        <div className="flex flex-nowrap items-center justify-end gap-1.5 shrink-0">
+        <div className="flex-1 min-w-0 flex flex-nowrap items-center justify-end gap-1 overflow-x-auto">
 
           {/* Live Sync + Exit Safety Pill */}
           <div
@@ -834,10 +834,7 @@ export default function AppShell({ children }) {
               className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer whitespace-nowrap shrink-0"
             >
               <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-              <span className="2xl:hidden">{safeExiting ? '...' : 'Backup'}</span>
-              <span className="hidden 2xl:inline">
-                {safeExiting ? locale.common.backingUp : locale.common.safeExitBackup}
-              </span>
+              <span className="inline">{safeExiting ? '...' : 'Backup'}</span>
             </button>
           )}
 
@@ -861,15 +858,10 @@ export default function AppShell({ children }) {
               <span>Expired</span>
             ) : (
               <>
-                <span className="2xl:hidden">
+                <span>
                   {licenseInfo?.license?.plan_type === 'TRIAL_7D'
                     ? `${locale.common.trialLabel}: ${licenseInfo?.days_remaining ?? trialDays}d`
                     : `${licenseInfo?.days_remaining ?? trialDays}d`}
-                </span>
-                <span className="hidden 2xl:inline">
-                  {licenseInfo?.license?.plan_type === 'TRIAL_7D'
-                    ? `${locale.common.trialLabel}: ${licenseInfo?.days_remaining ?? trialDays} ${locale.common.daysLeft}`
-                    : `${licenseInfo?.license?.plan_type || locale.common.activePlan}: ${licenseInfo?.days_remaining ?? trialDays} ${locale.common.daysLeft}`}
                 </span>
               </>
             )}
@@ -1060,6 +1052,9 @@ export default function AppShell({ children }) {
               <img
                 src={`${(apiClient.defaults.baseURL || 'http://localhost:5000/api').replace(/\/api\/?$/, '')}${myUserProfile.profile_photo_url}`}
                 alt={myUserProfile.name || 'Profile'}
+                onError={(e) => {
+                  e.currentTarget.style.display = 'none';
+                }}
                 className="w-6 h-6 rounded-full object-cover"
               />
             ) : (
