@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const { execFile } = require('child_process');
+const CURRENT_VERSION = require('../config/appVersion');
 const { withShopRls } = require('../middleware/authRls');
 const { recordAuditLog, enqueueSync } = require('../utils/auditLogger');
 const { getExistingTables, columnExists, getUserAccessContext } = require('../utils/schemaHelpers');
@@ -1534,7 +1535,7 @@ async function getSystemInfo({ shopId }) {
     }
 
     return {
-      app_version: '1.0.0',
+      app_version: CURRENT_VERSION,
       node_version: process.version,
       platform: process.platform,
       postgres_version: verRes.rows[0]?.pg_version || 'PostgreSQL (Offline Local)',
