@@ -517,9 +517,28 @@ async function getDeviceReport(req, res) {
                   COALESCE(SUM(si.grand_total), 0)::numeric(14,2) AS total_sales,
                   COALESCE(SUM(si.paid_amount), 0)::numeric(14,2) AS total_collected,
                   COALESCE(SUM(si.balance_amount), 0)::numeric(14,2) AS total_due,
-                  COALESCE(SUM(si.cash_amount), 0)::numeric(14,2) AS cash_collected,
-                  COALESCE(SUM(si.upi_amount), 0)::numeric(14,2) AS upi_collected,
-                  COALESCE(SUM(COALESCE(si.bank_amount, 0) + COALESCE(si.card_amount, 0)), 0)::numeric(14,2) AS bank_collected
+                  COALESCE(SUM(
+                    CASE
+                      WHEN jsonb_typeof(si.custom_field_values->'split_payments') = 'object'
+                        THEN COALESCE((si.custom_field_values->'split_payments'->>'cash_amount')::numeric, 0)
+                      ELSE 0
+                    END
+                  ), 0)::numeric(14,2) AS cash_collected,
+                  COALESCE(SUM(
+                    CASE
+                      WHEN jsonb_typeof(si.custom_field_values->'split_payments') = 'object'
+                        THEN COALESCE((si.custom_field_values->'split_payments'->>'upi_amount')::numeric, 0)
+                      ELSE 0
+                    END
+                  ), 0)::numeric(14,2) AS upi_collected,
+                  COALESCE(SUM(
+                    CASE
+                      WHEN jsonb_typeof(si.custom_field_values->'split_payments') = 'object'
+                        THEN COALESCE((si.custom_field_values->'split_payments'->>'bank_amount')::numeric, 0)
+                           + COALESCE((si.custom_field_values->'split_payments'->>'card_amount')::numeric, 0)
+                      ELSE 0
+                    END
+                  ), 0)::numeric(14,2) AS bank_collected
            FROM sales_invoices si
            WHERE si.shop_id = $1
              AND si.created_by = $2
