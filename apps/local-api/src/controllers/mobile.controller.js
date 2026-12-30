@@ -915,10 +915,26 @@ async function syncPull(req, res) {
 
       const invoicesRes = await client.query(
         `SELECT si.id, si.invoice_no, si.invoice_date, si.invoice_type, si.billing_mode,
+                COALESCE(si.subtotal, 0) AS subtotal,
+                COALESCE(si.discount_amount, 0) AS discount_amount,
+                COALESCE(si.additional_charges, 0) AS additional_charges,
+                COALESCE(si.taxable_amount, 0) AS taxable_amount,
+                COALESCE(si.cgst_amount, 0) AS cgst_amount,
+                COALESCE(si.sgst_amount, 0) AS sgst_amount,
+                COALESCE(si.igst_amount, 0) AS igst_amount,
+                COALESCE(si.round_off, 0) AS round_off,
+                si.terms_snapshot,
+                si.delivery_details_json,
                 si.grand_total, si.paid_amount, si.balance_amount, si.payment_status,
                 si.status, si.created_by, si.customer_id,
                 COALESCE(c.full_name, c.name) AS customer_name,
                 COALESCE(c.mobile, c.phone) AS customer_phone,
+                COALESCE(c.address, '') AS customer_address,
+                COALESCE(c.village_city, c.city, '') AS customer_city,
+                COALESCE(c.state, '') AS customer_state,
+                COALESCE(c.state_code, '') AS customer_state_code,
+                COALESCE(c.gstin, '') AS customer_gstin,
+                COALESCE(c.current_balance, 0) AS customer_current_balance,
                 u.full_name AS staff_name
          FROM sales_invoices si
          LEFT JOIN customers c ON c.id = si.customer_id
@@ -929,6 +945,21 @@ async function syncPull(req, res) {
          LIMIT 300`,
         [shopId, sinceDate]
       );
+
+      let invoiceTemplates = [];
+      const tplTableRes = await client.query(`SELECT to_regclass('public.invoice_templates') AS tbl`);
+      if (tplTableRes.rows[0]?.tbl) {
+        const tplRes = await client.query(
+          `SELECT id, firm_id, template_name, paper_size, layout_style, is_default,
+                  config_json, visible_fields_json, header_footer_json, logo_config_json,
+                  terms_and_conditions
+           FROM invoice_templates
+           WHERE shop_id = $1
+           ORDER BY is_default DESC, created_at ASC`,
+          [shopId]
+        );
+        invoiceTemplates = tplRes.rows || [];
+      }
 
       let conflicts = [];
       let suppliers = [];
@@ -1018,6 +1049,7 @@ async function syncPull(req, res) {
         role: req.user.role,
         can_view_cost: owner,
         shop_profile: shopProfileRes.rows[0] || null,
+        invoice_templates: invoiceTemplates,
         payment_accounts: paymentAccountsRes.rows || [],
         cycle_units: units,
         cycle_variants: variantsRes.rows,
@@ -1045,6 +1077,12 @@ async function fetchOwnerAccountingData(client, shopId, sinceDate = null) {
             si.cycle_unit_id,
             si.variant_id,
             COALESCE(si.frame_number_snapshot, cu.frame_number, '') AS frame_number,
+            COALESCE(si.hsn_code, cu.hsn_code, m.hsn_code, '87120010') AS hsn_code,
+            si.e_cycle_serials_json,
+            COALESCE(cu.mrp, v.mrp, 0) AS mrp,
+            COALESCE(v.size, v.wheel_size, m.variant_size, '') AS size,
+            COALESCE(v.color, m.variant_color, '') AS color,
+            COALESCE(v.sku_code, v.sku, '') AS sku,
             COALESCE(si.qty, si.quantity, 1) AS qty,
             COALESCE(si.selling_price, si.unit_price, 0) AS selling_price,
             COALESCE(si.item_discount, si.discount_amount, 0) AS discount_amount,

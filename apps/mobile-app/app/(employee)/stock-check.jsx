@@ -9,7 +9,7 @@ import { onSyncComplete, runFullSync } from '../../src/sync/syncEngine';
 import { setScanCallback } from '../../src/utils/scanBus';
 import { showToast } from '../../src/components/Toast';
 import ModuleSwitch from '../../src/components/ModuleSwitch';
-import SparePartsStocktakePanel from '../../src/components/spareParts/SparePartsStocktakePanel';
+import SparePartsStockPanel from '../../src/components/spareParts/SparePartsStockPanel';
 import FrameCard from '../../src/components/FrameCard';
 import { AnimatedPressable, EmptyState, FadeInView, SkeletonCard } from '../../src/components/AnimatedUI';
 import { COLORS, MAX_FONT_SCALE, RADIUS, SHADOW, SPACING } from '../../src/theme';
@@ -79,13 +79,19 @@ export default function EmployeeStockCheckScreen() {
         <ModuleSwitch
           value={mode}
           onChange={setMode}
-          secondLabel="Spare Stocktake"
-          secondIcon="clipboard-outline"
+          secondLabel="Spare Parts"
+          secondIcon="construct-outline"
         />
       </View>
 
       {mode === 'SPARE' ? (
-        <SparePartsStocktakePanel isOwner={false} />
+        <SparePartsStockPanel
+          isOwner={false}
+          showEmployeeHeader={true}
+          onSelectForBill={(part) =>
+            router.push({ pathname: '/sales-entry', params: { module: 'SPARE', partId: part.id } })
+          }
+        />
       ) : (
       <>
       <FadeInView duration={220} distance={6} style={styles.headerBlock}>

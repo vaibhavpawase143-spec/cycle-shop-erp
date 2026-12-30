@@ -9,7 +9,7 @@ const salesService = require('../src/services/sales.service');
 async function loadMobileEsm(relPath, tag) {
   const fullPath = path.resolve(__dirname, relPath);
   const src = fs.readFileSync(fullPath, 'utf8');
-  const tmpMjs = path.resolve(__dirname, `./_tmp_${tag}.mjs`);
+  const tmpMjs = path.resolve(path.dirname(fullPath), `./_tmp_${tag}.mjs`);
   fs.writeFileSync(tmpMjs, src, 'utf8');
   try {
     return await import(`${pathToFileURL(tmpMjs).href}?t=${Date.now()}`);
@@ -105,9 +105,12 @@ test('buildBillHtml renders A4, A5, THERMAL_80, THERMAL_58, Vyapari, Non-GST, E-
     invoiceType: 'RETAIL',
     billingMode: 'GST',
     isOfflineDraft: true,
+    salesmanName: 'Rutik Pawar',
     customerName: 'Aarav "Test"',
     phone: '9823011223',
     customerAddress: 'MG Road',
+    customerCity: 'Sangamner',
+    customerCurrentBalance: 3500,
     items: [
       {
         brand_name: 'Hero Lectro',
@@ -125,7 +128,6 @@ test('buildBillHtml renders A4, A5, THERMAL_80, THERMAL_58, Vyapari, Non-GST, E-
         cost_price: 21500,
         profit: 6500,
         item_discount: 500,
-        item_discount_is_line: true,
         gst_rate: 5,
         gst_amount: 1375,
         line_total: 28875,
@@ -158,30 +160,82 @@ test('buildBillHtml renders A4, A5, THERMAL_80, THERMAL_58, Vyapari, Non-GST, E-
     assert.ok(html.includes('HL-C5X-001'), `${format} missing frame number`);
     assert.ok(html.includes('BAT-99201') && html.includes('MOT-55102') && html.includes('CHG-1102'), `${format} missing E-Cycle serials`);
     assert.ok(html.includes('27AABCP1234F1Z5'), `${format} missing GSTIN`);
-    assert.ok(html.includes('Fitting / Delivery'), `${format} missing fitting charge`);
-    assert.ok(html.includes('Cash: ₹10,000.00') && html.includes('UPI: ₹10,000.00'), `${format} missing split payment`);
+    assert.ok(html.includes('CASH: ₹10,000') && html.includes('UPI: ₹10,000'), `${format} missing split payment`);
     assert.ok(html.includes('Aarav &quot;Test&quot;'), `${format} failed HTML escaping`);
+    assert.ok(html.includes('<svg') && html.includes('aria-label="UPI QR Code"') && html.includes('<path d="M'), `${format} missing scannable inline SVG UPI QR`);
+    assert.ok(html.includes('Total Customer Credit') && html.includes('3,500.00'), `${format} missing Total Customer Credit`);
     // STRICT SAFETY: zero cost/profit leakage!
     assert.ok(!html.includes('21,000') && !html.includes('21500') && !html.includes('6,500'), `${format} leaked purchase/profit!`);
     assert.ok(!/undefined|NaN/.test(html), `${format} contains undefined or NaN`);
     if (format === 'A4') {
+      assert.ok(html.includes('Fitting / Delivery'), `${format} missing fitting charge`);
       assert.ok(html.includes('Rupees Twenty Nine Thousand One Hundred Twenty Five Only'));
-      assert.ok(html.includes('Original — Customer Copy') && html.includes('Duplicate — Office Copy'));
+      assert.ok(html.includes('Original for Recipient') && html.includes('Duplicate for Office'));
       assert.ok(html.includes('HSN') && html.includes('CGST') && html.includes('SGST'));
+      assert.ok(html.includes('Amount Chargeable (In Words)'));
+      assert.ok(html.includes('Bank Details') && html.includes('SBIN0000455'));
+      assert.ok(html.includes('Customer&#39;s Signature') && html.includes('Authorized Signatory'));
+      assert.ok(html.includes('2.5%+2.5%'), 'A4 missing CGST/SGST split % under GST column');
     }
     if (format === 'THERMAL_80') assert.ok(html.includes('width:80mm'));
     if (format === 'THERMAL_58') assert.ok(html.includes('width:58mm'));
   }
 
-  // Non-GST Bill of Supply + Vyapari template + serials hidden
+  // Marathi print parity test
+  const mrHtml = tpl.buildBillHtml(billData, shopProfile, {
+    paperFormat: 'A4',
+    printLanguage: 'mr',
+    templateId: 'classic_boxed_gst_a4',
+    showEcycleSerials: true,
+    showGstBreakup: true,
+    showTerms: true,
+  });
+  assert.ok(mrHtml.includes('कर पावती / टॅक्स इनव्हॉइस'), 'Marathi TAX INVOICE missing');
+  assert.ok(mrHtml.includes('ग्राहक तपशील'), 'Marathi billTo missing');
+  assert.ok(mrHtml.includes('अक्षरी रक्कम'), 'Marathi amountInWords label missing');
+  assert.ok(mrHtml.includes('रुपये एकोणतीस हजार एकशे पंचवीस फक्त'), 'Marathi words conversion mismatch');
+  assert.ok(mrHtml.includes('बॅटरी: BAT-99201') && mrHtml.includes('मोटर: MOT-55102'), 'Marathi E-Cycle labels missing');
+  assert.ok(mrHtml.includes('ग्राहकाची स्वाक्षरी'), 'Marathi customer sign missing');
+  assert.ok(mrHtml.includes('UPI द्वारे भरा'), 'Marathi Pay via UPI missing');
+  assert.ok(mrHtml.includes('ग्राहकाची एकूण उधारी'), 'Marathi Total Customer Credit missing');
+
+  // Non-GST Bill + Vyapari template + serials/terms hidden
   const nonGstHtml = tpl.buildBillHtml(
     { ...billData, billingMode: 'NON_GST', isOfflineDraft: false, gstTotal: 0, cgstAmount: 0, sgstAmount: 0 },
     shopProfile,
     { paperFormat: 'A4', templateId: 'traditional_vyapari_a4', showEcycleSerials: false, showGstBreakup: true, showTerms: false }
   );
-  assert.ok(nonGstHtml.includes('BILL OF SUPPLY'));
-  assert.ok(nonGstHtml.includes('॥ श्री ॥'));
+  assert.ok(nonGstHtml.includes('CASH / CREDIT MEMO'));
+  assert.ok(nonGstHtml.includes('|| Shree ||'));
   assert.ok(!nonGstHtml.includes('BAT-99201'), 'Must hide E-Cycle serials when toggle is false');
-  assert.ok(!nonGstHtml.includes('CGST + SGST:'), 'Must hide CGST+SGST on Non-GST Bill of Supply');
+  assert.ok(!nonGstHtml.includes('CGST + SGST:'), 'Must hide CGST+SGST on Non-GST bill');
   assert.ok(!nonGstHtml.includes('Terms &amp; Conditions:'), 'Must hide Terms when toggle is false');
+
+  // Synced Desktop EXE custom invoice_template config honored verbatim
+  const syncedExeTpl = {
+    id: 'exe-tpl-1',
+    template_name: 'Custom EXE Bill',
+    paper_size: 'A4',
+    layout_style: 'CLASSIC_BOXED',
+    is_default: true,
+    config_json: {
+      branding: { accent_color: '#0d9488', logo_position: 'RIGHT', border_style: 'DOUBLE' },
+      header_fields: { invoice_title: 'SHOWROOM TAX BILL', show_gstin: true },
+      columns: { mrp: { visible: true, label: 'MRP (₹)' }, min_filler_rows: 4 },
+      footer: { upi_id: 'custom@okicici', auth_sign_label: 'Proprietor Sign' },
+    },
+  };
+  const exeHtml = tpl.buildBillHtml(billData, shopProfile, {
+    paperFormat: 'A4',
+    templateConfig: syncedExeTpl,
+    showEcycleSerials: true,
+    showGstBreakup: true,
+    showTerms: true,
+  });
+  assert.ok(exeHtml.includes('SHOWROOM TAX BILL'));
+  assert.ok(exeHtml.includes('#0d9488'));
+  assert.ok(exeHtml.includes('custom@okicici'));
+  assert.ok(exeHtml.includes('Proprietor Sign'));
+  assert.ok(exeHtml.includes('MRP (₹)'));
+  assert.ok((exeHtml.match(/height:24px;/g) || []).length === 3, 'Expected 3 filler rows for min_filler_rows=4 with 1 item');
 });

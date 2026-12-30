@@ -101,6 +101,14 @@ export async function pingServer(baseUrl) {
   const cleanUrl = String(baseUrl || '').trim().replace(/\/+$/, '');
   if (!cleanUrl) throw new Error('Server URL is required');
   const res = await axios.get(`${cleanUrl}/api/mobile/ping`, { timeout: 6000 });
+  if (
+    !res.data ||
+    typeof res.data !== 'object' ||
+    res.data.status !== 'ok' ||
+    res.data.service !== 'cyclepro-local-api'
+  ) {
+    throw new Error('URL responded, but it is not a CyclePro API server (check port / path).');
+  }
   return res.data;
 }
 

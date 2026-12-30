@@ -87,12 +87,30 @@ export async function initDatabase() {
       invoice_date TEXT,
       invoice_type TEXT DEFAULT 'RETAIL',
       billing_mode TEXT DEFAULT 'GST',
+      subtotal REAL DEFAULT 0,
+      discount_amount REAL DEFAULT 0,
+      additional_charges REAL DEFAULT 0,
+      taxable_amount REAL DEFAULT 0,
+      cgst_amount REAL DEFAULT 0,
+      sgst_amount REAL DEFAULT 0,
+      igst_amount REAL DEFAULT 0,
+      round_off REAL DEFAULT 0,
+      terms_snapshot TEXT,
+      delivery_note TEXT,
       grand_total REAL DEFAULT 0,
       paid_amount REAL DEFAULT 0,
       balance_amount REAL DEFAULT 0,
       payment_status TEXT DEFAULT 'PAID',
       status TEXT DEFAULT 'CONFIRMED',
       customer_name TEXT,
+      customer_id TEXT,
+      customer_phone TEXT,
+      customer_address TEXT,
+      customer_city TEXT,
+      customer_state TEXT,
+      customer_state_code TEXT,
+      customer_gstin TEXT,
+      customer_current_balance REAL DEFAULT 0,
       created_by TEXT,
       staff_name TEXT,
       is_offline_draft INTEGER DEFAULT 0
@@ -136,6 +154,12 @@ export async function initDatabase() {
       cycle_unit_id TEXT,
       variant_id TEXT,
       frame_number TEXT,
+      hsn_code TEXT DEFAULT '87120010',
+      e_cycle_serials_json TEXT,
+      mrp REAL DEFAULT 0,
+      size TEXT,
+      color TEXT,
+      sku TEXT,
       qty INTEGER DEFAULT 1,
       selling_price REAL DEFAULT 0,
       discount_amount REAL DEFAULT 0,
@@ -211,6 +235,28 @@ export async function initDatabase() {
   const migrations = [
     `ALTER TABLE sales_invoices ADD COLUMN customer_id TEXT`,
     `ALTER TABLE sales_invoices ADD COLUMN customer_phone TEXT`,
+    `ALTER TABLE sales_invoices ADD COLUMN subtotal REAL DEFAULT 0`,
+    `ALTER TABLE sales_invoices ADD COLUMN discount_amount REAL DEFAULT 0`,
+    `ALTER TABLE sales_invoices ADD COLUMN additional_charges REAL DEFAULT 0`,
+    `ALTER TABLE sales_invoices ADD COLUMN taxable_amount REAL DEFAULT 0`,
+    `ALTER TABLE sales_invoices ADD COLUMN cgst_amount REAL DEFAULT 0`,
+    `ALTER TABLE sales_invoices ADD COLUMN sgst_amount REAL DEFAULT 0`,
+    `ALTER TABLE sales_invoices ADD COLUMN igst_amount REAL DEFAULT 0`,
+    `ALTER TABLE sales_invoices ADD COLUMN round_off REAL DEFAULT 0`,
+    `ALTER TABLE sales_invoices ADD COLUMN terms_snapshot TEXT`,
+    `ALTER TABLE sales_invoices ADD COLUMN delivery_note TEXT`,
+    `ALTER TABLE sales_invoices ADD COLUMN customer_address TEXT`,
+    `ALTER TABLE sales_invoices ADD COLUMN customer_city TEXT`,
+    `ALTER TABLE sales_invoices ADD COLUMN customer_state TEXT`,
+    `ALTER TABLE sales_invoices ADD COLUMN customer_state_code TEXT`,
+    `ALTER TABLE sales_invoices ADD COLUMN customer_gstin TEXT`,
+    `ALTER TABLE sales_invoices ADD COLUMN customer_current_balance REAL DEFAULT 0`,
+    `ALTER TABLE sales_items_cache ADD COLUMN hsn_code TEXT DEFAULT '87120010'`,
+    `ALTER TABLE sales_items_cache ADD COLUMN e_cycle_serials_json TEXT`,
+    `ALTER TABLE sales_items_cache ADD COLUMN mrp REAL DEFAULT 0`,
+    `ALTER TABLE sales_items_cache ADD COLUMN size TEXT`,
+    `ALTER TABLE sales_items_cache ADD COLUMN color TEXT`,
+    `ALTER TABLE sales_items_cache ADD COLUMN sku TEXT`,
   ];
   for (const stmt of migrations) {
     try {
@@ -296,7 +342,7 @@ export async function clearShopCache() {
     await db.runAsync(`DELETE FROM suppliers_cache`);
     await db.runAsync(`DELETE FROM conflicts_cache`);
     await db.runAsync(
-      `DELETE FROM sync_meta WHERE key IN ('last_synced_at', 'last_synced_shop_id', 'last_sync_error', 'today_cash', 'today_upi', 'today_bank')`
+      `DELETE FROM sync_meta WHERE key IN ('last_synced_at', 'last_synced_shop_id', 'last_sync_error', 'today_cash', 'today_upi', 'today_bank', 'invoice_templates_json')`
     );
   });
 }
@@ -427,25 +473,51 @@ export async function upsertSyncPullData(data, isOwner) {
 
     for (const inv of data.recent_invoices || []) {
       if (!inv?.id || !inv?.invoice_no) continue;
+      const deliveryNote =
+        inv.delivery_details_json && typeof inv.delivery_details_json === 'object'
+          ? toSafeStr(inv.delivery_details_json.note)
+          : '';
       await db.runAsync(
         `INSERT INTO sales_invoices (
            id, invoice_no, invoice_date, invoice_type, billing_mode,
+           subtotal, discount_amount, additional_charges, taxable_amount,
+           cgst_amount, sgst_amount, igst_amount, round_off, terms_snapshot, delivery_note,
            grand_total, paid_amount, balance_amount, payment_status, status,
-           customer_name, customer_id, customer_phone, created_by, staff_name, is_offline_draft
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+           customer_name, customer_id, customer_phone, customer_address, customer_city,
+           customer_state, customer_state_code, customer_gstin, customer_current_balance,
+           created_by, staff_name, is_offline_draft
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
          ON CONFLICT(id) DO UPDATE SET
-           invoice_no=excluded.invoice_no, grand_total=excluded.grand_total,
+           invoice_no=excluded.invoice_no, subtotal=excluded.subtotal,
+           discount_amount=excluded.discount_amount, additional_charges=excluded.additional_charges,
+           taxable_amount=excluded.taxable_amount, cgst_amount=excluded.cgst_amount,
+           sgst_amount=excluded.sgst_amount, igst_amount=excluded.igst_amount,
+           round_off=excluded.round_off, terms_snapshot=excluded.terms_snapshot,
+           delivery_note=excluded.delivery_note, grand_total=excluded.grand_total,
            paid_amount=excluded.paid_amount, balance_amount=excluded.balance_amount,
            payment_status=excluded.payment_status, status=excluded.status,
            customer_name=excluded.customer_name, customer_id=excluded.customer_id,
-           customer_phone=excluded.customer_phone, staff_name=excluded.staff_name,
-           is_offline_draft=0`,
+           customer_phone=excluded.customer_phone, customer_address=excluded.customer_address,
+           customer_city=excluded.customer_city, customer_state=excluded.customer_state,
+           customer_state_code=excluded.customer_state_code, customer_gstin=excluded.customer_gstin,
+           customer_current_balance=excluded.customer_current_balance,
+           staff_name=excluded.staff_name, is_offline_draft=0`,
         [
           toSafeStr(inv.id),
           toSafeStr(inv.invoice_no),
           inv.invoice_date ? toSafeStr(inv.invoice_date) : new Date().toISOString(),
           toSafeStr(inv.invoice_type, 'RETAIL'),
           toSafeStr(inv.billing_mode, 'GST'),
+          toSafeNum(inv.subtotal, 0),
+          toSafeNum(inv.discount_amount, 0),
+          toSafeNum(inv.additional_charges, 0),
+          toSafeNum(inv.taxable_amount, 0),
+          toSafeNum(inv.cgst_amount, 0),
+          toSafeNum(inv.sgst_amount, 0),
+          toSafeNum(inv.igst_amount, 0),
+          toSafeNum(inv.round_off, 0),
+          toSafeStr(inv.terms_snapshot),
+          deliveryNote,
           toSafeNum(inv.grand_total, 0),
           toSafeNum(inv.paid_amount, 0),
           toSafeNum(inv.balance_amount, 0),
@@ -454,6 +526,12 @@ export async function upsertSyncPullData(data, isOwner) {
           toSafeStr(inv.customer_name, 'Walk-in'),
           toSafeStr(inv.customer_id),
           toSafeStr(inv.customer_phone),
+          toSafeStr(inv.customer_address),
+          toSafeStr(inv.customer_city),
+          toSafeStr(inv.customer_state),
+          toSafeStr(inv.customer_state_code),
+          toSafeStr(inv.customer_gstin),
+          toSafeNum(inv.customer_current_balance, 0),
           toSafeStr(inv.created_by),
           toSafeStr(inv.staff_name),
         ]
@@ -511,6 +589,14 @@ export async function upsertSyncPullData(data, isOwner) {
       );
     }
 
+    if (Array.isArray(data.invoice_templates)) {
+      await db.runAsync(
+        `INSERT INTO sync_meta (key, value) VALUES ('invoice_templates_json', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+        [JSON.stringify(data.invoice_templates)]
+      );
+    }
+
     if (Array.isArray(data.payment_accounts)) {
       await db.runAsync(
         `INSERT INTO sync_meta (key, value) VALUES ('payment_accounts_json', ?)
@@ -534,14 +620,23 @@ export async function upsertSyncPullData(data, isOwner) {
     if (isOwner && Array.isArray(data.sales_items)) {
       for (const it of data.sales_items) {
         if (!it?.id) continue;
+        const serialsJson =
+          it.e_cycle_serials_json && typeof it.e_cycle_serials_json === 'object'
+            ? JSON.stringify(it.e_cycle_serials_json)
+            : typeof it.e_cycle_serials_json === 'string'
+            ? it.e_cycle_serials_json
+            : null;
         await db.runAsync(
           `INSERT INTO sales_items_cache (
-             id, invoice_id, cycle_unit_id, variant_id, frame_number, qty,
+             id, invoice_id, cycle_unit_id, variant_id, frame_number,
+             hsn_code, e_cycle_serials_json, mrp, size, color, sku, qty,
              selling_price, discount_amount, gst_rate, gst_amount, line_total,
              cost_price, model_name, brand_name, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              invoice_id=excluded.invoice_id, frame_number=excluded.frame_number,
+             hsn_code=excluded.hsn_code, e_cycle_serials_json=excluded.e_cycle_serials_json,
+             mrp=excluded.mrp, size=excluded.size, color=excluded.color, sku=excluded.sku,
              qty=excluded.qty, selling_price=excluded.selling_price,
              discount_amount=excluded.discount_amount, gst_rate=excluded.gst_rate,
              gst_amount=excluded.gst_amount, line_total=excluded.line_total,
@@ -553,6 +648,12 @@ export async function upsertSyncPullData(data, isOwner) {
             toSafeStr(it.cycle_unit_id),
             toSafeStr(it.variant_id),
             toSafeStr(it.frame_number),
+            toSafeStr(it.hsn_code, '87120010'),
+            serialsJson,
+            toSafeNum(it.mrp, 0),
+            toSafeStr(it.size),
+            toSafeStr(it.color),
+            toSafeStr(it.sku),
             toSafeNum(it.qty, 1),
             toSafeNum(it.selling_price, 0),
             toSafeNum(it.discount_amount, 0),
@@ -841,6 +942,17 @@ export async function getCachedShopProfile() {
     return JSON.parse(raw);
   } catch {
     return null;
+  }
+}
+
+export async function getCachedInvoiceTemplates() {
+  const raw = await getMeta('invoice_templates_json');
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
   }
 }
 

@@ -297,12 +297,26 @@ export async function upsertSyncPullData(data = {}, isOwner = false) {
   }
   for (const inv of data.recent_invoices || []) {
     if (!inv?.id || !inv?.invoice_no) continue;
+    const deliveryNote =
+      inv.delivery_details_json && typeof inv.delivery_details_json === 'object'
+        ? toSafeStr(inv.delivery_details_json.note)
+        : '';
     upsertBy(st.sales_invoices, {
       id: toSafeStr(inv.id),
       invoice_no: toSafeStr(inv.invoice_no),
       invoice_date: inv.invoice_date ? toSafeStr(inv.invoice_date) : new Date().toISOString(),
       invoice_type: toSafeStr(inv.invoice_type, 'RETAIL'),
       billing_mode: toSafeStr(inv.billing_mode, 'GST'),
+      subtotal: toSafeNum(inv.subtotal, 0),
+      discount_amount: toSafeNum(inv.discount_amount, 0),
+      additional_charges: toSafeNum(inv.additional_charges, 0),
+      taxable_amount: toSafeNum(inv.taxable_amount, 0),
+      cgst_amount: toSafeNum(inv.cgst_amount, 0),
+      sgst_amount: toSafeNum(inv.sgst_amount, 0),
+      igst_amount: toSafeNum(inv.igst_amount, 0),
+      round_off: toSafeNum(inv.round_off, 0),
+      terms_snapshot: toSafeStr(inv.terms_snapshot),
+      delivery_note: deliveryNote,
       grand_total: toSafeNum(inv.grand_total, 0),
       paid_amount: toSafeNum(inv.paid_amount, 0),
       balance_amount: toSafeNum(inv.balance_amount, 0),
@@ -311,12 +325,21 @@ export async function upsertSyncPullData(data = {}, isOwner = false) {
       customer_name: toSafeStr(inv.customer_name, 'Walk-in'),
       customer_id: toSafeStr(inv.customer_id),
       customer_phone: toSafeStr(inv.customer_phone),
+      customer_address: toSafeStr(inv.customer_address),
+      customer_city: toSafeStr(inv.customer_city),
+      customer_state: toSafeStr(inv.customer_state),
+      customer_state_code: toSafeStr(inv.customer_state_code),
+      customer_gstin: toSafeStr(inv.customer_gstin),
+      customer_current_balance: toSafeNum(inv.customer_current_balance, 0),
       created_by: toSafeStr(inv.created_by),
       staff_name: toSafeStr(inv.staff_name),
       is_offline_draft: 0,
     });
   }
   if (data.shop_profile) st.sync_meta.shop_profile_json = JSON.stringify(data.shop_profile);
+  if (Array.isArray(data.invoice_templates)) {
+    st.sync_meta.invoice_templates_json = JSON.stringify(data.invoice_templates);
+  }
   if (Array.isArray(data.payment_accounts)) st.sync_meta.payment_accounts_json = JSON.stringify(data.payment_accounts);
   if (isOwner) {
     if (Array.isArray(data.conflicts)) st.conflicts_cache = data.conflicts;
@@ -457,6 +480,17 @@ export async function getCachedShopProfile() {
     return raw ? JSON.parse(raw) : null;
   } catch {
     return null;
+  }
+}
+
+export async function getCachedInvoiceTemplates() {
+  const raw = await getMeta('invoice_templates_json');
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
   }
 }
 

@@ -21,6 +21,7 @@ import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import {
   findUnitByFrameLocal,
+  getCachedInvoiceTemplates,
   getCachedPaymentAccounts,
   getCachedShopProfile,
   listCachedCustomers,
@@ -35,9 +36,9 @@ import { setScanCallback } from '../src/utils/scanBus';
 import { calculateBillTotals, resolveUnitGstRate, toMoney } from '../src/utils/tax';
 import { formatINR } from '../src/utils/format';
 import {
-  PRINT_TEMPLATES,
+  buildTemplateChoices,
   getPrintSettings,
-  getTemplateById,
+  resolveActiveTemplate,
   savePrintSettings,
 } from '../src/printing/printSettings';
 import BillPreviewModal from '../src/printing/BillPreviewModal';
@@ -105,8 +106,17 @@ export default function SalesEntryScreen() {
   const [session, setSession] = useState(null);
   const [shopProfile, setShopProfile] = useState(null);
   const [printSettings, setPrintSettings] = useState(null);
+  const [syncedTemplates, setSyncedTemplates] = useState([]);
   const [paymentAccounts, setPaymentAccounts] = useState([]);
-  const [saleModule, setSaleModule] = useState('CYCLES'); // 'CYCLES' | 'SPARE'
+  const [saleModule, setSaleModule] = useState(
+    String(params.module || '').toUpperCase() === 'SPARE' ? 'SPARE' : 'CYCLES'
+  ); // 'CYCLES' | 'SPARE'
+
+  useEffect(() => {
+    if (String(params.module || '').toUpperCase() === 'SPARE') {
+      setSaleModule('SPARE');
+    }
+  }, [params.module]);
 
   // POS Top Controls
   const [activeDraftNo, setActiveDraftNo] = useState('');
@@ -153,7 +163,17 @@ export default function SalesEntryScreen() {
   const [savedNotice, setSavedNotice] = useState(null);
 
   const isOwner = String(session?.role || '').toUpperCase() === 'OWNER';
-  const activeTemplate = useMemo(() => getTemplateById(printSettings?.templateId), [printSettings?.templateId]);
+  const templateChoices = useMemo(() => buildTemplateChoices(syncedTemplates), [syncedTemplates]);
+  const activeTemplateRaw = useMemo(
+    () => resolveActiveTemplate(printSettings || {}, syncedTemplates),
+    [printSettings, syncedTemplates]
+  );
+  const activeTemplate = useMemo(
+    () =>
+      templateChoices.find((t) => t.id === String(activeTemplateRaw?.id || '')) ||
+      templateChoices[0] || { id: 'classic_boxed_gst_a4', name: 'Classic Boxed GST A4', shortName: 'Classic Boxed A4' },
+    [templateChoices, activeTemplateRaw]
+  );
   const upiAccounts = useMemo(
     () => paymentAccounts.filter((a) => String(a.account_type || '').toUpperCase() === 'UPI'),
     [paymentAccounts]
@@ -161,19 +181,21 @@ export default function SalesEntryScreen() {
 
   useEffect(() => {
     (async () => {
-      const [sess, custList, availList, sp, pSet, accs] = await Promise.all([
+      const [sess, custList, availList, sp, pSet, accs, tpls] = await Promise.all([
         getAuthSession(),
         listCachedCustomers(''),
         listCachedUnits({ statusFilter: 'AVAILABLE', isOwner: false }),
         getCachedShopProfile(),
         getPrintSettings(),
         getCachedPaymentAccounts(),
+        getCachedInvoiceTemplates().catch(() => []),
       ]);
       setSession(sess);
       setCustomers(custList.filter((c) => !c.is_walkin));
       setAvailableStock(availList);
       setShopProfile(sp);
       setPrintSettings(pSet);
+      setSyncedTemplates(Array.isArray(tpls) ? tpls : []);
       setPaymentAccounts(accs);
       const firstUpi = accs.find((a) => String(a.account_type || '').toUpperCase() === 'UPI');
       if (firstUpi) setSelectedUpiAccountId(firstUpi.id);
@@ -370,9 +392,12 @@ export default function SalesEntryScreen() {
     invoiceType,
     billingMode,
     shopName: shopProfile?.name || session?.shop?.name || 'CyclePro Shop',
+    salesmanName: session?.user?.full_name || '',
     customerName: selectedCustomer?.name || customerName.trim() || 'Walk-in Customer',
     phone: selectedCustomer?.phone || customerMobile.trim() || '',
-    customerAddress: customerAddress.trim(),
+    customerAddress: customerAddress.trim() || selectedCustomer?.address || '',
+    customerCity: selectedCustomer?.city || '',
+    customerCurrentBalance: Number(selectedCustomer?.current_balance || 0),
     upiId: selectedUpiObj?.upi_id || shopProfile?.firm_upi_id || '',
     items: calc.computedItems.map((it) => ({
       ...it,
@@ -743,7 +768,14 @@ export default function SalesEntryScreen() {
           <View style={{ paddingHorizontal: SPACING.screenH, paddingTop: SPACING.sm }}>
             <ModuleSwitch value={saleModule} onChange={setSaleModule} />
           </View>
-          <SparePartsSalePanel isOwner={isOwner} shopName={shopProfile?.name || session?.shop?.name || 'CyclePro Shop'} />
+          <SparePartsSalePanel
+            isOwner={isOwner}
+            shopName={shopProfile?.name || session?.shop?.name || 'CyclePro Shop'}
+            shopProfile={shopProfile}
+            billingMode={billingMode}
+            salesmanName={session?.user?.full_name || ''}
+            preselectPartId={params.partId || null}
+          />
         </View>
       ) : (
         <>
@@ -1386,7 +1418,7 @@ export default function SalesEntryScreen() {
                 <Ionicons name="close-outline" size={22} color={COLORS.textSecondary} />
               </TouchableOpacity>
             </View>
-            {PRINT_TEMPLATES.map((tpl) => {
+            {templateChoices.map((tpl) => {
               const active = tpl.id === activeTemplate.id;
               return (
                 <TouchableOpacity

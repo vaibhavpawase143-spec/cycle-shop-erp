@@ -35,6 +35,8 @@ import BillPreviewModal from '../../src/printing/BillPreviewModal';
 import PrinterSettingsCard from '../../src/printing/PrinterSettingsCard';
 import { showToast } from '../../src/components/Toast';
 import SyncBanner from '../../src/components/SyncBanner';
+import ModuleSwitch from '../../src/components/ModuleSwitch';
+import SparePartsSalePanel from '../../src/components/spareParts/SparePartsSalePanel';
 import { AnimatedPressable, FadeInView } from '../../src/components/AnimatedUI';
 import { COLORS, MAX_FONT_SCALE, RADIUS, SHADOW, SHADOW_LG, SPACING } from '../../src/theme';
 
@@ -47,6 +49,7 @@ export default function EmployeeQuickBillScreen() {
   const [pendingCount, setPendingCount] = useState(0);
   const [syncing, setSyncing] = useState(false);
 
+  const [billModule, setBillModule] = useState('CYCLES'); // 'CYCLES' | 'SPARE'
   const [frameQuery, setFrameQuery] = useState('');
   const [cart, setCart] = useState([]);
   const [customers, setCustomers] = useState([]);
@@ -174,8 +177,10 @@ export default function EmployeeQuickBillScreen() {
       invoiceType,
       billingMode,
       shopName: shopProfile?.name || session?.shop?.name || 'CyclePro Shop',
+      salesmanName: session?.user?.full_name || '',
       customerName: cleanCustName,
       phone: cleanCustPhone,
+      customerCurrentBalance: Number(selectedCustomer?.current_balance || 0),
       items: billTotals.computedItems,
       subtotal: billTotals.subtotal,
       discountAmount: billTotals.discountAmount,
@@ -299,6 +304,37 @@ export default function EmployeeQuickBillScreen() {
         }}
       />
 
+      <View style={{ paddingHorizontal: SPACING.screenH, paddingTop: SPACING.sm, paddingBottom: SPACING.xs }}>
+        <ModuleSwitch value={billModule} onChange={setBillModule} />
+      </View>
+
+      {billModule === 'SPARE' ? (
+        <View style={{ flex: 1 }}>
+          <View style={[styles.quickModeBar, { paddingHorizontal: SPACING.screenH, paddingBottom: 4 }]}>
+            <TouchableOpacity
+              style={[styles.qChip, billingMode === 'NON_GST' && styles.qChipWarn]}
+              onPress={() => setBillingMode((m) => (m === 'GST' ? 'NON_GST' : 'GST'))}
+            >
+              <Text
+                style={[styles.qChipTxt, billingMode === 'NON_GST' && { color: COLORS.warningText }]}
+                allowFontScaling={false}
+              >
+                {billingMode === 'GST' ? 'GST Invoice' : 'Bill of Supply'}
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.qPrintIcon} onPress={() => setSettingsModalOpen(true)}>
+              <Ionicons name="print-outline" size={16} color={COLORS.navy} />
+            </TouchableOpacity>
+          </View>
+          <SparePartsSalePanel
+            isOwner={false}
+            shopName={shopProfile?.name || session?.shop?.name || 'CyclePro Shop'}
+            shopProfile={shopProfile}
+            billingMode={billingMode}
+            salesmanName={session?.user?.full_name || ''}
+          />
+        </View>
+      ) : (
       <KeyboardAvoidingView
         style={{ flex: 1 }}
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
@@ -618,6 +654,7 @@ export default function EmployeeQuickBillScreen() {
           </AnimatedPressable>
         </View>
       </KeyboardAvoidingView>
+      )}
 
       <BillPreviewModal
         visible={Boolean(savedReceipt)}
