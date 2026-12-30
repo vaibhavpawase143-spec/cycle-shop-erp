@@ -105,6 +105,22 @@ function SuperAdminRoute({ children }) {
   return children;
 }
 
+function HomeRedirect() {
+  const { token, authUser, authLoading } = useAuth();
+  const activeToken = token || getStoredToken();
+
+  if (authLoading && !authUser) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center bg-slate-50 gap-3 text-slate-600">
+        <div className="w-8 h-8 border-2 border-[#0F3D91] border-t-transparent rounded-full animate-spin" />
+        <p className="text-sm font-medium">Restoring CyclePro ERP session...</p>
+      </div>
+    );
+  }
+
+  return <Navigate to={activeToken ? '/dashboard' : '/login'} replace />;
+}
+
 function CatchAllRoute() {
   const { authLoading } = useAuth();
   if (authLoading) {
@@ -121,6 +137,7 @@ function CatchAllRoute() {
 export default function App() {
   return (
     <Routes>
+      <Route path="/" element={<HomeRedirect />} />
       <Route path="/login" element={<LoginPage />} />
       <Route path="/register" element={<RegisterWizardPage />} />
       <Route path="/super-admin/login" element={<Navigate to="/login" replace />} />
