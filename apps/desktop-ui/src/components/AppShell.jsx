@@ -166,6 +166,9 @@ export default function AppShell({ children }) {
 
   useEffect(() => {
     const onResize = () => {
+      if (window.innerWidth >= 768) {
+        setMobileNavOpen(false);
+      }
       try {
         const saved = localStorage.getItem('cyclepro_sidebar_collapsed');
         if (saved === 'true' || saved === 'false') return;
@@ -177,6 +180,15 @@ export default function AppShell({ children }) {
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
+
+  useEffect(() => {
+    if (!mobileNavOpen) return undefined;
+    const onEsc = (e) => {
+      if (e.key === 'Escape') setMobileNavOpen(false);
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [mobileNavOpen]);
 
   function toggleSidebar() {
     setSidebarCollapsed((prev) => {
@@ -1057,17 +1069,29 @@ export default function AppShell({ children }) {
 
       {/* Body with Left Sidebar */}
       <div className="flex-1 min-h-0 flex relative overflow-hidden">
+        {mobileNavOpen && (
+          <div
+            aria-hidden="true"
+            onClick={() => setMobileNavOpen(false)}
+            className="fixed inset-0 z-40 bg-slate-900/40 md:hidden"
+          />
+        )}
         <aside
           ref={sidebarScrollRef}
           onScroll={(e) => {
             shellCache.sidebarScrollTop = e.currentTarget.scrollTop;
           }}
+          aria-label={locale.common.menu || 'Navigation Menu'}
           className={`${
-            mobileNavOpen ? 'flex fixed inset-y-0 left-0 z-40 shadow-xl w-60' : 'hidden'
-          } md:flex md:static h-full ${
+            mobileNavOpen ? 'flex fixed inset-y-0 left-0 z-50 shadow-2xl w-64 max-w-[85vw]' : 'hidden'
+          } md:flex md:static md:z-auto md:max-w-none md:shadow-none h-full ${
             sidebarCollapsed ? 'md:w-16' : 'md:w-60'
-          } shrink-0 bg-white border-r border-slate-200 p-3 flex-col gap-3 overflow-y-auto transition-all duration-200`}
+          } shrink-0 bg-white border-r border-slate-200 p-3 flex-col gap-3 overflow-y-auto overscroll-contain transition-all duration-200`}
         >
+          {(() => {
+            const isRail = sidebarCollapsed && !mobileNavOpen;
+            return (
+              <>
           {sidebarCollapsed && (
             <div className="hidden md:flex justify-center pb-1">
               <button
@@ -1083,12 +1107,13 @@ export default function AppShell({ children }) {
           )}
 
           {mobileNavOpen && (
-            <div className="flex items-center justify-between px-2 pb-1 md:hidden border-b border-slate-200">
-              <span className="text-xs font-bold text-slate-700">{locale.common.menu}</span>
+            <div className="flex items-center justify-between px-2 pb-2 md:hidden border-b border-slate-200 shrink-0">
+              <span className="text-sm font-bold text-slate-800">{locale.common.menu || 'Menu'}</span>
               <button
                 type="button"
                 onClick={() => setMobileNavOpen(false)}
-                className="p-1 text-slate-500 hover:text-slate-800"
+                aria-label="Close navigation menu"
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1118,14 +1143,14 @@ export default function AppShell({ children }) {
             const isGroupCollapsed = Boolean(collapsedGroups[group.key]);
             return (
               <div key={group.key} className="space-y-1">
-                {!sidebarCollapsed && (
+                {!isRail && (
                   <div className="flex items-center justify-between px-3 pb-1">
                     <button
                       type="button"
                       onClick={() =>
                         setCollapsedGroups((prev) => ({ ...prev, [group.key]: !prev[group.key] }))
                       }
-                      className="text-[10px] font-bold uppercase tracking-wider text-slate-400 hover:text-slate-700 cursor-pointer flex items-center gap-1"
+                      className="text-[10px] font-bold uppercase tracking-wider text-slate-500 hover:text-slate-800 cursor-pointer flex items-center gap-1"
                     >
                       <span>{groupLabel}</span>
                       <span className="text-[9px]">{isGroupCollapsed ? '+' : '−'}</span>
@@ -1143,7 +1168,7 @@ export default function AppShell({ children }) {
                     )}
                   </div>
                 )}
-                {(!isGroupCollapsed || sidebarCollapsed) && visibleItems.map((item) => {
+                {(!isGroupCollapsed || isRail) && visibleItems.map((item) => {
                   const Icon = item.icon;
                   const active = item.matchPaths
                     ? item.matchPaths.includes(location.pathname)
@@ -1156,26 +1181,29 @@ export default function AppShell({ children }) {
                       title={label}
                       onClick={() => setMobileNavOpen(false)}
                       className={`flex items-center ${
-                        sidebarCollapsed ? 'justify-center px-2' : 'gap-2.5 px-3'
+                        isRail ? 'justify-center px-2' : 'gap-2.5 px-3'
                       } rounded-lg py-2 text-xs font-semibold transition ${
                         active
                           ? 'bg-[#0F3D91] text-white shadow-sm'
-                          : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                          : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
                       }`}
                     >
                       <Icon className="w-4 h-4 shrink-0" />
-                      {!sidebarCollapsed && <span className="truncate">{label}</span>}
+                      {!isRail && <span className="truncate">{label}</span>}
                     </Link>
                   );
                 })}
               </div>
             );
           })}
-          <div className="mt-auto border-t border-slate-200 px-2 pt-3">
-            {sidebarCollapsed
+          <div className="mt-auto border-t border-slate-200 px-2 pt-3 shrink-0">
+            {isRail
               ? <TechVisionBrand compact className="justify-center [&>div:last-child]:hidden" />
               : <TechVisionBrand />}
           </div>
+              </>
+            );
+          })()}
         </aside>
 
         <main ref={mainScrollRef} className="flex-1 min-w-0 h-full overflow-y-auto overflow-x-hidden p-3 sm:p-4 lg:p-6">
