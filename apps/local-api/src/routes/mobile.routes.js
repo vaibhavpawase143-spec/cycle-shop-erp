@@ -9,7 +9,12 @@ const {
   getPairingInfo,
   generateRolePairingQr,
   pairingLogin,
+  checkApprovalStatus,
   listDevices,
+  getRecentMobileBills,
+  getDeviceReport,
+  approveDevice,
+  rejectDevice,
   revokeDevice,
   syncPush,
   syncPull,
@@ -23,6 +28,7 @@ const router = express.Router();
 // Pairing / LAN health check & QR token exchange (no JWT required)
 router.get('/ping', ping);
 router.post('/pairing-login', pairingLogin);
+router.post('/approval-status', checkApprovalStatus);
 
 // Authenticated mobile endpoints
 router.use(authenticateJwt);
@@ -31,6 +37,10 @@ router.use(enforceActiveLicense);
 router.get('/pairing-info', requireOwner, getPairingInfo);
 router.post('/pairing-qr', requireOwner, requireFeatureEntitlement('mobile_app_enabled'), generateRolePairingQr);
 router.get('/devices', listDevices);
+router.get('/recent-bills', requireOwner, getRecentMobileBills);
+router.get('/devices/:deviceId/report', requireOwner, getDeviceReport);
+router.post('/devices/approve', requireOwner, approveDevice);
+router.post('/devices/reject', requireOwner, rejectDevice);
 router.post('/devices/revoke', requireOwner, revokeDevice);
 
 router.post('/sync/push', requireFeatureEntitlement('mobile_app_enabled'), enforceWritableFinancialYear, syncPush);

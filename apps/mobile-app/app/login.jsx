@@ -54,6 +54,8 @@ export default function LoginScreen() {
   const [loading, setLoading] = useState(false);
   const [pairingLabel, setPairingLabel] = useState('');
   const [pairedRole, setPairedRole] = useState(''); // '' | 'OWNER' | 'EMPLOYEE'
+  const [pendingApproval, setPendingApproval] = useState(null);
+  const [checkingApproval, setCheckingApproval] = useState(false);
 
   useEffect(() => {
     if (!toggleWidth) return;
@@ -110,6 +112,70 @@ export default function LoginScreen() {
     }
   }, [pinInput, showPinUnlock, savedPinData, savedSession, router]);
 
+  const completeLoginSession = async (data, fallbackDeviceId) => {
+    const trueRole = String(data.user?.role || data.role || 'EMPLOYEE').toUpperCase();
+
+    if (trueRole === 'SUPER_ADMIN') {
+      Alert.alert('Desktop Only', 'Super Admin panel is available on CyclePro Desktop only.');
+      return;
+    }
+
+    if (roleTab === 'OWNER' && trueRole !== 'OWNER') {
+      Alert.alert(
+        'Role Notice',
+        `Server authenticated this account as ${trueRole}. Routing to Employee mode.`
+      );
+    }
+
+    const session = {
+      token: data.token,
+      user: data.user,
+      shop: data.shop,
+      firm: data.firm,
+      role: trueRole,
+      deviceId: data.device_id || fallbackDeviceId,
+    };
+    await saveAuthSession(session);
+    if (/^\d{4}$/.test(newPin)) {
+      await saveOfflinePin(newPin, data.user?.id);
+    }
+
+    await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    runFullSync().catch(() => {});
+    router.replace(trueRole === 'OWNER' ? '/(owner)' : '/(employee)');
+  };
+
+  const pollApprovalOnce = async (pendingObj) => {
+    const target = pendingObj || pendingApproval;
+    if (!target?.pendingToken) return;
+    setCheckingApproval(true);
+    try {
+      const res = await apiClient.post('/api/mobile/approval-status', {
+        pending_token: target.pendingToken,
+      });
+      const st = res.data?.approval_status;
+      if (st === 'APPROVED' && res.data?.token) {
+        setPendingApproval(null);
+        await completeLoginSession(res.data, target.deviceId);
+      } else if (st === 'REJECTED') {
+        setPendingApproval(null);
+        Alert.alert('Request Rejected', res.data?.message || 'Shop Owner rejected this login request.');
+      }
+    } catch {
+      // keep polling quietly while waiting
+    } finally {
+      setCheckingApproval(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!pendingApproval?.pendingToken) return undefined;
+    const timer = setInterval(() => {
+      pollApprovalOnce(pendingApproval);
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [pendingApproval]);
+
   const handleOnlineLogin = async () => {
     if (!identifier.trim() || !password) {
       Alert.alert('Required', 'Enter mobile/username and password.');
@@ -132,43 +198,27 @@ export default function LoginScreen() {
         }
       }
       const deviceId = await getOrCreateDeviceId();
+      const deviceName = `CyclePro Mobile (${Platform.OS}) - ${deviceId.slice(-6)}`;
       const res = await apiClient.post('/api/auth/login', {
         mobile: identifier.trim(),
         password,
         isMobile: true,
-        deviceName: `CyclePro Mobile (${Platform.OS}) - ${deviceId.slice(-6)}`,
+        deviceName,
       });
       const data = res.data;
-      const trueRole = String(data.user?.role || data.role || 'EMPLOYEE').toUpperCase();
-
-      if (trueRole === 'SUPER_ADMIN') {
-        Alert.alert('Desktop Only', 'Super Admin panel is available on CyclePro Desktop only.');
+      if (data?.pending_approval || data?.approval_status === 'PENDING') {
+        setPendingApproval({
+          pendingToken: data.pending_token,
+          deviceId: data.device_id || deviceId,
+          deviceName: data.device_name || deviceName,
+          message:
+            data.message ||
+            'Ask Shop Owner to approve this device on CyclePro Desktop (Settings → Mobile App Pairing & Sync).',
+        });
         return;
       }
 
-      if (roleTab === 'OWNER' && trueRole !== 'OWNER') {
-        Alert.alert(
-          'Role Notice',
-          `Server authenticated this account as ${trueRole}. Routing to Employee mode.`
-        );
-      }
-
-      const session = {
-        token: data.token,
-        user: data.user,
-        shop: data.shop,
-        firm: data.firm,
-        role: trueRole,
-        deviceId: data.device_id || deviceId,
-      };
-      await saveAuthSession(session);
-      if (/^\d{4}$/.test(newPin)) {
-        await saveOfflinePin(newPin, data.user?.id);
-      }
-
-      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      runFullSync().catch(() => {});
-      router.replace(trueRole === 'OWNER' ? '/(owner)' : '/(employee)');
+      await completeLoginSession(data, deviceId);
     } catch (err) {
       Alert.alert('Login Failed', err.friendlyMessage || 'Could not log in.');
     } finally {
@@ -182,7 +232,39 @@ export default function LoginScreen() {
       <View style={styles.bgOrbTop} pointerEvents="none" />
       <View style={styles.bgOrbBottom} pointerEvents="none" />
 
-      {showPinUnlock ? (
+      {pendingApproval ? (
+        <View style={styles.pinModeContainer}>
+          <FadeInView duration={240} distance={10} style={[styles.pinCard, SHADOW_LG]}>
+            <ActivityIndicator size="large" color={COLORS.primary} />
+            <Text style={[styles.welcomeBack, { marginTop: 14, textAlign: 'center' }]}>
+              Waiting for Owner Approval
+            </Text>
+            <Text style={{ fontSize: 13, color: COLORS.textSecondary, textAlign: 'center', marginTop: 6 }}>
+              {pendingApproval.deviceName}
+            </Text>
+            <Text style={{ fontSize: 13, color: COLORS.textSecondary, textAlign: 'center', marginTop: 10, lineHeight: 19 }}>
+              {pendingApproval.message}
+            </Text>
+            <TouchableOpacity
+              style={[styles.primaryBtn, { marginTop: 20, width: '100%' }]}
+              disabled={checkingApproval}
+              onPress={() => pollApprovalOnce(pendingApproval)}
+            >
+              <Text style={styles.primaryBtnText}>
+                {checkingApproval ? 'Checking...' : 'Check Approval Status'}
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={{ marginTop: 14, padding: 8 }}
+              onPress={() => setPendingApproval(null)}
+            >
+              <Text style={{ color: COLORS.danger || '#dc2626', fontWeight: '600', fontSize: 13 }}>
+                Cancel &amp; Back to Login
+              </Text>
+            </TouchableOpacity>
+          </FadeInView>
+        </View>
+      ) : showPinUnlock ? (
         <View style={styles.pinModeContainer}>
           <FadeInView duration={240} distance={8} style={styles.pinHeader}>
             <BrandLogo size={54} />

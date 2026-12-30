@@ -29,6 +29,7 @@ export default function MobilePairingPanel({
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
   const [revokingId, setRevokingId] = useState('');
+  const [actioningId, setActioningId] = useState('');
   const [ownerPassword, setOwnerPassword] = useState('');
   const [roleScope, setRoleScope] = useState('OWNER');
   const [generatingQr, setGeneratingQr] = useState(false);
@@ -71,6 +72,10 @@ export default function MobilePairingPanel({
 
   useEffect(() => {
     loadData();
+    const timer = setInterval(() => {
+      loadData();
+    }, 5000);
+    return () => clearInterval(timer);
   }, [loadData]);
 
   const qrPayload = useMemo(() => {
@@ -156,6 +161,35 @@ export default function MobilePairingPanel({
       setError(err?.response?.data?.error || 'Failed to revoke device');
     } finally {
       setRevokingId('');
+    }
+  };
+
+  const handleApprove = async (deviceId) => {
+    if (!isOwner || !deviceId) return;
+    setActioningId(deviceId);
+    setError('');
+    try {
+      await apiClient.post('/mobile/devices/approve', { device_id: deviceId });
+      await loadData();
+    } catch (err) {
+      setError(err?.response?.data?.error || 'Failed to approve device');
+    } finally {
+      setActioningId('');
+    }
+  };
+
+  const handleReject = async (deviceId) => {
+    if (!isOwner || !deviceId) return;
+    if (!window.confirm('Reject this mobile login request?')) return;
+    setActioningId(deviceId);
+    setError('');
+    try {
+      await apiClient.post('/mobile/devices/reject', { device_id: deviceId });
+      await loadData();
+    } catch (err) {
+      setError(err?.response?.data?.error || 'Failed to reject device');
+    } finally {
+      setActioningId('');
     }
   };
 
@@ -417,17 +451,47 @@ export default function MobilePairingPanel({
                     <td className="px-3 py-2.5">
                       <span
                         className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                          d.is_active
+                          d.approval_status === 'PENDING'
+                            ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                            : d.approval_status === 'REJECTED'
+                            ? 'bg-rose-50 text-rose-700'
+                            : d.is_active
                             ? 'bg-emerald-50 text-emerald-700'
                             : 'bg-slate-100 text-slate-500'
                         }`}
                       >
-                        {d.is_active ? 'Active' : 'Revoked'}
+                        {d.approval_status === 'PENDING'
+                          ? 'Pending Approval'
+                          : d.approval_status === 'REJECTED'
+                          ? 'Rejected'
+                          : d.is_active
+                          ? 'Active'
+                          : 'Revoked'}
                       </span>
                     </td>
                     {isOwner && (
                       <td className="px-3 py-2.5 text-right">
-                        {d.is_active ? (
+                        {d.approval_status === 'PENDING' ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={actioningId === d.id}
+                              onClick={() => handleApprove(d.id)}
+                              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                            >
+                              <Check className="w-3 h-3" />
+                              {actioningId === d.id ? '...' : 'Approve'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={actioningId === d.id}
+                              onClick={() => handleReject(d.id)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
+                            >
+                              Reject
+                            </button>
+                          </div>
+                        ) : d.is_active ? (
                           <button
                             type="button"
                             disabled={revokingId === d.id}
