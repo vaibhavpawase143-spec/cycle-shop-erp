@@ -18,12 +18,14 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
+import { useRouter } from 'expo-router';
 import {
   createSparePart,
   isPlanLockedError,
   listSpareParts,
   splitSparePartPair,
 } from '../../api/spareParts';
+import { setScanCallback } from '../../utils/scanBus';
 import { formatINR } from '../../utils/format';
 import SparePartsLockedCard from '../SparePartsLockedCard';
 import { showToast } from '../Toast';
@@ -37,6 +39,7 @@ export default function SparePartsStockPanel({
   showEmployeeHeader = false,
 }) {
   const insets = useSafeAreaInsets();
+  const router = useRouter();
   const [search, setSearch] = useState('');
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -240,6 +243,22 @@ export default function SparePartsStockPanel({
               </TouchableOpacity>
             ) : null}
           </View>
+          <AnimatedPressable
+            style={[styles.qrBtn, SHADOW]}
+            onPress={() => {
+              setScanCallback((part) => {
+                const q = String(part?.sku || part?.name || '').trim();
+                if (q) {
+                  setSearch(q);
+                  loadParts(q);
+                }
+              });
+              router.push({ pathname: '/scanner', params: { mode: 'spare-inspect' } });
+            }}
+            accessibilityLabel="Scan Spare Part QR"
+          >
+            <Ionicons name="qr-code-outline" size={19} color={COLORS.white} />
+          </AnimatedPressable>
           <AnimatedPressable style={[styles.findBtn, SHADOW]} onPress={() => loadParts(search)}>
             <Ionicons name="refresh-outline" size={18} color={COLORS.white} />
           </AnimatedPressable>
@@ -557,6 +576,15 @@ const styles = StyleSheet.create({
     height: SPACING.touchLg,
   },
   searchInput: { flex: 1, minWidth: 0, fontSize: 14, color: COLORS.textPrimary },
+  qrBtn: {
+    backgroundColor: COLORS.navy,
+    width: SPACING.touchLg,
+    height: SPACING.touchLg,
+    borderRadius: RADIUS.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
   findBtn: {
     backgroundColor: COLORS.teal,
     width: SPACING.touchLg,

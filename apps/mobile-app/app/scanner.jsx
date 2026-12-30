@@ -20,9 +20,10 @@ import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { apiClient } from '../src/api/client';
+import { listSpareParts } from '../src/api/spareParts';
 import { findUnitByFrameLocal } from '../src/db/sqlite';
 import { getAuthSession } from '../src/storage/secure';
-import { extractFrameNumber } from '../src/utils/format';
+import { extractFrameNumber, formatINR } from '../src/utils/format';
 import { emitScannedUnit } from '../src/utils/scanBus';
 import FrameCard from '../src/components/FrameCard';
 import { AnimatedPressable, FadeInView, ScanLaser } from '../src/components/AnimatedUI';
@@ -34,12 +35,14 @@ export default function ScannerScreen() {
   const { width, height } = useWindowDimensions();
   const params = useLocalSearchParams();
   const mode = String(params.mode || 'sale');
+  const isSpareMode = mode === 'spare' || mode === 'spare-inspect';
 
   const [permission, requestPermission] = useCameraPermissions();
   const [torch, setTorch] = useState(false);
   const [manualQuery, setManualQuery] = useState('');
   const [loading, setLoading] = useState(false);
   const [foundUnit, setFoundUnit] = useState(null);
+  const [foundPart, setFoundPart] = useState(null);
   const [isOwner, setIsOwner] = useState(false);
   const [scanFeedback, setScanFeedback] = useState('idle'); // 'idle' | 'ok' | 'error'
   const lastScanTs = useRef(0);
@@ -163,11 +166,71 @@ export default function ScannerScreen() {
     }
   };
 
+  const lookupSparePart = async (rawCode) => {
+    const clean = String(rawCode || '')
+      .trim()
+      .replace(/^SP:/i, '')
+      .trim();
+    if (!clean) return;
+
+    setLoading(true);
+    try {
+      const session = await getAuthSession();
+      setIsOwner(String(session?.role || '').toUpperCase() === 'OWNER');
+      const rows = await listSpareParts(clean);
+      const lo = clean.toLowerCase();
+      const matched =
+        rows.find((p) => String(p.sku || '').toLowerCase() === lo) ||
+        rows.find((p) => String(p.alias || '').toLowerCase() === lo) ||
+        rows[0] ||
+        null;
+
+      if (!matched) {
+        triggerErrorFeedback();
+        await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+        Alert.alert('Not Found', `No spare part found matching '${clean}'.`);
+        setFoundPart(null);
+        return;
+      }
+
+      setFoundPart(matched);
+      setFoundUnit(null);
+      if (mode === 'spare' && Number(matched.stock_qty || 0) <= 0) {
+        triggerErrorFeedback();
+        await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+        Alert.alert('Out of Stock', `${matched.name} (${matched.sku}) has 0 PC in stock.`);
+        return;
+      }
+
+      triggerOkFeedback();
+      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    } catch (err) {
+      triggerErrorFeedback();
+      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      Alert.alert(
+        'Spare Lookup Failed',
+        err?.friendlyMessage || 'Connect to Wi-Fi LAN or Cloud VPS to scan spare parts.'
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleBarcodeScanned = ({ data }) => {
     const now = Date.now();
     if (now - lastScanTs.current < 1200) return;
     lastScanTs.current = now;
-    lookupFrame(data);
+    if (isSpareMode) lookupSparePart(data);
+    else lookupFrame(data);
+  };
+
+  const handleUsePart = () => {
+    if (!foundPart) return;
+    if (emitScannedUnit(foundPart)) {
+      router.back();
+    } else {
+      router.push({ pathname: '/sales-entry', params: { module: 'SPARE', partId: foundPart.id } });
+    }
   };
 
   const handleUseUnit = () => {
@@ -252,9 +315,13 @@ export default function ScannerScreen() {
                 <Ionicons name="qr-code-outline" size={14} color={COLORS.tealLight} />
                 <Text style={styles.reticleLabel} maxFontSizeMultiplier={MAX_FONT_SCALE}>
                   {scanFeedback === 'ok'
-                    ? 'Frame Matched!'
+                    ? isSpareMode
+                      ? 'Spare Part Matched!'
+                      : 'Frame Matched!'
                     : scanFeedback === 'error'
                     ? 'Blocked / Not Found'
+                    : isSpareMode
+                    ? 'Spare SKU QR / Barcode • 1.2s debounce'
                     : 'QR / Barcode • 1.2s auto-debounce'}
                 </Text>
               </View>
@@ -310,7 +377,9 @@ export default function ScannerScreen() {
           <View style={styles.labelRow}>
             <Ionicons name="keypad-outline" size={16} color={COLORS.teal} />
             <Text style={styles.label} maxFontSizeMultiplier={MAX_FONT_SCALE}>
-              Manual Frame Lookup (Full or Last 4-5 Digits)
+              {isSpareMode
+                ? 'Manual Spare Part Lookup (SKU / Name / Alias)'
+                : 'Manual Frame Lookup (Full or Last 4-5 Digits)'}
             </Text>
           </View>
           <View style={styles.searchRow}>
@@ -320,11 +389,11 @@ export default function ScannerScreen() {
                 style={styles.input}
                 value={manualQuery}
                 onChangeText={setManualQuery}
-                placeholder="e.g. 4821 or CYC:FR-4821"
+                placeholder={isSpareMode ? 'e.g. SP-PED-01 or Pedal' : 'e.g. 4821 or CYC:FR-4821'}
                 placeholderTextColor={COLORS.textMuted}
                 autoCapitalize="characters"
                 returnKeyType="search"
-                onSubmitEditing={() => lookupFrame(manualQuery)}
+                onSubmitEditing={() => (isSpareMode ? lookupSparePart(manualQuery) : lookupFrame(manualQuery))}
               />
               {manualQuery.length > 0 ? (
                 <TouchableOpacity onPress={() => setManualQuery('')} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
@@ -332,7 +401,10 @@ export default function ScannerScreen() {
                 </TouchableOpacity>
               ) : null}
             </View>
-            <AnimatedPressable style={styles.searchBtn} onPress={() => lookupFrame(manualQuery)}>
+            <AnimatedPressable
+              style={styles.searchBtn}
+              onPress={() => (isSpareMode ? lookupSparePart(manualQuery) : lookupFrame(manualQuery))}
+            >
               <Ionicons name="search-outline" size={18} color={COLORS.white} />
               <Text style={styles.searchBtnText} allowFontScaling={false}>
                 Find
@@ -345,12 +417,50 @@ export default function ScannerScreen() {
           <View style={styles.loadingWrap}>
             <ActivityIndicator size="large" color={COLORS.teal} />
             <Text style={styles.loadingText} maxFontSizeMultiplier={MAX_FONT_SCALE}>
-              Looking up frame…
+              {isSpareMode ? 'Looking up spare part…' : 'Looking up frame…'}
             </Text>
           </View>
         ) : null}
 
-        {foundUnit ? (
+        {isSpareMode && foundPart ? (
+          <FadeInView duration={220} distance={10} style={{ marginTop: SPACING.md }}>
+            <View style={[styles.searchCard, SHADOW, { gap: SPACING.sm }]}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACING.sm }}>
+                <View style={{ width: 38, height: 38, borderRadius: RADIUS.md, backgroundColor: COLORS.tealSoft, alignItems: 'center', justifyContent: 'center' }}>
+                  <Ionicons name="construct-outline" size={19} color={COLORS.teal} />
+                </View>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={{ fontSize: 15, fontWeight: '800', color: COLORS.navy }} numberOfLines={1}>
+                    {foundPart.name}
+                  </Text>
+                  <Text style={{ fontSize: 12, color: COLORS.textSecondary, fontWeight: '600' }} numberOfLines={1}>
+                    {foundPart.sku} • {foundPart.unit_code} • HSN {foundPart.hsn_code || '8714'}
+                  </Text>
+                </View>
+              </View>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', paddingTop: 6, borderTopWidth: 1, borderTopColor: COLORS.canvas }}>
+                <View>
+                  <Text style={{ fontSize: 10.5, fontWeight: '700', color: COLORS.textMuted }}>SELLING PRICE</Text>
+                  <Text style={{ fontSize: 16, fontWeight: '900', color: COLORS.navy }}>{formatINR(foundPart.selling_price)}</Text>
+                </View>
+                <View style={{ alignItems: 'flex-end' }}>
+                  <Text style={{ fontSize: 10.5, fontWeight: '700', color: COLORS.textMuted }}>IN STOCK</Text>
+                  <Text style={{ fontSize: 16, fontWeight: '900', color: Number(foundPart.stock_qty || 0) > 0 ? COLORS.successText : COLORS.danger }}>
+                    {foundPart.stock_qty} PC
+                  </Text>
+                </View>
+              </View>
+              {mode === 'spare-inspect' || Number(foundPart.stock_qty || 0) > 0 ? (
+                <AnimatedPressable style={[styles.searchBtn, { width: '100%' }]} onPress={handleUsePart}>
+                  <Ionicons name={mode === 'spare-inspect' ? 'checkmark-circle-outline' : 'cart-outline'} size={18} color={COLORS.white} />
+                  <Text style={styles.searchBtnText}>
+                    {mode === 'spare-inspect' ? 'Use This Part' : 'Add to Bill / Cart'}
+                  </Text>
+                </AnimatedPressable>
+              ) : null}
+            </View>
+          </FadeInView>
+        ) : foundUnit ? (
           <FadeInView duration={220} distance={10} style={{ marginTop: SPACING.md }}>
             <FrameCard
               unit={foundUnit}
@@ -377,7 +487,9 @@ export default function ScannerScreen() {
           <FadeInView delay={80} style={styles.tipBox}>
             <Ionicons name="information-circle-outline" size={18} color={COLORS.teal} />
             <Text style={styles.tipText} maxFontSizeMultiplier={MAX_FONT_SCALE}>
-              Works online (live server) and offline (SQLite cache). E-Cycle scans automatically pull battery, charger &amp; motor serials.
+              {isSpareMode
+                ? 'Scan Spare Part SKU QR/Barcode (or SP:<SKU>). Requires live Wi-Fi LAN or Cloud VPS connection.'
+                : 'Works online (live server) and offline (SQLite cache). E-Cycle scans automatically pull battery, charger & motor serials.'}
             </Text>
           </FadeInView>
         )}
