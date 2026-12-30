@@ -2102,83 +2102,128 @@ function PosBillingContent({ activeShop, profile }) {
                   </div>
                 )}
 
-                {spareCart.length > 0 && (
-                  <div className="border rounded-lg overflow-hidden">
-                    <table className="w-full text-xs">
-                      <thead className="bg-slate-50 border-b text-slate-600">
-                        <tr>
-                          <th className="text-left p-2">Spare Part</th>
-                          <th className="text-left p-2">HSN</th>
-                          <th className="text-left p-2">Unit</th>
-                          <th className="text-right p-2">Qty</th>
-                          <th className="text-right p-2">Rate ₹</th>
-                          <th className="text-right p-2">GST %</th>
-                          <th className="text-right p-2">Total</th>
-                          <th className="p-2"></th>
+                {/* Always-visible Spare Parts Billing Table (same inline UX & Tab indexing as Cycles POS) */}
+                <div className="border border-slate-200 rounded-lg overflow-visible bg-white">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-50 border-b text-slate-600">
+                      <tr>
+                        <th className="text-left p-2">Spare Part (SKU / Name)</th>
+                        <th className="text-left p-2">HSN</th>
+                        <th className="text-left p-2">Unit</th>
+                        <th className="text-right p-2">Qty</th>
+                        <th className="text-right p-2">Rate ₹</th>
+                        <th className="text-right p-2">GST %</th>
+                        <th className="text-right p-2">Total</th>
+                        <th className="p-2"></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {spareCart.map((it, idx) => (
+                        <tr key={it.spare_part_id} className="border-b">
+                          <td className="p-2 font-medium">
+                            {it.name} <span className="text-slate-400">({it.sku})</span>
+                          </td>
+                          <td className="p-2 font-mono text-[11px] text-slate-600">{it.hsn_code || '8714'}</td>
+                          <td className="p-2">
+                            <select
+                              data-pos-nav="true"
+                              data-spare-unit={idx}
+                              value={it.unit_mode}
+                              onKeyDown={handleGenericEnterJump}
+                              onChange={(e) => setSpareCart((prev) => prev.map((x, i) => (i === idx ? { ...x, unit_mode: e.target.value } : x)))}
+                              className="border rounded px-1.5 py-1 focus:border-[#0F3D91] focus:outline-none"
+                            >
+                              {it.unit_code === 'PR' ? (
+                                <>
+                                  <option value="PC">PC</option>
+                                  <option value="PR">PR</option>
+                                </>
+                              ) : (
+                                <option value={it.unit_code}>{it.unit_code}</option>
+                              )}
+                            </select>
+                          </td>
+                          <td className="p-2 text-right">
+                            <input
+                              type="number"
+                              min="1"
+                              data-pos-nav="true"
+                              data-spare-qty={idx}
+                              value={it.qty}
+                              onKeyDown={handleGenericEnterJump}
+                              onChange={(e) => setSpareCart((prev) => prev.map((x, i) => (i === idx ? { ...x, qty: Math.max(1, Number(e.target.value) || 1) } : x)))}
+                              className="w-16 border rounded px-1.5 py-1 text-right focus:border-[#0F3D91] focus:outline-none"
+                            />
+                          </td>
+                          <td className="p-2 text-right">
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              data-pos-nav="true"
+                              data-spare-rate={idx}
+                              value={it.selling_price}
+                              onKeyDown={handleGenericEnterJump}
+                              onChange={(e) => setSpareCart((prev) => prev.map((x, i) => (i === idx ? { ...x, selling_price: Math.max(0, Number(e.target.value) || 0) } : x)))}
+                              className="w-20 border rounded px-1.5 py-1 text-right focus:border-[#0F3D91] focus:outline-none"
+                            />
+                          </td>
+                          <td className="p-2 text-right tabular-nums text-slate-600">
+                            {billingMode === 'GST' ? `${Number(it.gst_rate || 0)}%` : '0%'}
+                          </td>
+                          <td className="p-2 text-right font-semibold">{formatINR(Number(it.qty) * Number(it.selling_price))}</td>
+                          <td className="p-2 text-right">
+                            <button type="button" onClick={() => setSpareCart((prev) => prev.filter((_, i) => i !== idx))} className="text-red-500 cursor-pointer">
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
                         </tr>
-                      </thead>
-                      <tbody>
-                        {spareCart.map((it, idx) => (
-                          <tr key={it.spare_part_id} className="border-b last:border-0">
-                            <td className="p-2 font-medium">{it.name} <span className="text-slate-400">({it.sku})</span></td>
-                            <td className="p-2 font-mono text-[11px] text-slate-600">{it.hsn_code || '8714'}</td>
-                            <td className="p-2">
-                              <select
-                                data-pos-nav="true"
-                                data-spare-unit={idx}
-                                value={it.unit_mode}
-                                onKeyDown={handleGenericEnterJump}
-                                onChange={(e) => setSpareCart((prev) => prev.map((x, i) => (i === idx ? { ...x, unit_mode: e.target.value } : x)))}
-                                className="border rounded px-1.5 py-1 focus:border-[#0F3D91] focus:outline-none"
-                              >
-                                {it.unit_code === 'PR' ? (
-                                  <>
-                                    <option value="PC">PC</option>
-                                    <option value="PR">PR</option>
-                                  </>
-                                ) : (
-                                  <option value={it.unit_code}>{it.unit_code}</option>
-                                )}
-                              </select>
-                            </td>
-                            <td className="p-2 text-right">
-                              <input
-                                type="number"
-                                min="1"
-                                data-pos-nav="true"
-                                data-spare-qty={idx}
-                                value={it.qty}
-                                onKeyDown={handleGenericEnterJump}
-                                onChange={(e) => setSpareCart((prev) => prev.map((x, i) => (i === idx ? { ...x, qty: Math.max(1, Number(e.target.value) || 1) } : x)))}
-                                className="w-16 border rounded px-1.5 py-1 text-right focus:border-[#0F3D91] focus:outline-none"
-                              />
-                            </td>
-                            <td className="p-2 text-right">
-                              <input
-                                type="number"
-                                min="0"
-                                step="0.01"
-                                data-pos-nav="true"
-                                data-spare-rate={idx}
-                                value={it.selling_price}
-                                onKeyDown={handleGenericEnterJump}
-                                onChange={(e) => setSpareCart((prev) => prev.map((x, i) => (i === idx ? { ...x, selling_price: Math.max(0, Number(e.target.value) || 0) } : x)))}
-                                className="w-20 border rounded px-1.5 py-1 text-right focus:border-[#0F3D91] focus:outline-none"
-                              />
-                            </td>
-                            <td className="p-2 text-right tabular-nums text-slate-600">
-                              {billingMode === 'GST' ? `${Number(it.gst_rate || 0)}%` : '0%'}
-                            </td>
-                            <td className="p-2 text-right font-semibold">{formatINR(Number(it.qty) * Number(it.selling_price))}</td>
-                            <td className="p-2 text-right">
-                              <button type="button" onClick={() => setSpareCart((prev) => prev.filter((_, i) => i !== idx))} className="text-red-500 cursor-pointer">
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                      ))}
+
+                      {/* Always-present Inline Entry Row */}
+                      <tr className="bg-blue-50/20">
+                        <td className="p-2" colSpan={2}>
+                          <input
+                            type="text"
+                            data-pos-nav="true"
+                            data-spare-inline-input="true"
+                            value={spareSearch}
+                            onChange={(e) => {
+                              setSpareSearch(e.target.value);
+                              setSpareActiveIdx(0);
+                            }}
+                            onKeyDown={(e) => {
+                              const visible = spareShowAll ? spareResults : spareResults.slice(0, 20);
+                              if (e.key === 'ArrowDown') {
+                                e.preventDefault();
+                                if (visible.length > 0) setSpareActiveIdx((prev) => (prev + 1) % visible.length);
+                              } else if (e.key === 'ArrowUp') {
+                                e.preventDefault();
+                                if (visible.length > 0) setSpareActiveIdx((prev) => (prev - 1 + visible.length) % visible.length);
+                              } else if (e.key === 'Enter') {
+                                e.preventDefault();
+                                const picked = visible[spareActiveIdx] || visible[0];
+                                if (picked) {
+                                  addSparePartToCart(picked);
+                                } else {
+                                  searchSpareParts(spareSearch);
+                                }
+                              }
+                            }}
+                            placeholder="+ Type SKU / Spare Part name & press Enter..."
+                            className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs focus:border-[#0F3D91] focus:outline-none"
+                          />
+                        </td>
+                        <td className="p-2 text-slate-400">PC/PR</td>
+                        <td className="p-2 text-right text-slate-400">1</td>
+                        <td className="p-2 text-right text-slate-400">₹0</td>
+                        <td className="p-2 text-right text-slate-400">{billingMode === 'GST' ? '18%' : '0%'}</td>
+                        <td className="p-2 text-right text-slate-400">₹0</td>
+                        <td className="p-2 text-right text-[10px] font-semibold text-[#0F3D91]">Enter ↵</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                  {spareCart.length > 0 && (
                     <div className="px-3 py-2 bg-blue-50/60 border-t flex items-center justify-between text-[11px] text-slate-700">
                       <span className="font-semibold">
                         {spareCart.length} item(s) · Taxable Subtotal: {formatINR(spareCart.reduce((s, it) => s + Number(it.qty) * Number(it.selling_price), 0))}
@@ -2187,8 +2232,8 @@ function PosBillingContent({ activeShop, profile }) {
                         Use Bill Summary &amp; Split Payment → Preview / F8 / F4
                       </span>
                     </div>
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
             )}
 
