@@ -28,7 +28,7 @@ import { useNotifications } from '../context/NotificationContext';
 import { POS_STRINGS } from '../i18n/posStrings';
 import { formatINR } from '../utils/formatters';
 import { emptyIfZero, sanitizeNumericInput } from '../utils/numericInput';
-import { buildSmsInvoiceUrl, buildWhatsAppInvoiceUrl, parseScannedUnitCode } from '../utils/barcodeAndWhatsapp';
+import { buildSmsInvoiceUrl, buildWhatsAppInvoiceUrl, parseScannedUnitCode, shareInvoiceWhatsAppWithPdf } from '../utils/barcodeAndWhatsapp';
 import InvoicePrintModal from '../components/sales/InvoicePrintModal';
 import QuotationPrintModal from '../components/sales/QuotationPrintModal';
 
@@ -1541,14 +1541,13 @@ function PosBillingContent({ activeShop, profile }) {
             Saved Invoice {createdInvoice.invoice_no} ({formatINR(createdInvoice.grand_total)})
           </span>
           <div className="flex flex-wrap gap-2">
-            <a
-              href={buildWhatsAppInvoiceUrl(createdInvoice, activeShop?.name)}
-              target="_blank"
-              rel="noopener noreferrer"
+            <button
+              type="button"
+              onClick={() => shareInvoiceWhatsAppWithPdf({ invoice: createdInvoice, shopNameFallback: activeShop?.name })}
               className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1 font-semibold text-white hover:bg-emerald-700 cursor-pointer"
             >
-              <MessageCircle className="w-3.5 h-3.5" /> Send Bill on WhatsApp
-            </a>
+              <MessageCircle className="w-3.5 h-3.5" /> Send Bill on WhatsApp (PDF + Text)
+            </button>
             <a
               href={buildSmsInvoiceUrl(createdInvoice, activeShop?.name)}
               className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-3 py-1 font-semibold text-white hover:bg-sky-700 cursor-pointer"

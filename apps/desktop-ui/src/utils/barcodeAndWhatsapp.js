@@ -1,4 +1,5 @@
 import { formatINR } from './formatters';
+import apiClient from '../api/client';
 
 // Code-39 encoding table (9 elements per char: 5 bars + 4 spaces; 'w' = wide, 'n' = narrow)
 const CODE39_MAP = {
@@ -198,9 +199,26 @@ export async function shareInvoiceWhatsAppWithPdf({
         revealInFolder: true,
       });
       pdfResult.mode = pdfResult.ok ? 'ELECTRON_PDF' : 'TEXT_ONLY';
-    } else if (typeof window !== 'undefined') {
-      pdfResult = { ok: true, mode: 'BROWSER_PRINT', filePath: null };
     }
+  }
+
+  if (pdfResult.mode === 'TEXT_ONLY' && invoice?.id && typeof document !== 'undefined') {
+    try {
+      const pdfRes = await apiClient.get(`/sales/invoices/${invoice.id}/pdf`, { responseType: 'blob' });
+      const blobUrl = URL.createObjectURL(new Blob([pdfRes.data], { type: 'application/pdf' }));
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = `CyclePro_${invoiceNo}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+      pdfResult = { ok: true, mode: 'BROWSER_PDF_DOWNLOAD', filePath: `CyclePro_${invoiceNo}.pdf` };
+    } catch {
+      pdfResult = { ok: false, mode: 'BROWSER_PRINT', filePath: null };
+    }
+  } else if (pdfResult.mode === 'TEXT_ONLY' && printableElement && typeof window !== 'undefined') {
+    pdfResult = { ok: true, mode: 'BROWSER_PRINT', filePath: null };
   }
 
   return { waUrl, popupBlocked: !openedWin, ...pdfResult };

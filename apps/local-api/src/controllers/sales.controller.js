@@ -1,5 +1,6 @@
 const salesService = require('../services/sales.service');
 const { UUID_REGEX } = require('../utils/schemaHelpers');
+const { buildInvoicePdfBuffer } = require('../utils/invoicePdfGenerator');
 
 function getRequestMeta(req) {
   return {
@@ -115,6 +116,30 @@ async function getInvoiceById(req, res) {
     return res.json(data);
   } catch (err) {
     return handleError(res, err, 'Failed to load sales invoice');
+  }
+}
+
+async function downloadInvoicePdf(req, res) {
+  try {
+    const { id } = req.params;
+    if (!UUID_REGEX.test(id)) {
+      return res.status(400).json({ error: 'Invalid invoice id' });
+    }
+    const data = await salesService.getSalesInvoiceById({
+      shopId: req.user.shop_id,
+      invoiceId: id,
+    });
+    if (!data || !data.invoice) {
+      return res.status(404).json({ error: 'Sales invoice not found' });
+    }
+    const inv = { ...data.invoice, items: data.items || data.invoice.items || [] };
+    const pdfBuf = buildInvoicePdfBuffer(inv);
+    const safeNo = String(inv.invoice_no || inv.invoice_number || id).replace(/[^A-Za-z0-9_-]/g, '_');
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="CyclePro_${safeNo}.pdf"`);
+    return res.send(pdfBuf);
+  } catch (err) {
+    return handleError(res, err, 'Failed to generate invoice PDF');
   }
 }
 
@@ -379,6 +404,7 @@ module.exports = {
   createInvoice,
   listInvoices,
   getInvoiceById,
+  downloadInvoicePdf,
   updateInvoice,
   deleteInvoice,
   cancelInvoice,

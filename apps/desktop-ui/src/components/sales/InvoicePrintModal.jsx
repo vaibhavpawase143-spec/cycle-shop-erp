@@ -95,6 +95,8 @@ export default function InvoicePrintModal({
       const res = await resPromise;
       if (res.mode === 'ELECTRON_PDF' && res.filePath) {
         setWhatsappNotice(`WhatsApp opened with bill text + PDF saved: ${res.filePath} (drag & drop to attach).`);
+      } else if (res.mode === 'BROWSER_PDF_DOWNLOAD' && res.filePath) {
+        setWhatsappNotice(`WhatsApp opened with bill text + PDF downloaded (${res.filePath}) — attach it in WhatsApp!`);
       } else if (res.mode === 'BROWSER_PRINT') {
         setWhatsappNotice('WhatsApp opened with bill text! Click "Print / Save PDF" to save the PDF and attach it on WhatsApp.');
       } else {

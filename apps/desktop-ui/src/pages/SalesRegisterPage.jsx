@@ -23,7 +23,7 @@ import { emitDataUpdated, useAutoRefresh } from '../utils/dataSync';
 import apiClient from '../api/client';
 import { formatINR, formatINRCompact, formatDateTime } from '../utils/formatters';
 import { emptyIfZero, sanitizeNumericInput } from '../utils/numericInput';
-import { buildSmsInvoiceUrl, buildWhatsAppInvoiceUrl } from '../utils/barcodeAndWhatsapp';
+import { buildSmsInvoiceUrl, buildWhatsAppInvoiceUrl, shareInvoiceWhatsAppWithPdf } from '../utils/barcodeAndWhatsapp';
 import { SALES_STRINGS } from '../i18n/salesStrings';
 import { useLanguage } from '../i18n/LanguageContext';
 import InvoicePrintModal from '../components/sales/InvoicePrintModal';
@@ -581,15 +581,14 @@ function SalesRegisterContent({ activeShop }) {
 
                     <td className="py-3 px-4 text-right">
                       <div className="inline-flex items-center gap-1">
-                        <a
-                          href={buildWhatsAppInvoiceUrl(inv, activeShop?.name)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          title={t.sendWhatsapp}
+                        <button
+                          type="button"
+                          onClick={() => shareInvoiceWhatsAppWithPdf({ invoice: inv, shopNameFallback: activeShop?.name })}
+                          title={`${t.sendWhatsapp} (PDF + Text)`}
                           className="p-1.5 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 cursor-pointer"
                         >
                           <MessageCircle className="w-3.5 h-3.5" />
-                        </a>
+                        </button>
                         <a
                           href={buildSmsInvoiceUrl(inv, activeShop?.name)}
                           title={t.sendSms}
