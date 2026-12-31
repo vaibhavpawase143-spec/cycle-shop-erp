@@ -1261,3 +1261,86 @@ test('PO Cancel & Draft Delete: RBAC 403, cross-shop/firm 404, RECEIVED 409, SEN
   const left = (await pool.query(`SELECT COUNT(*)::int AS cnt FROM purchase_orders WHERE id = $1`, [draftPo.id])).rows[0].cnt;
   assert.equal(left, 0);
 });
+
+test('CYCLE PO GRN short/damaged receipt populates GET /api/purchases/short-received with Firm A/B isolation', async () => {
+  const s = await seedShop('SHRT');
+  const firmBToken = jwt.sign(
+    { user_id: s.ownerUserId, owner_id: s.ownerId, shop_id: s.shopId, firm_id: s.firmBId, role: 'OWNER' },
+    JWT_SECRET,
+    { expiresIn: '1h' }
+  );
+
+  const supId = (
+    await pool.query(
+      `INSERT INTO suppliers (id, shop_id, firm_id, name, supplier_name, phone, state, supply_scope)
+       VALUES ($1,$2,$3,'Short Sup','Short Sup','9866778899','Maharashtra','CYCLE') RETURNING id`,
+      [crypto.randomUUID(), s.shopId, s.firmAId]
+    )
+  ).rows[0].id;
+
+  const varRes = await apiReq('/api/masters/variants', {
+    method: 'POST',
+    token: s.ownerToken,
+    firmId: s.firmAId,
+    body: {
+      model_name: 'ShortTest Bike',
+      brand_name: 'Hero',
+      category_name: 'Cycles',
+      size: '26T',
+      color: 'Blue',
+      mrp: 11000,
+      default_selling_price: 9800,
+    },
+  });
+  assert.equal(varRes.status, 201);
+  const variantId = varRes.json.variant.id;
+
+  const poRes = await apiReq('/api/purchases/orders', {
+    method: 'POST',
+    token: s.ownerToken,
+    firmId: s.firmAId,
+    body: {
+      supplier_id: supId,
+      scope: 'CYCLE',
+      items: [{ item_scope: 'CYCLE', variant_id: variantId, item_name: 'Hero ShortTest 26T Blue', unit_code: 'PC', ordered_qty: 3, unit_rate: 7000, gst_rate: 5 }],
+    },
+  });
+  assert.equal(poRes.status, 201);
+  const po = poRes.json.purchase_order;
+
+  // Receive 1 good + 1 damaged (1 short) -> purchase_items.invoiced_qty=3, received_qty=1, short_qty=2
+  const grnRes = await apiReq(`/api/purchases/orders/${po.id}/receive`, {
+    method: 'POST',
+    token: s.ownerToken,
+    firmId: s.firmAId,
+    body: {
+      idempotency_key: `po-short-${Date.now()}`,
+      invoice_number: 'SHORT-PO-INV-1',
+      items: [
+        {
+          po_item_id: po.items[0].id,
+          variant_id: variantId,
+          received_qty: 1,
+          damaged_qty: 1,
+          unit_rate: 7000,
+          gst_rate: 5,
+          units: [{ frame_number: `SHRT-FRM-${Date.now()}` }],
+        },
+      ],
+    },
+  });
+  assert.equal(grnRes.status, 201);
+  assert.equal(grnRes.json.po.status, 'PARTIAL');
+  assert.equal(grnRes.json.cycle_units.length, 1);
+
+  const shortA = await apiReq('/api/purchases/short-received', { token: s.ownerToken, firmId: s.firmAId });
+  assert.equal(shortA.status, 200);
+  assert.equal(shortA.json.short_received.length, 1);
+  assert.equal(Number(shortA.json.short_received[0].invoiced_qty), 3);
+  assert.equal(Number(shortA.json.short_received[0].received_qty), 1);
+  assert.equal(Number(shortA.json.short_received[0].short_qty), 2);
+
+  const shortB = await apiReq('/api/purchases/short-received', { token: firmBToken, firmId: s.firmBId });
+  assert.equal(shortB.status, 200);
+  assert.equal(shortB.json.short_received.length, 0);
+});

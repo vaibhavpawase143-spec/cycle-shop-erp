@@ -1130,11 +1130,16 @@ async function receivePurchaseOrder({ shopId, firmId = null, userId, role, poId,
         };
       });
 
+      const remainingOrdered = Math.max(
+        recQty,
+        Number(poItem.ordered_qty || 0) - Number(poItem.received_qty || 0) - Number(poItem.damaged_qty || 0)
+      );
       cycleGrnLines.push({
         po_item_id: poItem.id,
         item_name: poItem.item_name,
         variant_id: variantId,
         hsn_code: String(line.hsn_code || poItem.hsn_code || '87120010').trim() || '87120010',
+        invoiced_qty: remainingOrdered,
         received_qty: recQty,
         unit_rate: round2(unitRate),
         gst_rate: round2(gstRate),
@@ -1630,13 +1635,13 @@ async function receivePurchaseOrder({ shopId, firmId = null, userId, role, poId,
              )
              VALUES (
                $1,$2,$3,$4,$5,'PCS',
-               $6,$6,$6,$7,$7,0,
-               $8,$9,$10,$11,$12,
-               $13,$14,$15,$16,$16
+               $6,$6,$7,$8,$8,0,
+               $9,$10,$11,$12,$13,
+               $14,$15,$16,$17,$17
              )`,
             [
               purchaseItemId, shopId, purchaseId, cl.variant_id, hsn,
-              cl.received_qty, cl.unit_rate.toFixed(2),
+              cl.invoiced_qty, cl.received_qty, cl.unit_rate.toFixed(2),
               cl.gst_rate, cl.lineGst.toFixed(2), cl.cgst.toFixed(2), cl.sgst.toFixed(2), cl.igst.toFixed(2),
               cl.transport_cost_per_unit, cl.fitting_cost_per_unit, cl.accessories_cost_per_unit, cl.lineTotal.toFixed(2),
             ]
