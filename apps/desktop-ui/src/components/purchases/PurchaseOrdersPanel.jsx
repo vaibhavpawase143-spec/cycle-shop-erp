@@ -19,6 +19,7 @@ import apiClient from '../../api/client';
 
 const UNIT_OPTIONS = ['PC', 'PR', 'ST', 'UNIT'];
 const ADD_CUSTOM_VARIANT_VALUE = '__ADD_CUSTOM__';
+const ADD_CUSTOM_BRAND_VALUE = '__ADD_CUSTOM_BRAND__';
 const COMMON_CYCLE_SIZES = ['12T', '14T', '16T', '20T', '24T', '26T', '27.5T', '29T', '700C'];
 
 function emptyCustomVariantForm() {
@@ -116,10 +117,21 @@ function emptyTransport() {
 
 function formatVariantLabel(v) {
   if (!v) return '';
-  const parts = [v.brand_name, v.model_name].filter(Boolean).join(' ').trim();
+  const brand = String(v.brand_name || '').trim();
+  const model = String(v.model_name || '').trim();
+  let title = model || brand || 'Cycle';
+  if (brand && model) {
+    const modelLower = model.toLowerCase();
+    const brandLower = brand.toLowerCase();
+    if (modelLower === brandLower || modelLower.startsWith(`${brandLower} `)) {
+      title = model;
+    } else {
+      title = `${brand} ${model}`;
+    }
+  }
   const spec = [v.size, v.color].filter(Boolean).join(' · ');
   const sku = v.sku_code ? ` [${v.sku_code}]` : '';
-  return `${parts || 'Cycle'}${spec ? ` — ${spec}` : ''}${sku}`;
+  return `${title}${spec ? ` — ${spec}` : ''}${sku}`;
 }
 
 function resizeUnits(existingUnits, targetCount) {
@@ -159,9 +171,32 @@ export default function PurchaseOrdersPanel({
   const [customVarHsnEdited, setCustomVarHsnEdited] = useState(false);
   const [customVarSaving, setCustomVarSaving] = useState(false);
   const [customVarError, setCustomVarError] = useState('');
+  const [masterBrands, setMasterBrands] = useState([]);
+  const [brandSearch, setBrandSearch] = useState('');
+  const [addingCustomBrand, setAddingCustomBrand] = useState(false);
+
+  const brandOptions = useMemo(() => {
+    const map = new Map();
+    for (const b of Array.isArray(masterBrands) ? masterBrands : []) {
+      const name = String(b?.name || b || '').trim();
+      if (name && !map.has(name.toLowerCase())) map.set(name.toLowerCase(), name);
+    }
+    for (const v of safeVariants) {
+      const name = String(v?.brand_name || '').trim();
+      if (name && !map.has(name.toLowerCase())) map.set(name.toLowerCase(), name);
+    }
+    return Array.from(map.values()).sort((a, b) => a.localeCompare(b));
+  }, [masterBrands, safeVariants]);
+
+  const filteredBrandOptions = useMemo(() => {
+    const q = String(brandSearch || '').trim().toLowerCase();
+    if (!q) return brandOptions;
+    return brandOptions.filter((name) => name.toLowerCase().includes(q));
+  }, [brandOptions, brandSearch]);
 
   useEffect(() => {
     setExtraVariants([]);
+    setMasterBrands([]);
   }, [activeFirm?.id]);
 
   const [orders, setOrders] = useState([]);
@@ -308,7 +343,17 @@ export default function PurchaseOrdersPanel({
     setCustomVarForm(emptyCustomVariantForm());
     setCustomVarHsnEdited(false);
     setCustomVarError('');
+    setBrandSearch('');
+    setAddingCustomBrand(false);
     setCustomVarTarget({ mode, lineIdx });
+    apiClient
+      .get('/masters/brands')
+      .then(({ data }) => {
+        if (Array.isArray(data?.brands)) setMasterBrands(data.brands);
+      })
+      .catch(() => {
+        // Keep brands derived from existing variants if endpoint unavailable
+      });
   }
 
   async function handleSaveCustomVariant(e) {
@@ -357,6 +402,13 @@ export default function PurchaseOrdersPanel({
         is_electric: Boolean(rawCreated.is_electric ?? isElectric),
       };
       setExtraVariants((prev) => [...prev.filter((v) => v.id !== enriched.id), enriched]);
+      const savedBrand = String(enriched.brand_name || '').trim();
+      if (savedBrand) {
+        setMasterBrands((prev) => {
+          const exists = prev.some((b) => String(b?.name || b || '').trim().toLowerCase() === savedBrand.toLowerCase());
+          return exists ? prev : [...prev, { name: savedBrand }];
+        });
+      }
 
       if (customVarTarget?.mode === 'po') {
         updatePoItem(customVarTarget.lineIdx, {
@@ -1734,13 +1786,65 @@ export default function PurchaseOrdersPanel({
               )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">Brand</label>
-                  <input
-                    value={customVarForm.brand_name}
-                    onChange={(e) => setCustomVarForm((f) => ({ ...f, brand_name: e.target.value }))}
-                    placeholder="e.g. Hero, Firefox (optional)"
-                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
-                  />
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="block text-[11px] font-semibold text-slate-600">Brand</label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAddingCustomBrand((v) => {
+                          const next = !v;
+                          if (next) setCustomVarForm((f) => ({ ...f, brand_name: '' }));
+                          return next;
+                        });
+                      }}
+                      className="text-[10px] font-semibold text-[#0F3D91] hover:underline cursor-pointer"
+                    >
+                      {addingCustomBrand ? 'Pick Existing Brand' : '+ Add Custom Brand'}
+                    </button>
+                  </div>
+                  {!addingCustomBrand ? (
+                    <div className="space-y-1">
+                      <input
+                        type="text"
+                        value={brandSearch}
+                        onChange={(e) => setBrandSearch(e.target.value)}
+                        placeholder="Search brands..."
+                        className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px]"
+                      />
+                      <select
+                        value={
+                          brandOptions.some((b) => b.toLowerCase() === String(customVarForm.brand_name || '').trim().toLowerCase())
+                            ? customVarForm.brand_name
+                            : ''
+                        }
+                        onChange={(e) => {
+                          if (e.target.value === ADD_CUSTOM_BRAND_VALUE) {
+                            setAddingCustomBrand(true);
+                            setCustomVarForm((f) => ({ ...f, brand_name: brandSearch.trim() }));
+                            return;
+                          }
+                          setCustomVarForm((f) => ({ ...f, brand_name: e.target.value }));
+                        }}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                      >
+                        <option value="">-- Select Brand (optional) --</option>
+                        <option value={ADD_CUSTOM_BRAND_VALUE}>+ Add Custom Brand...</option>
+                        {filteredBrandOptions.map((bName) => (
+                          <option key={bName} value={bName}>
+                            {bName}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ) : (
+                    <input
+                      autoFocus
+                      value={customVarForm.brand_name}
+                      onChange={(e) => setCustomVarForm((f) => ({ ...f, brand_name: e.target.value }))}
+                      placeholder="Enter custom brand (e.g. Hero, Firefox)"
+                      className="w-full rounded-lg border border-[#0F3D91] px-2.5 py-1.5 text-xs"
+                    />
+                  )}
                 </div>
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-600 mb-1">Model Name *</label>
