@@ -168,22 +168,86 @@ function buildPoTextMessage(po, items, shopName, firmInfo = null, ownerEmail = n
   return lines.join('\n').replace(/\*/g, '');
 }
 
+function formatPoDate(val) {
+  if (!val) return new Date().toISOString().slice(0, 10);
+  const d = new Date(val);
+  if (Number.isNaN(d.getTime())) return String(val).slice(0, 10);
+  return d.toISOString().slice(0, 10);
+}
+
 function buildPoWhatsAppMessage(po, items, shopInfo = null, firmInfo = null, ownerEmail = null, ownerPhone = null) {
+  const senderName = firmInfo?.legal_name || firmInfo?.trade_name || shopInfo?.name || 'CyclePro Showroom';
   const senderAddr = firmInfo?.address || [shopInfo?.address, shopInfo?.city, shopInfo?.state, shopInfo?.pincode].filter(Boolean).join(', ');
-  const enrichedFirm = {
-    ...(firmInfo || {}),
-    address: senderAddr || firmInfo?.address || null,
-  };
   const resolvedPhone = String(ownerPhone || shopInfo?.phone || '').trim() || null;
-  const shopName = firmInfo?.legal_name || firmInfo?.trade_name || shopInfo?.name || 'CyclePro Showroom';
-  const body = buildPoTextMessage(po, items, shopName, enrichedFirm, ownerEmail, resolvedPhone);
-  const replyCue = [
-    ownerPhone ? `Phone: ${resolvedPhone}` : '',
-    ownerEmail ? `Email: ${ownerEmail}` : '',
+  const resolvedEmail = isValidEmail(ownerEmail) ? String(ownerEmail).trim() : null;
+  const useGst = String(po.gst_mode || 'REGULAR').toUpperCase() === 'REGULAR';
+  const isPartial = String(po.status || '').toUpperCase() === 'PARTIAL';
+  const sep = '--------------------';
+
+  const headerLines = [
+    `Purchase Order: ${po.po_no}`,
+    `Status: ${po.status || 'DRAFT'} | GST Mode: ${po.gst_mode || 'REGULAR'} | Date: ${formatPoDate(po.created_at)}`,
+  ];
+
+  const fromLines = [`From: ${senderName}`];
+  if (firmInfo?.gstin) fromLines.push(`GSTIN: ${firmInfo.gstin}`);
+  if (senderAddr) fromLines.push(`Address: ${senderAddr}`);
+  if (resolvedPhone) fromLines.push(`Contact Phone: ${resolvedPhone}`);
+  if (resolvedEmail) fromLines.push(`Reply-To: ${resolvedEmail}`);
+
+  const supplierLines = [`Supplier: ${po.supplier_name || 'Supplier'}`];
+  if (po.supplier_phone) supplierLines.push(`Supplier Phone: ${po.supplier_phone}`);
+  if (po.supplier_email) supplierLines.push(`Supplier Email: ${po.supplier_email}`);
+
+  const itemLines = ['Items:'];
+  (Array.isArray(items) ? items : []).forEach((it, idx) => {
+    const ordered = Number(it.ordered_qty || 0);
+    const received = Number(it.received_qty || 0);
+    const damaged = Number(it.damaged_qty || 0);
+    const pending = Math.max(0, ordered - received - damaged);
+    const unitLabel = it.unit_code === 'PR' ? `PR (${ordered * 2} PC)` : it.unit_code || 'PC';
+    const rate = Number(it.unit_rate || 0);
+    const gst = useGst ? Number(it.gst_rate || 0) : 0;
+    const lineSub = round2(ordered * rate);
+    const lineTotal = round2(lineSub + (lineSub * gst) / 100);
+    itemLines.push(
+      `${idx + 1}. ${it.item_name}${it.sku ? ` [${it.sku}]` : ''} (${it.item_scope || 'ITEM'}) - ${ordered} ${unitLabel} @ Rs.${rate.toFixed(2)} (GST ${gst}%) = Rs.${lineTotal.toFixed(2)}`
+    );
+    if (isPartial || (received > 0 && pending > 0) || (damaged > 0 && pending > 0)) {
+      itemLines.push(
+        `   Received: ${received} | Damaged: ${damaged} | Pending: ${pending}`
+      );
+    }
+  });
+
+  const totalLines = [
+    `Subtotal: Rs.${Number(po.subtotal || 0).toFixed(2)}`,
+    `GST Total: Rs.${Number(po.gst_total || 0).toFixed(2)}`,
+    `Total Amount: Rs.${Number(po.total_amount || 0).toFixed(2)}`,
+  ];
+  if (po.notes) totalLines.push(`Notes: ${po.notes}`);
+
+  const replyParts = [resolvedPhone, resolvedEmail].filter(Boolean);
+  const closingLine =
+    replyParts.length > 0
+      ? `Please confirm availability & dispatch. Reply to: ${replyParts.join(' | ')}`
+      : 'Please confirm availability & dispatch.';
+
+  return [
+    headerLines.join('\n'),
+    sep,
+    fromLines.join('\n'),
+    '',
+    supplierLines.join('\n'),
+    sep,
+    itemLines.join('\n'),
+    sep,
+    totalLines.join('\n'),
+    '',
+    closingLine,
   ]
-    .filter(Boolean)
-    .join(' | ');
-  return replyCue ? `${body}\nPlease confirm availability & dispatch (${replyCue}).` : body;
+    .join('\n')
+    .replace(/\*/g, '');
 }
 
 function buildPoHtmlMessage(po, items, shopInfo = null, firmInfo = null, ownerEmail = null) {

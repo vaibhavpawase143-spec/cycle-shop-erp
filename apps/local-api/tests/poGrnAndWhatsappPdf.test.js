@@ -1050,6 +1050,8 @@ test('PO WhatsApp: clean message (no asterisks), owner contact, WA_LINK/RELAY/ME
   const waMsg = buildPoWhatsAppMessage(poSample, itemsSample, shopSample, firmSample, shopSample.email, shopSample.phone);
   assert.ok(!waMsg.includes('*'), 'WhatsApp message must not contain stray/malformed asterisks');
   assert.ok(waMsg.includes('Purchase Order: PO-WA-2026-01'));
+  assert.ok(waMsg.includes('Date: '));
+  assert.ok(waMsg.includes('--------------------'));
   assert.ok(waMsg.includes('Pawar Cycle Works'));
   assert.ok(waMsg.includes('27ABCDE1234F1Z5'));
   assert.ok(waMsg.includes('MG Road, Pune'));
@@ -1057,6 +1059,20 @@ test('PO WhatsApp: clean message (no asterisks), owner contact, WA_LINK/RELAY/ME
   assert.ok(waMsg.includes('Reply-To: owner@pawar.test'));
   assert.ok(waMsg.includes('2 PR (4 PC)'));
   assert.ok(waMsg.includes('Total Amount: Rs.10500.00'));
+  assert.ok(waMsg.includes('Please confirm availability & dispatch. Reply to: 9811002233 | owner@pawar.test'));
+
+  // Partial PO context includes Received | Damaged | Pending
+  const partialWa = buildPoWhatsAppMessage(
+    { ...poSample, status: 'PARTIAL', created_at: '2026-12-31T10:00:00Z' },
+    [{ ...itemsSample[0], ordered_qty: 5, received_qty: 2, damaged_qty: 1 }],
+    shopSample,
+    firmSample,
+    shopSample.email,
+    shopSample.phone
+  );
+  assert.ok(partialWa.includes('Date: 2026-12-31'));
+  assert.ok(partialWa.includes('Received: 2 | Damaged: 1 | Pending: 2'));
+  assert.ok(!partialWa.includes('*'));
 
   const s = await seedShop('WA');
   await pool.query(`UPDATE shops SET email = 'wa-owner@cyclepro.test', phone = '9898001122' WHERE id = $1`, [s.shopId]);
