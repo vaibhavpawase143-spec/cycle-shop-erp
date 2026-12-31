@@ -3,6 +3,7 @@ const nodemailer = require('nodemailer');
 const { withShopRls } = require('../middleware/authRls');
 const { normalizeIndianMobile } = require('../utils/phoneNormalizer');
 const { UUID_REGEX } = require('../utils/schemaHelpers');
+const { generateSequentialFrames } = require('../utils/frameNumbers');
 const { resolveActiveFinancialYear } = require('./financialYears.service');
 const sparePartsGrnService = require('./sparePartsGrn.service');
 
@@ -739,33 +740,33 @@ async function receivePurchaseOrder({ shopId, firmId = null, userId, role, poId,
         );
       }
       const rawUnits = normalizeCycleUnitsInput(line);
-      if (rawUnits.length !== recQty) {
+      if (rawUnits.length > 0 && rawUnits.length !== recQty) {
         throw makeError(
-          `Line ${i + 1} (${poItem.item_name}): Frame / Chassis No. required for all ${recQty} received cycle(s) (got ${rawUnits.length})`,
+          `Line ${i + 1} (${poItem.item_name}): expected ${recQty} unit entries (got ${rawUnits.length})`,
           400,
           'FRAME_NUMBERS_REQUIRED'
         );
       }
-      const preparedUnits = rawUnits.map((u, uIdx) => {
+      const unitEntries =
+        rawUnits.length === recQty
+          ? rawUnits
+          : Array.from({ length: recQty }, () => ({ frame_number: '' }));
+      const preparedUnits = unitEntries.map((u) => {
         const frameNumber = String(u?.frame_number || '').trim().toUpperCase();
-        if (!frameNumber) {
-          throw makeError(
-            `Line ${i + 1} (${poItem.item_name}) unit ${uIdx + 1}: Frame / Chassis No. is required`,
-            400,
-            'FRAME_NUMBERS_REQUIRED'
-          );
+        if (frameNumber) {
+          if (seenFrames.has(frameNumber)) {
+            throw makeError(
+              `Duplicate Frame / Chassis No. in GRN payload: ${frameNumber}`,
+              409,
+              'DUPLICATE_FRAME'
+            );
+          }
+          seenFrames.add(frameNumber);
         }
-        if (seenFrames.has(frameNumber)) {
-          throw makeError(
-            `Duplicate Frame / Chassis No. in GRN payload: ${frameNumber}`,
-            409,
-            'DUPLICATE_FRAME'
-          );
-        }
-        seenFrames.add(frameNumber);
         return {
           id: crypto.randomUUID(),
-          frame_number: frameNumber,
+          frame_number: frameNumber || null,
+          is_auto_serial: !frameNumber,
           battery_no: String(u?.battery_no || u?.battery_serial || '').trim() || null,
           charger_no: String(u?.charger_no || u?.charger_serial || '').trim() || null,
           motor_no: String(u?.motor_no || u?.motor_serial || '').trim() || null,
@@ -857,6 +858,13 @@ async function receivePurchaseOrder({ shopId, firmId = null, userId, role, poId,
 
         for (let uIdx = 0; uIdx < cl.units.length; uIdx += 1) {
           const u = cl.units[uIdx];
+          if (isElectric && !u.frame_number) {
+            throw makeError(
+              `E-Cycle line (${cl.item_name}) unit ${uIdx + 1}: Frame / Chassis No. is required`,
+              400,
+              'FRAME_NUMBERS_REQUIRED'
+            );
+          }
           const bat = String(u.battery_no || '').trim().toUpperCase();
           const mot = String(u.motor_no || '').trim().toUpperCase();
           if (isElectric && !bat) {
@@ -891,18 +899,20 @@ async function receivePurchaseOrder({ shopId, firmId = null, userId, role, poId,
       }
 
       const allFrames = [...seenFrames];
-      const dupRes = await client.query(
-        `SELECT UPPER(frame_number) AS frame_number
-         FROM cycle_units
-         WHERE shop_id = $1 AND UPPER(frame_number) = ANY($2::text[])`,
-        [shopId, allFrames]
-      );
-      if (dupRes.rows.length > 0) {
-        throw makeError(
-          `Frame / Chassis No. already exists in stock: ${dupRes.rows.map((r) => r.frame_number).join(', ')}`,
-          409,
-          'DUPLICATE_FRAME'
+      if (allFrames.length > 0) {
+        const dupRes = await client.query(
+          `SELECT UPPER(frame_number) AS frame_number
+           FROM cycle_units
+           WHERE shop_id = $1 AND UPPER(frame_number) = ANY($2::text[])`,
+          [shopId, allFrames]
         );
+        if (dupRes.rows.length > 0) {
+          throw makeError(
+            `Frame / Chassis No. already exists in stock: ${dupRes.rows.map((r) => r.frame_number).join(', ')}`,
+            409,
+            'DUPLICATE_FRAME'
+          );
+        }
       }
 
       if (seenBatteries.size > 0) {
@@ -1165,6 +1175,31 @@ async function receivePurchaseOrder({ shopId, firmId = null, userId, role, poId,
         );
         cyclePurchase = pRes.rows[0];
 
+        // Generate sequential fallback frame identifiers for NORMAL cycles received with blank frame_number
+        const suppliedFrames = preparedLines.flatMap((cl) => cl.units.map((u) => u.frame_number).filter(Boolean));
+        const missingCount = preparedLines.reduce(
+          (acc, cl) => acc + cl.units.filter((u) => !u.frame_number).length,
+          0
+        );
+        if (missingCount > 0) {
+          const generatedFrames = await generateSequentialFrames(
+            client,
+            shopId,
+            `CP-QR-${shopCode}`,
+            missingCount,
+            new Set(suppliedFrames)
+          );
+          let genIdx = 0;
+          for (const cl of preparedLines) {
+            for (const u of cl.units) {
+              if (!u.frame_number) {
+                u.frame_number = generatedFrames[genIdx++];
+                u.is_auto_serial = true;
+              }
+            }
+          }
+        }
+
         // Double-check frame / battery / motor uniqueness inside locked transaction
         const allFrames = preparedLines.flatMap((cl) => cl.units.map((u) => u.frame_number));
         const dupChk = await client.query(
@@ -1277,7 +1312,7 @@ async function receivePurchaseOrder({ shopId, firmId = null, userId, role, poId,
                  $10,$11,$12,
                  $10,$11,$12,
                  $13,$14,$15,$16,$17,$17,
-                 $18,$19,'AVAILABLE',FALSE
+                 $18,$19,'AVAILABLE',$20
                )
                RETURNING *`,
               [
@@ -1286,7 +1321,7 @@ async function receivePurchaseOrder({ shopId, firmId = null, userId, role, poId,
                 u.battery_no, u.charger_no, u.motor_no,
                 cl.unit_rate.toFixed(2), perUnitGst.toFixed(2),
                 cl.transport_cost_per_unit, cl.fitting_cost_per_unit, cl.accessories_cost_per_unit,
-                resolvedMrp, resolvedSelling,
+                resolvedMrp, resolvedSelling, Boolean(u.is_auto_serial),
               ]
             );
             const insertedUnit = unitRes.rows[0];

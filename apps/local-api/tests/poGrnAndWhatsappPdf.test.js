@@ -694,3 +694,99 @@ test('Cycle PO -> Edit totals -> GRN validation -> AVAILABLE cycle_units & trans
   assert.equal(Number((await pool.query(`SELECT COUNT(*)::int AS cnt FROM cycle_units WHERE shop_id = $1`, [s1.shopId])).rows[0].cnt), 2);
   assert.equal(Number((await pool.query(`SELECT COUNT(*)::int AS cnt FROM purchases WHERE shop_id = $1`, [s1.shopId])).rows[0].cnt), 1);
 });
+
+test('NORMAL Cycle PO GRN allows blank frame_number and auto-generates CP-QR fallback with is_auto_serial=true', async () => {
+  const s1 = await seedShop('NORM');
+  const supId = (
+    await pool.query(
+      `INSERT INTO suppliers (id, shop_id, firm_id, name, supplier_name, phone, state, supply_scope)
+       VALUES ($1,$2,$3,'Normal Cycle Co','Normal Cycle Co','9855667788','Maharashtra','CYCLE') RETURNING id`,
+      [crypto.randomUUID(), s1.shopId, s1.firmAId]
+    )
+  ).rows[0].id;
+
+  const varRes = await apiReq('/api/masters/variants', {
+    method: 'POST',
+    token: s1.ownerToken,
+    firmId: s1.firmAId,
+    body: {
+      model_name: 'Bad Attitude',
+      brand_name: 'Firefox',
+      category_name: 'Cycles',
+      hsn_code: '87120010',
+      gst_rate: 5,
+      size: '27.5T',
+      color: 'Red',
+      mrp: 15000,
+      default_selling_price: 13500,
+      is_electric: false,
+    },
+  });
+  assert.equal(varRes.status, 201);
+  assert.equal(varRes.json.variant.brand_name, 'Firefox');
+  const variantId = varRes.json.variant.id;
+
+  const poCreate = await apiReq('/api/purchases/orders', {
+    method: 'POST',
+    token: s1.ownerToken,
+    firmId: s1.firmAId,
+    body: {
+      supplier_id: supId,
+      scope: 'CYCLE',
+      status: 'DRAFT',
+      gst_mode: 'REGULAR',
+      items: [
+        {
+          item_scope: 'CYCLE',
+          variant_id: variantId,
+          item_name: 'Firefox Bad Attitude 27.5T Red',
+          unit_code: 'PC',
+          ordered_qty: 2,
+          unit_rate: 9000,
+          gst_rate: 5,
+        },
+      ],
+    },
+  });
+  assert.equal(poCreate.status, 201);
+  const po = poCreate.json.purchase_order;
+
+  // Receive with blank frame_number entries — must succeed and auto-generate CP-QR-... fallbacks
+  const grnRes = await apiReq(`/api/purchases/orders/${po.id}/receive`, {
+    method: 'POST',
+    token: s1.ownerToken,
+    firmId: s1.firmAId,
+    body: {
+      idempotency_key: `norm-auto-${Date.now()}`,
+      invoice_number: 'FF-INV-001',
+      items: [
+        {
+          po_item_id: po.items[0].id,
+          variant_id: variantId,
+          received_qty: 2,
+          damaged_qty: 0,
+          unit_rate: 9000,
+          gst_rate: 5,
+          units: [{ frame_number: '' }, { frame_number: '' }],
+        },
+      ],
+    },
+  });
+  assert.equal(grnRes.status, 201);
+  assert.equal(grnRes.json.po.status, 'RECEIVED');
+  assert.equal(grnRes.json.cycle_units.length, 2);
+
+  const unitsDb = (
+    await pool.query(
+      `SELECT frame_number, is_auto_serial, status FROM cycle_units WHERE shop_id = $1 ORDER BY frame_number ASC`,
+      [s1.shopId]
+    )
+  ).rows;
+  assert.equal(unitsDb.length, 2);
+  assert.ok(unitsDb[0].frame_number.startsWith('CP-QR-'));
+  assert.ok(unitsDb[1].frame_number.startsWith('CP-QR-'));
+  assert.notEqual(unitsDb[0].frame_number, unitsDb[1].frame_number);
+  assert.equal(unitsDb[0].is_auto_serial, true);
+  assert.equal(unitsDb[1].is_auto_serial, true);
+  assert.equal(unitsDb[0].status, 'AVAILABLE');
+});
