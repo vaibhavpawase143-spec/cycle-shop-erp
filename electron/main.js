@@ -633,7 +633,10 @@ ipcMain.handle('export-invoice-pdf', async (_event, payload = {}) => {
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
     .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
     .replace(/(href|src)\s*=\s*(["'])\s*javascript:[^"']*\2/gi, '$1=$2#$2');
-  const rawName = String(payload?.filename || 'CyclePro_Invoice.pdf').replace(/[^A-Za-z0-9._-]/g, '_');
+  const rawName = String(payload?.filename || 'CyclePro_Invoice.pdf')
+    .replace(/[\\/]+/g, '_')
+    .replace(/[^A-Za-z0-9._-]/g, '_')
+    .replace(/^_+|_+$/g, '') || 'CyclePro_Invoice.pdf';
   const safeName = rawName.toLowerCase().endsWith('.pdf') ? rawName : `${rawName}.pdf`;
   const downloadsDir = app.getPath('downloads');
   const outPath = path.join(downloadsDir, safeName);
@@ -655,7 +658,7 @@ ipcMain.handle('export-invoice-pdf', async (_event, payload = {}) => {
     const pdfBuffer = await pdfWin.webContents.printToPDF({
       printBackground: true,
       pageSize: 'A4',
-      margins: { marginType: 'default' },
+      margins: { marginType: 'none' },
     });
     fs.writeFileSync(outPath, pdfBuffer);
     if (payload?.revealInFolder !== false) {

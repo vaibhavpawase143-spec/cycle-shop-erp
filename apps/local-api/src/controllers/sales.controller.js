@@ -1,6 +1,6 @@
 const salesService = require('../services/sales.service');
 const { UUID_REGEX } = require('../utils/schemaHelpers');
-const { buildInvoicePdfBuffer } = require('../utils/invoicePdfGenerator');
+const { buildInvoicePdfBuffer, getInvoicePdfFilename } = require('../utils/invoicePdfGenerator');
 const { normalizeIndianMobile } = require('../utils/phoneNormalizer');
 
 function getRequestMeta(req) {
@@ -137,13 +137,62 @@ async function downloadInvoicePdf(req, res) {
     }
     const inv = { ...data.invoice, items: data.items || data.invoice.items || [] };
     const pdfBuf = buildInvoicePdfBuffer(inv);
-    const safeNo = String(inv.invoice_no || inv.invoice_number || id).replace(/[^A-Za-z0-9_-]/g, '_');
+    const filename = getInvoicePdfFilename(inv, id);
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename="CyclePro_${safeNo}.pdf"`);
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     return res.send(pdfBuf);
   } catch (err) {
     return handleError(res, err, 'Failed to generate invoice PDF');
   }
+}
+
+async function sendViaMetaCloudApi({ phoneNumberId, accessToken, toWaPhone, filename, pdfBuf, caption }) {
+  const form = new FormData();
+  form.append('messaging_product', 'whatsapp');
+  form.append('type', 'application/pdf');
+  form.append('file', new Blob([pdfBuf], { type: 'application/pdf' }), filename);
+
+  const mediaRes = await fetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(phoneNumberId)}/media`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${accessToken}` },
+    body: form,
+    signal: AbortSignal.timeout(20000),
+  });
+  if (!mediaRes.ok) {
+    throw new Error(`WhatsApp media upload failed (${mediaRes.status})`);
+  }
+  const mediaJson = await mediaRes.json();
+  const mediaId = mediaJson?.id;
+  if (!mediaId) {
+    throw new Error('WhatsApp media upload returned no media id');
+  }
+
+  const msgRes = await fetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(phoneNumberId)}/messages`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      messaging_product: 'whatsapp',
+      to: toWaPhone,
+      type: 'document',
+      document: {
+        id: mediaId,
+        filename,
+        caption,
+      },
+    }),
+    signal: AbortSignal.timeout(20000),
+  });
+  if (!msgRes.ok) {
+    throw new Error(`WhatsApp document send failed (${msgRes.status})`);
+  }
+  const msgJson = await msgRes.json();
+  return {
+    mediaId,
+    messageId: msgJson?.messages?.[0]?.id || null,
+  };
 }
 
 async function sendInvoiceWhatsApp(req, res) {
@@ -172,20 +221,50 @@ async function sendInvoiceWhatsApp(req, res) {
 
     const pdfBuf = buildInvoicePdfBuffer(inv);
     const invNo = String(inv.invoice_no || inv.invoice_number || id);
-    const safeNo = invNo.replace(/[^A-Za-z0-9_-]/g, '_');
-    const filename = `CyclePro_${safeNo}.pdf`;
+    const filename = getInvoicePdfFilename(inv, id);
     const shopName = inv.firm_legal_name || inv.shop_name || 'CyclePro Showroom';
     const grandTotal = Number(inv.grand_total || 0).toFixed(2);
     const paidAmt = Number(inv.paid_amount || 0).toFixed(2);
     const balAmt = Number(inv.balance_amount || 0).toFixed(2);
     const message = [
       `Thank you for shopping at *${shopName}*!`,
-      `Invoice: *${invNo}*`,
+      `Tax Invoice: *${invNo}*`,
       `Total: Rs.${grandTotal} | Paid: Rs.${paidAmt}${Number(balAmt) > 0 ? ` | Due: Rs.${balAmt}` : ''}`,
-      'Please find your invoice PDF attached/downloaded.',
+      'Please find your Tax Invoice PDF attached.',
     ].join('\n');
     const waUrl = `https://wa.me/${norm.waPhone}?text=${encodeURIComponent(message)}`;
 
+    // Priority 1: Meta WhatsApp Cloud API (direct PDF document message)
+    const cloudPhoneNumberId = String(process.env.WHATSAPP_CLOUD_PHONE_NUMBER_ID || '').trim();
+    const cloudAccessToken = String(process.env.WHATSAPP_CLOUD_ACCESS_TOKEN || '').trim();
+    if (cloudPhoneNumberId && cloudAccessToken) {
+      try {
+        const sent = await sendViaMetaCloudApi({
+          phoneNumberId: cloudPhoneNumberId,
+          accessToken: cloudAccessToken,
+          toWaPhone: norm.waPhone,
+          filename,
+          pdfBuf,
+          caption: message,
+        });
+        return res.json({
+          ok: true,
+          mode: 'CLOUD_API_SENT',
+          media_id: sent.mediaId,
+          message_id: sent.messageId,
+          normalized_mobile: norm.waPhone,
+          display_mobile: norm.display,
+          filename,
+          wa_url: waUrl,
+          message,
+          pdf_url: `/api/sales/invoices/${id}/pdf`,
+        });
+      } catch {
+        // Never leak token or raw provider payload; fall through to relay / manual fallback
+      }
+    }
+
+    // Priority 2: Custom WhatsApp relay endpoint
     const relayUrl = String(process.env.WHATSAPP_RELAY_URL || '').trim();
     const relayToken = String(process.env.WHATSAPP_RELAY_TOKEN || '').trim();
     if (relayUrl) {

@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
-import { Edit3, Eye, LayoutTemplate, MessageCircle, MessageSquare, Printer, X } from 'lucide-react';
+import { Download, Edit3, Eye, LayoutTemplate, MessageCircle, MessageSquare, Printer, X } from 'lucide-react';
 import apiClient from '../../api/client';
 import DynamicInvoiceRenderer from './DynamicInvoiceRenderer';
-import { buildSmsInvoiceUrl, shareInvoiceWhatsAppWithPdf } from '../../utils/barcodeAndWhatsapp';
+import { buildSmsInvoiceUrl, downloadStyledInvoicePdf, shareInvoiceWhatsAppWithPdf } from '../../utils/barcodeAndWhatsapp';
 
 function getSavedPrintLanguage() {
   try {
@@ -22,6 +22,7 @@ export default function InvoicePrintModal({
   initialTemplateId = null,
   isDraftPreview = false,
   onEdit = null,
+  onSaveBeforeWhatsapp = null,
 }) {
   const [templates, setTemplates] = useState([]);
   const [selectedTplId, setSelectedTplId] = useState('');
@@ -80,33 +81,73 @@ export default function InvoicePrintModal({
   }, [templates, selectedTplId, invoice]);
 
   const [whatsappNotice, setWhatsappNotice] = useState('');
+  const [whatsappBadge, setWhatsappBadge] = useState('');
   const [sharingWhatsapp, setSharingWhatsapp] = useState(false);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [waMobile, setWaMobile] = useState('');
+
+  const handleDownloadPdf = async () => {
+    setDownloadingPdf(true);
+    setWhatsappNotice('');
+    try {
+      const res = await downloadStyledInvoicePdf({
+        invoice,
+        printableElement: printRef.current,
+      });
+      if (res.ok) {
+        setWhatsappNotice(`PDF saved: ${res.filePath}`);
+        setWhatsappBadge('PDF downloaded');
+      } else {
+        setWhatsappNotice(res.error || 'Save invoice first to download PDF.');
+      }
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
 
   useEffect(() => {
     setWaMobile(String(invoice?.customer_mobile || invoice?.customer_phone || ''));
+    setWhatsappNotice('');
+    setWhatsappBadge('');
   }, [invoice?.id, invoice?.customer_mobile, invoice?.customer_phone]);
 
   if (!open || !invoice) return null;
 
+  const canSendWhatsapp = Boolean(invoice?.id || onSaveBeforeWhatsapp);
+
   const handleShareWhatsApp = async () => {
-    const resPromise = shareInvoiceWhatsAppWithPdf({
-      invoice,
-      printableElement: printRef.current,
-      mobileOverride: waMobile.trim() || null,
-    });
     setSharingWhatsapp(true);
     setWhatsappNotice('');
+    setWhatsappBadge('');
     try {
-      const res = await resPromise;
-      if (res.mode === 'RELAY_SENT') {
-        setWhatsappNotice(`Invoice PDF sent directly to WhatsApp (${res.filePath})!`);
+      let targetInvoice = invoice;
+      if (!targetInvoice?.id && isDraftPreview && onSaveBeforeWhatsapp) {
+        const saved = await onSaveBeforeWhatsapp();
+        if (!saved?.id) {
+          setWhatsappNotice('Could not save invoice yet — please complete required fields first.');
+          setWhatsappBadge('Save required');
+          return;
+        }
+        targetInvoice = saved;
+      }
+      const res = await shareInvoiceWhatsAppWithPdf({
+        invoice: targetInvoice,
+        printableElement: printRef.current,
+        mobileOverride: waMobile.trim() || null,
+      });
+      if (res.badge) setWhatsappBadge(res.badge);
+      if (res.mode === 'CLOUD_API_SENT' || res.mode === 'RELAY_SENT') {
+        setWhatsappNotice(`Sent via WhatsApp API to ${res.displayMobile || waMobile || 'customer'} (${res.filePath}).`);
+      } else if (res.mode === 'WEB_SHARE_SENT') {
+        setWhatsappNotice(`PDF shared (${res.filePath}).`);
       } else if (res.mode === 'ELECTRON_PDF' && res.filePath) {
-        setWhatsappNotice(`WhatsApp opened with bill text + PDF saved: ${res.filePath} (drag & drop to attach).`);
+        setWhatsappNotice(`PDF downloaded — attach in WhatsApp: ${res.filePath}`);
       } else if (res.mode === 'BROWSER_PDF_DOWNLOAD' && res.filePath) {
-        setWhatsappNotice(`WhatsApp opened with bill text + PDF downloaded (${res.filePath}) — attach it in WhatsApp!`);
+        setWhatsappNotice(`PDF downloaded (${res.filePath}) — attach in WhatsApp.`);
+      } else if (res.mode === 'UNSAVED_DRAFT') {
+        setWhatsappNotice(res.error);
       } else if (res.mode === 'BROWSER_PRINT') {
-        setWhatsappNotice('WhatsApp opened with bill text! Click "Print / Save PDF" to save the PDF and attach it on WhatsApp.');
+        setWhatsappNotice('WhatsApp opened — click "Print / Save PDF" to attach the PDF.');
       } else {
         setWhatsappNotice('WhatsApp opened with bill text.');
       }
@@ -287,33 +328,53 @@ export default function InvoicePrintModal({
               <LayoutTemplate className="w-3.5 h-3.5 text-[#0F3D91]" /> Customize
             </Link>
 
-            {!isDraftPreview && (
-              <>
-                <input
-                  type="tel"
-                  value={waMobile}
-                  onChange={(e) => setWaMobile(e.target.value)}
-                  placeholder="+91 98XXXXXXXX"
-                  aria-label="Customer WhatsApp mobile"
-                  className="w-32 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-[11px] font-mono text-slate-800"
-                />
-                <button
-                  type="button"
-                  disabled={sharingWhatsapp}
-                  onClick={handleShareWhatsApp}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
-                >
-                  <MessageCircle className="w-3.5 h-3.5" />
-                  {sharingWhatsapp ? 'Preparing PDF...' : 'WhatsApp (PDF + Text)'}
-                </button>
+            <>
+              <input
+                type="tel"
+                value={waMobile}
+                onChange={(e) => setWaMobile(e.target.value)}
+                placeholder="+91 98XXXXXXXX"
+                aria-label="Customer WhatsApp mobile"
+                className="w-32 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-[11px] font-mono text-slate-800"
+              />
+              <button
+                type="button"
+                disabled={sharingWhatsapp || !canSendWhatsapp}
+                title={
+                  !canSendWhatsapp
+                    ? 'Save invoice first to send PDF on WhatsApp'
+                    : isDraftPreview
+                    ? 'Saves invoice first, then sends Tax Invoice PDF on WhatsApp'
+                    : 'Send Tax Invoice PDF on WhatsApp'
+                }
+                onClick={handleShareWhatsApp}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                {sharingWhatsapp
+                  ? isDraftPreview
+                    ? 'Saving & Sending...'
+                    : 'Sending PDF...'
+                  : isDraftPreview
+                  ? 'Save & Send WhatsApp'
+                  : 'WhatsApp (PDF)'}
+              </button>
+              {whatsappBadge && (
+                <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                  whatsappBadge.includes('API') ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                }`}>
+                  {whatsappBadge}
+                </span>
+              )}
+              {!isDraftPreview && (
                 <a
                   href={buildSmsInvoiceUrl(invoice)}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 font-semibold text-white hover:bg-sky-700 cursor-pointer"
                 >
                   <MessageSquare className="w-3.5 h-3.5" /> SMS
                 </a>
-              </>
-            )}
+              )}
+            </>
             {!isDraftPreview && onEdit && invoice.status !== 'CANCELLED' && invoice.status !== 'RETURNED' && (
               <button
                 type="button"
@@ -323,6 +384,16 @@ export default function InvoicePrintModal({
                 <Edit3 className="w-3.5 h-3.5" /> {printLanguage === 'mr' ? 'बिल संपादित करा' : 'Edit Bill'}
               </button>
             )}
+            <button
+              type="button"
+              disabled={downloadingPdf || !invoice?.id}
+              onClick={handleDownloadPdf}
+              title={!invoice?.id ? 'Save invoice first to download PDF' : 'Download Classic Boxed GST A4 PDF'}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5 text-[#0F3D91]" />
+              {downloadingPdf ? 'Saving...' : 'Download PDF'}
+            </button>
             <button
               type="button"
               onClick={() => window.print()}

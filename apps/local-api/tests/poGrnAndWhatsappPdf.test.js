@@ -222,6 +222,42 @@ test('Track B: PO -> Dispatch -> GRN validation (zero stock on PO, PR=2 PC rule,
   assert.equal(replayRes.json.idempotent_replay, true);
   const stockAfterReplay = (await pool.query(`SELECT stock_qty FROM spare_parts WHERE id = $1`, [partId])).rows[0].stock_qty;
   assert.equal(Number(stockAfterReplay), 6);
+
+  // CYCLE-only supplier blocked without enable_supplier_both, allowed & upgraded with enable_supplier_both: true
+  const cycSupId = (
+    await pool.query(
+      `INSERT INTO suppliers (id, shop_id, firm_id, name, supplier_name, phone, state, supply_scope)
+       VALUES ($1,$2,$3,'Cycle Only Co','Cycle Only Co','9833445566','Maharashtra','CYCLE') RETURNING id`,
+      [crypto.randomUUID(), s1.shopId, s1.firmAId]
+    )
+  ).rows[0].id;
+  const blockedPo = await apiReq('/api/purchases/orders', {
+    method: 'POST',
+    token: s1.ownerToken,
+    firmId: s1.firmAId,
+    body: {
+      supplier_id: cycSupId,
+      scope: 'SPARE_PARTS',
+      items: [{ item_scope: 'SPARE_PARTS', spare_part_id: partId, sku: 'PED-PR-1', item_name: 'Pedal Pair', unit_code: 'PR', ordered_qty: 1, unit_rate: 120, gst_rate: 18 }],
+    },
+  });
+  assert.equal(blockedPo.status, 400);
+  assert.equal(blockedPo.json.code, 'SUPPLIER_SCOPE_MISMATCH');
+
+  const upgradedPo = await apiReq('/api/purchases/orders', {
+    method: 'POST',
+    token: s1.ownerToken,
+    firmId: s1.firmAId,
+    body: {
+      supplier_id: cycSupId,
+      scope: 'SPARE_PARTS',
+      enable_supplier_both: true,
+      items: [{ item_scope: 'SPARE_PARTS', spare_part_id: partId, sku: 'PED-PR-1', item_name: 'Pedal Pair', unit_code: 'PR', ordered_qty: 1, unit_rate: 120, gst_rate: 18 }],
+    },
+  });
+  assert.equal(upgradedPo.status, 201);
+  const newScope = (await pool.query(`SELECT supply_scope FROM suppliers WHERE id = $1`, [cycSupId])).rows[0].supply_scope;
+  assert.equal(newScope, 'BOTH');
 });
 
 test('Track C: +91 normalization, invoice PDF download, WhatsApp fallback, and firm isolation', async () => {
@@ -244,10 +280,22 @@ test('Track C: +91 normalization, invoice PDF download, WhatsApp fallback, and f
     [invId, s.shopId, s.firmAId, custId, s.ownerUserId]
   );
 
-  // PDF works for Firm A
+  // PDF works for Firm A and matches Classic Boxed GST A4 layout + CyclePro_<SAFE_NO>.pdf naming
   const pdfRes = await apiReq(`/api/sales/invoices/${invId}/pdf`, { token: s.ownerToken, firmId: s.firmAId });
   assert.equal(pdfRes.status, 200);
-  assert.ok(pdfRes.buffer.toString('utf8').startsWith('%PDF-1.4'));
+  const pdfText = pdfRes.buffer.toString('utf8');
+  assert.ok(pdfText.startsWith('%PDF-1.4'));
+  assert.ok(pdfText.includes('TAX INVOICE'));
+  assert.ok(pdfText.includes('BILL TO \\(BUYER DETAILS\\)'));
+  assert.ok(pdfText.includes('BICYCLE / E-CYCLE'));
+  assert.ok(pdfText.includes('FRAME /'));
+  assert.ok(pdfText.includes('BATTERY /'));
+  assert.ok(pdfText.includes('TAXABLE'));
+  assert.ok(pdfText.includes('HSN SUMMARY'));
+  assert.ok(pdfText.includes('GRAND TOTAL'));
+  assert.ok(pdfText.includes('AMOUNT CHARGEABLE \\(IN WORDS\\)'));
+  assert.ok(pdfText.includes('Paid / Received'));
+  assert.ok(pdfText.includes('Due'));
 
   // Cross-firm blocked for Firm B (404)
   const firmBToken = jwt.sign({ user_id: s.ownerUserId, owner_id: s.ownerId, shop_id: s.shopId, firm_id: s.firmBId, role: 'OWNER' }, JWT_SECRET, { expiresIn: '1h' });
@@ -263,7 +311,7 @@ test('Track C: +91 normalization, invoice PDF download, WhatsApp fallback, and f
   });
   assert.equal(badMob.status, 400);
 
-  // Valid +91 mobile returns fallback payload cleanly
+  // Valid +91 mobile returns fallback payload cleanly with CyclePro_<INV_NO>.pdf naming
   const waOk = await apiReq(`/api/sales/invoices/${invId}/send-whatsapp`, {
     method: 'POST',
     token: s.ownerToken,
@@ -272,7 +320,12 @@ test('Track C: +91 normalization, invoice PDF download, WhatsApp fallback, and f
   });
   assert.equal(waOk.status, 200);
   assert.equal(waOk.json.ok, true);
+  assert.equal(waOk.json.filename, 'CyclePro_INV-TC-001.pdf');
   assert.equal(waOk.json.normalized_mobile, '919876543210');
   assert.ok(waOk.json.wa_url.startsWith('https://wa.me/919876543210?text='));
   assert.equal(waOk.json.pdf_url, `/api/sales/invoices/${invId}/pdf`);
+
+  // Verify RET/26-27/0001 -> CyclePro_RET_26-27_0001.pdf
+  const { getInvoicePdfFilename } = require('../src/utils/invoicePdfGenerator');
+  assert.equal(getInvoicePdfFilename({ invoice_no: 'RET/26-27/0001' }), 'CyclePro_RET_26-27_0001.pdf');
 });
