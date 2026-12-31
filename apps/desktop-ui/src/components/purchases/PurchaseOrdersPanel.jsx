@@ -1,15 +1,19 @@
 import { Component, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Bike,
   CheckCircle2,
   ClipboardCopy,
   Lock,
   Mail,
   MessageCircle,
   PackageCheck,
+  Pencil,
   Plus,
   Trash2,
+  Truck,
   X,
+  Zap,
 } from 'lucide-react';
 import apiClient from '../../api/client';
 
@@ -57,30 +61,79 @@ function makeIdempKey(prefix = 'po-grn') {
 }
 
 function emptyPoItem(scope = 'SPARE_PARTS') {
+  const isCycle = scope === 'CYCLE';
   return {
-    item_scope: scope === 'CYCLE' ? 'CYCLE' : 'SPARE_PARTS',
+    id: null,
+    item_scope: isCycle ? 'CYCLE' : 'SPARE_PARTS',
     spare_part_id: '',
+    variant_id: '',
     sku: '',
     item_name: '',
-    hsn_code: scope === 'CYCLE' ? '87120010' : '87149990',
+    hsn_code: isCycle ? '87120010' : '87149990',
     unit_code: 'PC',
     ordered_qty: '1',
     unit_rate: '',
-    gst_rate: scope === 'CYCLE' ? '5' : '18',
+    gst_rate: isCycle ? '5' : '18',
     selling_price: '',
   };
 }
 
-export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [], activeFirm = null, onGrnPosted }) {
+function emptyTransport() {
+  return {
+    transporter_name: '',
+    gr_rr_gcn_no: '',
+    gr_rr_date: new Date().toISOString().slice(0, 10),
+    booking_id: '',
+    origin_city: '',
+    destination_city: '',
+    vehicle_no: '',
+    pvt_marka: '',
+    nag_packages: '',
+    charged_weight: '',
+    dimensions_lbh: '',
+    transit_risk: 'Carrier Risk',
+    freight_mode: 'TO_PAY',
+    freight_amount: '',
+    pod_status: 'PENDING',
+    pod_date: '',
+  };
+}
+
+function formatVariantLabel(v) {
+  if (!v) return '';
+  const parts = [v.brand_name, v.model_name].filter(Boolean).join(' ').trim();
+  const spec = [v.size, v.color].filter(Boolean).join(' · ');
+  const sku = v.sku_code ? ` [${v.sku_code}]` : '';
+  return `${parts || 'Cycle'}${spec ? ` — ${spec}` : ''}${sku}`;
+}
+
+function resizeUnits(existingUnits, targetCount) {
+  const count = Math.max(0, Number.isInteger(targetCount) ? targetCount : 0);
+  const next = Array.isArray(existingUnits) ? existingUnits.slice(0, count) : [];
+  while (next.length < count) {
+    next.push({ frame_number: '', battery_no: '', charger_no: '', motor_no: '' });
+  }
+  return next;
+}
+
+export default function PurchaseOrdersPanel({
+  suppliers = [],
+  spareCatalog = [],
+  variants = [],
+  activeFirm = null,
+  onGrnPosted,
+}) {
   const safeSuppliers = Array.isArray(suppliers) ? suppliers : [];
   const safeCatalog = Array.isArray(spareCatalog) ? spareCatalog : [];
+  const safeVariants = Array.isArray(variants) ? variants : [];
 
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState({ type: '', text: '' });
 
-  // Create PO form
+  // Create / Edit PO form
   const [showForm, setShowForm] = useState(false);
+  const [editingPoId, setEditingPoId] = useState(null);
   const [saving, setSaving] = useState(false);
   const [enableBothForPo, setEnableBothForPo] = useState(true);
   const [poForm, setPoForm] = useState({
@@ -98,8 +151,10 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
   const [receivePo, setReceivePo] = useState(null);
   const [receiveLines, setReceiveLines] = useState([]);
   const [receiveInvNo, setReceiveInvNo] = useState('');
+  const [receiveInvDate, setReceiveInvDate] = useState(new Date().toISOString().slice(0, 10));
   const [receiveNotes, setReceiveNotes] = useState('');
   const [receiveKey, setReceiveKey] = useState('');
+  const [receiveTransport, setReceiveTransport] = useState(emptyTransport());
   const [enableBothForGrn, setEnableBothForGrn] = useState(true);
   const [receiving, setReceiving] = useState(false);
 
@@ -131,6 +186,55 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
       !['SPARE_PARTS', 'BOTH'].includes(String(selectedPoSupplier.supply_scope || 'CYCLE').toUpperCase())
   );
 
+  function resetNewPoForm(scope = 'SPARE_PARTS') {
+    setEditingPoId(null);
+    const firstSup = safeSuppliers[0] || null;
+    setPoForm({
+      supplier_id: firstSup?.id || '',
+      scope,
+      status: 'DRAFT',
+      gst_mode: 'REGULAR',
+      supplier_phone: firstSup?.phone || '',
+      supplier_email: firstSup?.email || '',
+      notes: '',
+      items: [emptyPoItem(scope)],
+    });
+    setEnableBothForPo(true);
+  }
+
+  function openEditPo(po) {
+    setEditingPoId(po.id);
+    const poItems = Array.isArray(po.items) && po.items.length > 0 ? po.items : [emptyPoItem(po.scope)];
+    setPoForm({
+      supplier_id: po.supplier_id || '',
+      scope: po.scope || 'SPARE_PARTS',
+      status: po.status || 'DRAFT',
+      gst_mode: po.gst_mode || 'REGULAR',
+      supplier_phone: po.supplier_phone || '',
+      supplier_email: po.supplier_email || '',
+      notes: po.notes || '',
+      items: poItems.map((it) => ({
+        id: it.id || null,
+        item_scope: it.item_scope || (po.scope === 'CYCLE' ? 'CYCLE' : 'SPARE_PARTS'),
+        spare_part_id: it.spare_part_id || '',
+        variant_id: it.variant_id || '',
+        sku: it.sku || '',
+        item_name: it.item_name || '',
+        hsn_code: it.hsn_code || (it.item_scope === 'CYCLE' ? '87120010' : '87149990'),
+        unit_code: it.unit_code || 'PC',
+        ordered_qty: String(it.ordered_qty ?? 1),
+        unit_rate: it.unit_rate !== undefined && it.unit_rate !== null ? String(it.unit_rate) : '',
+        gst_rate: String(it.gst_rate ?? (it.item_scope === 'CYCLE' ? 5 : 18)),
+        selling_price: it.selling_price !== undefined && it.selling_price !== null ? String(it.selling_price) : '',
+        received_qty: Number(it.received_qty || 0),
+        damaged_qty: Number(it.damaged_qty || 0),
+      })),
+    });
+    setEnableBothForPo(true);
+    setShowForm(true);
+    setNotice({ type: '', text: '' });
+  }
+
   function handleSupplierChange(supplierId) {
     const sup = safeSuppliers.find((s) => s.id === supplierId);
     setPoForm((prev) => ({
@@ -139,6 +243,21 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
       supplier_phone: sup?.phone || '',
       supplier_email: sup?.email || '',
     }));
+  }
+
+  function handlePoScopeChange(nextScope) {
+    setPoForm((prev) => {
+      const nextItems = prev.items.map((it) => {
+        if (nextScope === 'CYCLE' && !it.spare_part_id && !it.item_name && !it.sku) {
+          return { ...it, item_scope: 'CYCLE', hsn_code: '87120010', gst_rate: '5', unit_code: 'PC' };
+        }
+        if (nextScope === 'SPARE_PARTS' && !it.variant_id && !it.item_name && !it.sku) {
+          return { ...it, item_scope: 'SPARE_PARTS', hsn_code: '87149990', gst_rate: '18' };
+        }
+        return it;
+      });
+      return { ...prev, scope: nextScope, items: nextItems };
+    });
   }
 
   function updatePoItem(idx, patch) {
@@ -157,20 +276,30 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
         ...poForm,
         enable_supplier_both: poSupplierNeedsUpgrade ? enableBothForPo : false,
         items: poForm.items.map((it) => ({
-          ...it,
+          id: it.id || undefined,
+          item_scope: it.item_scope,
+          spare_part_id: it.item_scope === 'SPARE_PARTS' ? it.spare_part_id || null : null,
+          variant_id: it.item_scope === 'CYCLE' ? it.variant_id || null : null,
+          sku: String(it.sku || '').trim() || null,
+          item_name: String(it.item_name || '').trim(),
+          hsn_code: String(it.hsn_code || '').trim() || undefined,
+          unit_code: it.unit_code || 'PC',
           ordered_qty: Number(it.ordered_qty),
           unit_rate: Number(it.unit_rate || 0),
           gst_rate: Number(it.gst_rate || 0),
           selling_price: Number(it.selling_price || 0),
         })),
       };
-      const { data } = await apiClient.post('/purchases/orders', payload);
+      const { data } = editingPoId
+        ? await apiClient.patch(`/purchases/orders/${editingPoId}`, payload)
+        : await apiClient.post('/purchases/orders', payload);
+      const savedPo = data?.purchase_order;
       setNotice({
         type: 'success',
-        text: `PO ${data?.purchase_order?.po_no || ''} saved (${data?.purchase_order?.status || 'DRAFT'}). No stock changed until GRN validation.`,
+        text: `PO ${savedPo?.po_no || ''} ${editingPoId ? 'updated' : 'saved'} (${savedPo?.status || 'DRAFT'}) — Total ₹${Number(savedPo?.total_amount || 0).toFixed(2)}. No stock changed until GRN validation.`,
       });
       setShowForm(false);
-      setPoForm((prev) => ({ ...prev, notes: '', items: [emptyPoItem(prev.scope)] }));
+      resetNewPoForm(poForm.scope);
       await loadOrders();
       if (poSupplierNeedsUpgrade && enableBothForPo && onGrnPosted) onGrnPosted();
     } catch (err) {
@@ -212,7 +341,7 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
       `PO: ${po.po_no} | Supplier: ${po.supplier_name}`,
       ...(Array.isArray(po.items) ? po.items : []).map(
         (it, i) =>
-          `${i + 1}. ${it.item_name}${it.sku ? ` [${it.sku}]` : ''} - ${it.ordered_qty} ${it.unit_code}${it.unit_code === 'PR' ? ` (${it.ordered_qty * 2} PC)` : ''} @ Rs.${it.unit_rate} (GST ${it.gst_rate}%)`
+          `${i + 1}. ${it.item_name}${it.sku ? ` [${it.sku}]` : ''} - ${it.ordered_qty} ${it.unit_code}${it.unit_code === 'PR' ? ` (${it.ordered_qty * 2} PC)` : ''} @ Rs.${Number(it.unit_rate || 0).toFixed(2)} (GST ${Number(it.gst_rate || 0)}%)`
       ),
       `Total: Rs.${Number(po.total_amount || 0).toFixed(2)}`,
     ];
@@ -226,22 +355,34 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
 
   function openReceiveModal(po) {
     const items = Array.isArray(po?.items) ? po.items : [];
+    const invSuffix = po?.status === 'PARTIAL' ? `GRN-${String(Date.now()).slice(-4)}` : 'GRN';
     setReceivePo(po);
-    setReceiveInvNo(`${po?.po_no || 'PO'}-INV`);
+    setReceiveInvNo(`${po?.po_no || 'PO'}-${invSuffix}`);
+    setReceiveInvDate(new Date().toISOString().slice(0, 10));
     setReceiveNotes('');
     setReceiveKey(makeIdempKey('po-grn'));
+    setReceiveTransport(emptyTransport());
     setEnableBothForGrn(true);
     setReceiveLines(
       items.map((it) => {
         const ordered = Number(it.ordered_qty || 0);
         const already = Number(it.received_qty || 0) + Number(it.damaged_qty || 0);
         const remaining = Math.max(0, ordered - already);
+        const matchedVariant = it.variant_id ? safeVariants.find((v) => v.id === it.variant_id) : null;
+        const defaultSell =
+          Number(it.selling_price || 0) > 0
+            ? String(it.selling_price)
+            : matchedVariant
+              ? String(matchedVariant.default_selling_price || matchedVariant.mrp || '')
+              : '';
         return {
           po_item_id: it.id,
           item_name: it.item_name || 'Item',
-          item_scope: it.item_scope || 'SPARE_PARTS',
+          item_scope: it.item_scope || (po.scope === 'CYCLE' ? 'CYCLE' : 'SPARE_PARTS'),
           spare_part_id: it.spare_part_id || '',
-          sku: it.sku || '',
+          variant_id: it.variant_id || '',
+          sku: it.sku || matchedVariant?.sku_code || '',
+          hsn_code: it.hsn_code || matchedVariant?.hsn_code || (it.item_scope === 'CYCLE' ? '87120010' : '87149990'),
           unit_code: it.unit_code || 'PC',
           ordered_qty: ordered,
           already_received: Number(it.received_qty || 0),
@@ -249,9 +390,42 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
           received_qty: String(remaining),
           damaged_qty: '0',
           unit_rate: String(it.unit_rate ?? 0),
-          gst_rate: String(it.gst_rate ?? 0),
-          selling_price: String(it.selling_price ?? 0),
+          gst_rate: String(it.gst_rate ?? (it.item_scope === 'CYCLE' ? 5 : 18)),
+          selling_price: defaultSell,
+          mrp: matchedVariant?.mrp ? String(matchedVariant.mrp) : '',
+          transport_cost_per_unit: '0',
+          fitting_cost_per_unit: '0',
+          accessories_cost_per_unit: '0',
+          units: it.item_scope === 'CYCLE' || po.scope === 'CYCLE' ? resizeUnits([], remaining) : [],
         };
+      })
+    );
+  }
+
+  function updateReceiveLine(idx, patch) {
+    setReceiveLines((prev) =>
+      prev.map((row, i) => {
+        if (i !== idx) return row;
+        const next = { ...row, ...patch };
+        if (next.item_scope === 'CYCLE' && patch.received_qty !== undefined) {
+          const qty = Number(patch.received_qty);
+          if (Number.isInteger(qty) && qty >= 0 && qty <= 200) {
+            next.units = resizeUnits(row.units, qty);
+          }
+        }
+        return next;
+      })
+    );
+  }
+
+  function updateReceiveUnit(lineIdx, unitIdx, field, value) {
+    setReceiveLines((prev) =>
+      prev.map((row, i) => {
+        if (i !== lineIdx) return row;
+        const units = (Array.isArray(row.units) ? row.units : []).map((u, ui) =>
+          ui === unitIdx ? { ...u, [field]: value } : u
+        );
+        return { ...row, units };
       })
     );
   }
@@ -260,9 +434,24 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
   const grnNeedsSpareScope = receiveLines.some(
     (l) => l.item_scope === 'SPARE_PARTS' && Number(l.received_qty || 0) > 0
   );
+  const grnHasCycleReceipt = receiveLines.some(
+    (l) => l.item_scope === 'CYCLE' && Number(l.received_qty || 0) > 0
+  );
   const grnSupplierNeedsUpgrade = Boolean(
     receivePo && grnNeedsSpareScope && !['SPARE_PARTS', 'BOTH'].includes(grnSupplierScope)
   );
+
+  const frameCounts = useMemo(() => {
+    const counts = new Map();
+    for (const l of receiveLines) {
+      if (l.item_scope !== 'CYCLE') continue;
+      for (const u of Array.isArray(l.units) ? l.units : []) {
+        const fn = String(u?.frame_number || '').trim().toUpperCase();
+        if (fn) counts.set(fn, (counts.get(fn) || 0) + 1);
+      }
+    }
+    return counts;
+  }, [receiveLines]);
 
   const lineValidationErrors = useMemo(() => {
     return receiveLines.map((l) => {
@@ -271,16 +460,33 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
       const dmg = Number(l.damaged_qty);
       const rate = Number(l.unit_rate);
       const gst = Number(l.gst_rate);
+      const sell = Number(l.selling_price || 0);
       if (!Number.isInteger(rec) || rec < 0) errs.push('Received qty must be integer >= 0');
       if (!Number.isInteger(dmg) || dmg < 0) errs.push('Damaged qty must be integer >= 0');
       if (!Number.isFinite(rate) || rate < 0) errs.push('Rate must be >= 0');
       if (!Number.isFinite(gst) || gst < 0 || gst > 100) errs.push('GST % must be 0-100');
+      if (!Number.isFinite(sell) || sell < 0) errs.push('Selling price must be >= 0');
       if (l.item_scope === 'SPARE_PARTS' && rec > 0 && !l.spare_part_id && !String(l.sku || '').trim()) {
         errs.push('Select a Spare Part or enter SKU');
       }
+      if (l.item_scope === 'CYCLE' && rec > 0) {
+        if (!l.variant_id) errs.push('Select a Cycle Variant');
+        const units = Array.isArray(l.units) ? l.units : [];
+        if (units.length !== rec) {
+          errs.push(`Enter ${rec} Frame / Chassis No.`);
+        } else {
+          const missing = units.filter((u) => !String(u?.frame_number || '').trim()).length;
+          if (missing > 0) errs.push(`${missing} Frame / Chassis No. missing`);
+          const dupes = units.filter((u) => {
+            const fn = String(u?.frame_number || '').trim().toUpperCase();
+            return fn && (frameCounts.get(fn) || 0) > 1;
+          });
+          if (dupes.length > 0) errs.push('Duplicate Frame / Chassis No. in GRN');
+        }
+      }
       return errs;
     });
-  }, [receiveLines]);
+  }, [receiveLines, frameCounts]);
 
   const hasGrnErrors =
     lineValidationErrors.some((e) => e.length > 0) ||
@@ -293,28 +499,51 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
     setReceiving(true);
     setNotice({ type: '', text: '' });
     try {
-      const { data } = await apiClient.post(`/purchases/orders/${receivePo.id}/receive`, {
+      const payload = {
         idempotency_key: receiveKey,
         invoice_number: receiveInvNo,
+        invoice_date: receiveInvDate,
         notes: receiveNotes,
         enable_supplier_both: grnSupplierNeedsUpgrade ? enableBothForGrn : false,
-        items: receiveLines.map((l) => ({
-          po_item_id: l.po_item_id,
-          spare_part_id: l.spare_part_id || null,
-          sku: String(l.sku || '').trim() || null,
-          unit_code: l.unit_code,
-          received_qty: Number(l.received_qty || 0),
-          damaged_qty: Number(l.damaged_qty || 0),
-          unit_rate: Number(l.unit_rate || 0),
-          gst_rate: Number(l.gst_rate || 0),
-          selling_price: Number(l.selling_price || 0),
-        })),
-      });
+        items: receiveLines.map((l) => {
+          const base = {
+            po_item_id: l.po_item_id,
+            spare_part_id: l.spare_part_id || null,
+            variant_id: l.variant_id || null,
+            sku: String(l.sku || '').trim() || null,
+            hsn_code: l.hsn_code || null,
+            unit_code: l.unit_code,
+            received_qty: Number(l.received_qty || 0),
+            damaged_qty: Number(l.damaged_qty || 0),
+            unit_rate: Number(l.unit_rate || 0),
+            gst_rate: Number(l.gst_rate || 0),
+            selling_price: Number(l.selling_price || 0),
+          };
+          if (l.item_scope === 'CYCLE' && Number(l.received_qty || 0) > 0) {
+            base.mrp = l.mrp !== '' ? Number(l.mrp) : undefined;
+            base.transport_cost_per_unit = Number(l.transport_cost_per_unit || 0);
+            base.fitting_cost_per_unit = Number(l.fitting_cost_per_unit || 0);
+            base.accessories_cost_per_unit = Number(l.accessories_cost_per_unit || 0);
+            base.units = (Array.isArray(l.units) ? l.units : []).map((u) => ({
+              frame_number: String(u.frame_number || '').trim().toUpperCase(),
+              battery_no: String(u.battery_no || '').trim() || undefined,
+              charger_no: String(u.charger_no || '').trim() || undefined,
+              motor_no: String(u.motor_no || '').trim() || undefined,
+            }));
+          }
+          return base;
+        }),
+      };
+      if (grnHasCycleReceipt) {
+        payload.transport = receiveTransport;
+      }
+      const { data } = await apiClient.post(`/purchases/orders/${receivePo.id}/receive`, payload);
+      const cycleCount = Array.isArray(data.cycle_units) ? data.cycle_units.length : 0;
       setNotice({
         type: 'success',
         text: data.idempotent_replay
           ? `GRN already processed for PO ${receivePo.po_no} (idempotent replay, no duplicate stock added).`
-          : `GRN posted for PO ${receivePo.po_no} — status is now ${data.po?.status}. Stock updated!`,
+          : `GRN posted for PO ${receivePo.po_no} — status ${data.po?.status}${cycleCount > 0 ? `, ${cycleCount} cycle(s) added as AVAILABLE in Stock & Frame No.` : ''}.`,
       });
       setReceivePo(null);
       await loadOrders();
@@ -347,10 +576,13 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
         <button
           type="button"
           onClick={() => {
-            if (!showForm && !poForm.supplier_id && safeSuppliers[0]) {
-              handleSupplierChange(safeSuppliers[0].id);
+            if (showForm) {
+              setShowForm(false);
+              setEditingPoId(null);
+            } else {
+              resetNewPoForm('SPARE_PARTS');
+              setShowForm(true);
             }
-            setShowForm((v) => !v);
           }}
           className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
         >
@@ -373,14 +605,25 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
 
       {showForm && (
         <form onSubmit={handleSavePo} className="bg-white border border-slate-200 rounded-xl p-4 space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-6 gap-3">
+          <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+            <h3 className="text-xs font-bold text-slate-900">
+              {editingPoId ? 'Edit Purchase Order' : 'Create Purchase Order'}
+            </h3>
+            {editingPoId && (
+              <span className="text-[10px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-0.5">
+                Editing existing PO — totals recalculate on save
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-7 gap-3">
             <div className="lg:col-span-2">
               <label className="block text-[11px] font-semibold text-slate-600 mb-1">Supplier *</label>
               <select
                 required
+                disabled={Boolean(editingPoId)}
                 value={poForm.supplier_id}
                 onChange={(e) => handleSupplierChange(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs disabled:bg-slate-100"
               >
                 <option value="">Select Supplier</option>
                 {safeSuppliers.map((s) => (
@@ -394,12 +637,24 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
               <label className="block text-[11px] font-semibold text-slate-600 mb-1">Scope</label>
               <select
                 value={poForm.scope}
-                onChange={(e) => setPoForm({ ...poForm, scope: e.target.value })}
+                onChange={(e) => handlePoScopeChange(e.target.value)}
                 className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
               >
                 <option value="SPARE_PARTS">Spare Part</option>
                 <option value="CYCLE">Cycle</option>
                 <option value="BOTH">Both</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">GST Mode</label>
+              <select
+                value={poForm.gst_mode}
+                onChange={(e) => setPoForm({ ...poForm, gst_mode: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+              >
+                <option value="REGULAR">REGULAR</option>
+                <option value="COMPOSITION">COMPOSITION</option>
+                <option value="NON_GST">NON_GST</option>
               </select>
             </div>
             <div>
@@ -411,6 +666,7 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
               >
                 <option value="DRAFT">DRAFT</option>
                 <option value="SENT">SENT</option>
+                {editingPoId && poForm.status === 'PARTIAL' && <option value="PARTIAL">PARTIAL</option>}
               </select>
             </div>
             <div>
@@ -455,117 +711,179 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
           )}
 
           <div className="space-y-2">
-            {poForm.items.map((it, idx) => (
-              <div key={idx} className="grid grid-cols-2 md:grid-cols-12 gap-2 items-end border border-slate-200 rounded-lg p-2.5 bg-slate-50/50">
-                <div className="col-span-2 md:col-span-2">
-                  <label className="block text-[10px] font-semibold text-slate-500">Item Type</label>
-                  <select
-                    value={it.item_scope}
-                    onChange={(e) => updatePoItem(idx, { item_scope: e.target.value })}
-                    className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
-                  >
-                    <option value="SPARE_PARTS">Spare Part</option>
-                    <option value="CYCLE">Cycle</option>
-                  </select>
-                </div>
-                <div className="col-span-2 md:col-span-2">
-                  <label className="block text-[10px] font-semibold text-slate-500">SKU</label>
-                  <input
-                    list="po-spare-skus"
-                    value={it.sku}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      const match = safeCatalog.find((p) => String(p.sku || '').toLowerCase() === val.toLowerCase());
-                      updatePoItem(
-                        idx,
-                        match
-                          ? {
-                              sku: match.sku,
-                              spare_part_id: match.id,
-                              item_name: match.name,
-                              unit_code: match.unit_code || 'PC',
-                              unit_rate: String(match.purchase_price ?? ''),
-                              selling_price: String(match.selling_price ?? ''),
-                              gst_rate: String(match.gst_rate ?? 18),
-                              hsn_code: match.hsn_code || '87149990',
-                            }
-                          : { sku: val, spare_part_id: '' }
-                      );
-                    }}
-                    placeholder="SKU"
-                    className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
-                  />
-                </div>
-                <div className="col-span-2 md:col-span-3">
-                  <label className="block text-[10px] font-semibold text-slate-500">Item Name *</label>
-                  <input
-                    required
-                    value={it.item_name}
-                    onChange={(e) => updatePoItem(idx, { item_name: e.target.value })}
-                    placeholder="Part / Cycle name"
-                    className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
-                  />
-                </div>
-                <div className="md:col-span-1">
-                  <label className="block text-[10px] font-semibold text-slate-500">Unit</label>
-                  <select
-                    value={it.unit_code}
-                    onChange={(e) => updatePoItem(idx, { unit_code: e.target.value })}
-                    className="w-full rounded border border-slate-300 bg-white px-1.5 py-1 text-xs"
-                  >
-                    {UNIT_OPTIONS.map((u) => (
-                      <option key={u} value={u}>{u}</option>
-                    ))}
-                  </select>
-                </div>
-                <div className="md:col-span-1">
-                  <label className="block text-[10px] font-semibold text-slate-500">
-                    {it.unit_code === 'PR' ? `Qty (${Number(it.ordered_qty || 0) * 2} PC)` : 'Qty *'}
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
-                    required
-                    value={it.ordered_qty}
-                    onChange={(e) => updatePoItem(idx, { ordered_qty: e.target.value })}
-                    className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
-                  />
-                </div>
-                <div className="md:col-span-1">
-                  <label className="block text-[10px] font-semibold text-slate-500">Rate ₹</label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    value={it.unit_rate}
-                    onChange={(e) => updatePoItem(idx, { unit_rate: e.target.value })}
-                    className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
-                  />
-                </div>
-                <div className="md:col-span-1">
-                  <label className="block text-[10px] font-semibold text-slate-500">GST %</label>
-                  <input
-                    type="number"
-                    min="0"
-                    max="100"
-                    value={it.gst_rate}
-                    onChange={(e) => updatePoItem(idx, { gst_rate: e.target.value })}
-                    className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
-                  />
-                </div>
-                <div className="md:col-span-1 flex justify-end">
-                  {poForm.items.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => setPoForm((p) => ({ ...p, items: p.items.filter((_, i) => i !== idx) }))}
-                      className="p-1.5 rounded text-rose-600 hover:bg-rose-50 cursor-pointer"
+            {poForm.items.map((it, idx) => {
+              const lineSub = Number(it.ordered_qty || 0) * Number(it.unit_rate || 0);
+              const lineGst = poForm.gst_mode === 'REGULAR' ? (lineSub * Number(it.gst_rate || 0)) / 100 : 0;
+              return (
+                <div key={it.id || idx} className="grid grid-cols-2 md:grid-cols-12 gap-2 items-end border border-slate-200 rounded-lg p-2.5 bg-slate-50/50">
+                  <div className="col-span-2 md:col-span-2">
+                    <label className="block text-[10px] font-semibold text-slate-500">Item Type</label>
+                    <select
+                      value={it.item_scope}
+                      onChange={(e) => {
+                        const nextType = e.target.value;
+                        updatePoItem(idx, {
+                          item_scope: nextType,
+                          variant_id: nextType === 'CYCLE' ? it.variant_id : '',
+                          spare_part_id: nextType === 'SPARE_PARTS' ? it.spare_part_id : '',
+                          hsn_code: nextType === 'CYCLE' ? '87120010' : '87149990',
+                          gst_rate: nextType === 'CYCLE' ? '5' : '18',
+                          unit_code: nextType === 'CYCLE' ? 'PC' : it.unit_code || 'PC',
+                        });
+                      }}
+                      className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                      <option value="SPARE_PARTS">Spare Part</option>
+                      <option value="CYCLE">Cycle</option>
+                    </select>
+                  </div>
+
+                  {it.item_scope === 'CYCLE' ? (
+                    <div className="col-span-2 md:col-span-4">
+                      <label className="block text-[10px] font-semibold text-slate-500">Cycle Variant / Model *</label>
+                      <select
+                        value={it.variant_id || ''}
+                        onChange={(e) => {
+                          const v = safeVariants.find((item) => item.id === e.target.value);
+                          if (v) {
+                            updatePoItem(idx, {
+                              variant_id: v.id,
+                              sku: v.sku_code || '',
+                              item_name: formatVariantLabel(v),
+                              hsn_code: v.hsn_code || (v.is_electric ? '87116010' : '87120010'),
+                              gst_rate: String(v.gst_rate ?? 5),
+                              selling_price: String(v.default_selling_price || v.mrp || ''),
+                            });
+                          } else {
+                            updatePoItem(idx, { variant_id: '' });
+                          }
+                        }}
+                        className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs mb-1"
+                      >
+                        <option value="">-- Select Cycle Variant --</option>
+                        {safeVariants.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {formatVariantLabel(v)}{v.is_electric ? ' (E-Cycle)' : ''}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        required
+                        value={it.item_name}
+                        onChange={(e) => updatePoItem(idx, { item_name: e.target.value })}
+                        placeholder="Cycle Model / Variant name"
+                        className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                      />
+                    </div>
+                  ) : (
+                    <>
+                      <div className="col-span-2 md:col-span-2">
+                        <label className="block text-[10px] font-semibold text-slate-500">SKU</label>
+                        <input
+                          list="po-spare-skus"
+                          value={it.sku}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            const match = safeCatalog.find((p) => String(p.sku || '').toLowerCase() === val.toLowerCase());
+                            updatePoItem(
+                              idx,
+                              match
+                                ? {
+                                    sku: match.sku,
+                                    spare_part_id: match.id,
+                                    item_name: match.name,
+                                    unit_code: match.unit_code || 'PC',
+                                    unit_rate: String(match.purchase_price ?? ''),
+                                    selling_price: String(match.selling_price ?? ''),
+                                    gst_rate: String(match.gst_rate ?? 18),
+                                    hsn_code: match.hsn_code || '87149990',
+                                  }
+                                : { sku: val, spare_part_id: '' }
+                            );
+                          }}
+                          placeholder="SKU"
+                          className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                        />
+                      </div>
+                      <div className="col-span-2 md:col-span-2">
+                        <label className="block text-[10px] font-semibold text-slate-500">Item Name *</label>
+                        <input
+                          required
+                          value={it.item_name}
+                          onChange={(e) => updatePoItem(idx, { item_name: e.target.value })}
+                          placeholder="Part name"
+                          className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                        />
+                      </div>
+                    </>
                   )}
+
+                  <div className="md:col-span-1">
+                    <label className="block text-[10px] font-semibold text-slate-500">Unit</label>
+                    <select
+                      value={it.unit_code}
+                      onChange={(e) => updatePoItem(idx, { unit_code: e.target.value })}
+                      className="w-full rounded border border-slate-300 bg-white px-1.5 py-1 text-xs"
+                    >
+                      {(it.item_scope === 'CYCLE' ? ['PC'] : UNIT_OPTIONS).map((u) => (
+                        <option key={u} value={u}>{u}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="md:col-span-1">
+                    <label className="block text-[10px] font-semibold text-slate-500">
+                      {it.unit_code === 'PR' ? `Qty (${Number(it.ordered_qty || 0) * 2} PC)` : 'Qty *'}
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      required
+                      value={it.ordered_qty}
+                      onChange={(e) => updatePoItem(idx, { ordered_qty: e.target.value })}
+                      className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                    />
+                  </div>
+                  <div className="md:col-span-2">
+                    <label className="block text-[10px] font-semibold text-slate-500">Rate ₹ (Purchase)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={it.unit_rate}
+                      onChange={(e) => updatePoItem(idx, { unit_rate: e.target.value })}
+                      placeholder="0.00"
+                      className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                    />
+                  </div>
+                  <div className="md:col-span-1">
+                    <label className="block text-[10px] font-semibold text-slate-500">GST %</label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      step="0.01"
+                      value={it.gst_rate}
+                      onChange={(e) => updatePoItem(idx, { gst_rate: e.target.value })}
+                      className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                    />
+                  </div>
+                  <div className="md:col-span-1 flex items-center justify-between gap-1">
+                    <span className="text-[10px] font-semibold text-slate-700 whitespace-nowrap">
+                      ₹{(lineSub + lineGst).toFixed(0)}
+                    </span>
+                    {poForm.items.length > 1 && !(Number(it.received_qty || 0) > 0 || Number(it.damaged_qty || 0) > 0) && (
+                      <button
+                        type="button"
+                        onClick={() => setPoForm((p) => ({ ...p, items: p.items.filter((_, i) => i !== idx) }))}
+                        className="p-1.5 rounded text-rose-600 hover:bg-rose-50 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
             <datalist id="po-spare-skus">
               {safeCatalog.map((sp) => (
                 <option key={sp.id} value={sp.sku}>{`${sp.name} (${sp.unit_code || 'PC'}, Stock: ${sp.stock_qty ?? 0})`}</option>
@@ -596,7 +914,7 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
                 disabled={saving || (poSupplierNeedsUpgrade && !enableBothForPo)}
                 className="rounded-lg bg-[#0F3D91] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#0c3176] disabled:opacity-50 cursor-pointer"
               >
-                {saving ? 'Saving...' : `Save PO (${poForm.status})`}
+                {saving ? 'Saving...' : editingPoId ? 'Update PO' : `Save PO (${poForm.status})`}
               </button>
             </div>
           </div>
@@ -626,14 +944,18 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
             {orders.map((po) => {
               const logs = Array.isArray(po.dispatch_logs) ? po.dispatch_logs : [];
               const lastLog = logs[logs.length - 1];
+              const poItems = Array.isArray(po.items) ? po.items : [];
               return (
                 <tr key={po.id} className="hover:bg-slate-50/70">
-                  <td className="px-3 py-2 font-mono font-semibold text-slate-900">{po.po_no}</td>
+                  <td className="px-3 py-2 font-mono font-semibold text-slate-900">
+                    <div>{po.po_no}</div>
+                    <div className="text-[10px] font-sans font-semibold text-slate-500">{po.scope || 'BOTH'}</div>
+                  </td>
                   <td className="px-3 py-2">
                     <div className="font-semibold text-slate-800">{po.supplier_name}</div>
                     <div className="text-[10px] text-slate-500">{po.supplier_phone || '-'} · {po.supplier_email || '-'} · {po.supplier_supply_scope || 'CYCLE'}</div>
                   </td>
-                  <td className="px-3 py-2 text-slate-700">{(Array.isArray(po.items) ? po.items : []).length} line(s)</td>
+                  <td className="px-3 py-2 text-slate-700">{poItems.length} line(s)</td>
                   <td className="px-3 py-2 font-semibold text-slate-900">₹{Number(po.total_amount || 0).toFixed(2)}</td>
                   <td className="px-3 py-2">
                     <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
@@ -650,6 +972,16 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
                   </td>
                   <td className="px-3 py-2">
                     <div className="flex items-center justify-end gap-1.5">
+                      {['DRAFT', 'SENT', 'PARTIAL'].includes(po.status) && (
+                        <button
+                          type="button"
+                          onClick={() => openEditPo(po)}
+                          title="Edit PO rates & items"
+                          className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[10px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3" /> Edit
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => handleDispatch(po, 'WHATSAPP')}
@@ -695,12 +1027,12 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
       {receivePo && (
         <GrnModalErrorBoundary onClose={() => setReceivePo(null)}>
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-            <form onSubmit={handleConfirmGrn} className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-5xl w-full max-h-[90vh] flex flex-col overflow-hidden">
+            <form onSubmit={handleConfirmGrn} className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-6xl w-full max-h-[92vh] flex flex-col overflow-hidden">
               <div className="px-5 py-3 border-b border-slate-200 flex items-center justify-between bg-slate-50">
                 <div>
                   <h3 className="text-sm font-bold text-slate-900">Receive / Validate PO {receivePo.po_no} → GRN Stock-In</h3>
                   <p className="text-[11px] text-slate-500">
-                    Review short/excess/damaged quantities before confirming. Note: <strong>1 PR = 2 PC</strong> base stock conversion.
+                    For <strong>CYCLE</strong> lines, enter Variant + Frame / Chassis No. per unit to create <strong>AVAILABLE</strong> stock in Stock &amp; Frame No. For <strong>SPARE_PARTS</strong>, 1 PR = 2 PC.
                   </p>
                 </div>
                 <button type="button" onClick={() => setReceivePo(null)} className="p-1 text-slate-500 hover:text-slate-900 cursor-pointer">
@@ -708,7 +1040,7 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
                 </button>
               </div>
               <div className="p-4 overflow-y-auto space-y-3 flex-1">
-                {/* Locked supplier banner — zero supplier re-selection */}
+                {/* Locked supplier banner */}
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-2 text-xs">
                   <span className="flex items-center gap-1.5 text-slate-800">
                     <Lock className="w-3.5 h-3.5 text-[#0F3D91] shrink-0" />
@@ -741,10 +1073,14 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-600 mb-1">Supplier Invoice No.</label>
                     <input value={receiveInvNo} onChange={(e) => setReceiveInvNo(e.target.value)} className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">Invoice / Receipt Date</label>
+                    <input type="date" value={receiveInvDate} onChange={(e) => setReceiveInvDate(e.target.value)} className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs" />
                   </div>
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-600 mb-1">Idempotency Key</label>
@@ -766,7 +1102,7 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
                   <table className="w-full text-xs">
                     <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                       <tr>
-                        <th className="px-2 py-2 text-left">Item / Searchable Spare Part Picker</th>
+                        <th className="px-2 py-2 text-left">Item / Variant / Spare Picker</th>
                         <th className="px-2 py-2 text-center">Unit</th>
                         <th className="px-2 py-2 text-center">Ordered</th>
                         <th className="px-2 py-2 text-center">Received</th>
@@ -781,24 +1117,178 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
                         const shortQty = l.ordered_qty - l.already_received - l.already_damaged - Number(l.received_qty || 0) - Number(l.damaged_qty || 0);
                         const errs = lineValidationErrors[idx] || [];
                         const linkedPart = safeCatalog.find((p) => p.id === l.spare_part_id) || null;
+                        const matchedVariant = safeVariants.find((v) => v.id === l.variant_id) || null;
+                        const isElectric = Boolean(matchedVariant?.is_electric);
+                        const rateNum = Number(l.unit_rate || 0);
+                        const gstPerUnit = receivePo.gst_mode === 'REGULAR' ? (rateNum * Number(l.gst_rate || 0)) / 100 : 0;
+                        const landingPerUnit =
+                          rateNum +
+                          gstPerUnit +
+                          Number(l.transport_cost_per_unit || 0) +
+                          Number(l.fitting_cost_per_unit || 0) +
+                          Number(l.accessories_cost_per_unit || 0);
+
                         return (
                           <tr key={l.po_item_id || idx} className={errs.length > 0 ? 'bg-red-50/40' : ''}>
-                            <td className="px-2 py-2 min-w-[230px]">
-                              <div className="font-semibold text-slate-800">{l.item_name}</div>
+                            <td className="px-2 py-2 min-w-[290px] align-top">
+                              <div className="flex items-center gap-1.5 font-semibold text-slate-800">
+                                {l.item_scope === 'CYCLE' && <Bike className="w-3.5 h-3.5 text-[#0F3D91] shrink-0" />}
+                                <span>{l.item_name}</span>
+                                <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[9px] font-bold text-slate-600">{l.item_scope}</span>
+                                {l.item_scope === 'CYCLE' && isElectric && (
+                                  <span className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold text-amber-800">
+                                    <Zap className="w-2.5 h-2.5" /> E-Cycle
+                                  </span>
+                                )}
+                              </div>
+
+                              {l.item_scope === 'CYCLE' && (
+                                <div className="mt-1.5 space-y-2 rounded-lg border border-blue-100 bg-blue-50/40 p-2">
+                                  <div>
+                                    <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">Cycle Variant / Model *</label>
+                                    <select
+                                      value={l.variant_id || ''}
+                                      onChange={(e) => {
+                                        const v = safeVariants.find((item) => item.id === e.target.value);
+                                        updateReceiveLine(
+                                          idx,
+                                          v
+                                            ? {
+                                                variant_id: v.id,
+                                                sku: v.sku_code || l.sku,
+                                                hsn_code: v.hsn_code || (v.is_electric ? '87116010' : '87120010'),
+                                                selling_price: l.selling_price || String(v.default_selling_price || v.mrp || ''),
+                                                mrp: l.mrp || String(v.mrp || ''),
+                                              }
+                                            : { variant_id: '' }
+                                        );
+                                      }}
+                                      className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-[11px]"
+                                    >
+                                      <option value="">-- Select Cycle Variant --</option>
+                                      {safeVariants.map((v) => (
+                                        <option key={v.id} value={v.id}>
+                                          {formatVariantLabel(v)}{v.is_electric ? ' (E-Cycle)' : ''}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+
+                                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+                                    <div>
+                                      <label className="block text-[9px] font-semibold text-slate-500">Selling ₹</label>
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        step="0.01"
+                                        value={l.selling_price}
+                                        onChange={(e) => updateReceiveLine(idx, { selling_price: e.target.value })}
+                                        className="w-full rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px]"
+                                      />
+                                    </div>
+                                    <div>
+                                      <label className="block text-[9px] font-semibold text-slate-500">MRP ₹</label>
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        step="0.01"
+                                        value={l.mrp}
+                                        onChange={(e) => updateReceiveLine(idx, { mrp: e.target.value })}
+                                        className="w-full rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px]"
+                                      />
+                                    </div>
+                                    <div>
+                                      <label className="block text-[9px] font-semibold text-slate-500">Trans./u ₹</label>
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        step="0.01"
+                                        value={l.transport_cost_per_unit}
+                                        onChange={(e) => updateReceiveLine(idx, { transport_cost_per_unit: e.target.value })}
+                                        className="w-full rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px]"
+                                      />
+                                    </div>
+                                    <div>
+                                      <label className="block text-[9px] font-semibold text-slate-500">Fitting/u ₹</label>
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        step="0.01"
+                                        value={l.fitting_cost_per_unit}
+                                        onChange={(e) => updateReceiveLine(idx, { fitting_cost_per_unit: e.target.value })}
+                                        className="w-full rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px]"
+                                      />
+                                    </div>
+                                    <div>
+                                      <label className="block text-[9px] font-semibold text-slate-500">Acc./u ₹</label>
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        step="0.01"
+                                        value={l.accessories_cost_per_unit}
+                                        onChange={(e) => updateReceiveLine(idx, { accessories_cost_per_unit: e.target.value })}
+                                        className="w-full rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px]"
+                                      />
+                                    </div>
+                                  </div>
+                                  <div className="text-[10px] font-semibold text-[#0F3D91]">
+                                    Landing Cost / Unit: ₹{landingPerUnit.toFixed(2)} (Rate ₹{rateNum.toFixed(2)} + GST ₹{gstPerUnit.toFixed(2)} + Add-ons)
+                                  </div>
+
+                                  {Number(l.received_qty || 0) > 0 && (
+                                    <div className="space-y-1.5 pt-1 border-t border-blue-100">
+                                      <div className="text-[10px] font-semibold text-slate-700">
+                                        Cycle Units — Frame / Chassis No. required per unit ({(l.units || []).length})
+                                      </div>
+                                      {(Array.isArray(l.units) ? l.units : []).map((u, uIdx) => {
+                                        const upperFn = String(u.frame_number || '').trim().toUpperCase();
+                                        const isDup = upperFn && (frameCounts.get(upperFn) || 0) > 1;
+                                        return (
+                                          <div key={uIdx} className="grid grid-cols-1 sm:grid-cols-4 gap-1.5 items-center">
+                                            <input
+                                              required
+                                              value={u.frame_number}
+                                              onChange={(e) => updateReceiveUnit(idx, uIdx, 'frame_number', e.target.value.toUpperCase())}
+                                              placeholder={`Frame / Chassis #${uIdx + 1} *`}
+                                              className={`rounded border px-1.5 py-1 text-[11px] font-mono bg-white ${isDup ? 'border-red-500 ring-1 ring-red-300' : 'border-slate-300'}`}
+                                            />
+                                            <input
+                                              value={u.battery_no}
+                                              onChange={(e) => updateReceiveUnit(idx, uIdx, 'battery_no', e.target.value)}
+                                              placeholder={isElectric ? 'Battery No. (E-Cycle)' : 'Battery No. (opt)'}
+                                              className="rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px]"
+                                            />
+                                            <input
+                                              value={u.motor_no}
+                                              onChange={(e) => updateReceiveUnit(idx, uIdx, 'motor_no', e.target.value)}
+                                              placeholder={isElectric ? 'Motor No. (E-Cycle)' : 'Motor No. (opt)'}
+                                              className="rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px]"
+                                            />
+                                            <input
+                                              value={u.charger_no}
+                                              onChange={(e) => updateReceiveUnit(idx, uIdx, 'charger_no', e.target.value)}
+                                              placeholder={isElectric ? 'Charger No. (E-Cycle)' : 'Charger No. (opt)'}
+                                              className="rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px]"
+                                            />
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+
                               {l.item_scope === 'SPARE_PARTS' && (
                                 <div className="mt-1 space-y-1">
                                   <select
                                     value={l.spare_part_id || ''}
                                     onChange={(e) => {
                                       const part = safeCatalog.find((p) => p.id === e.target.value);
-                                      setReceiveLines((prev) =>
-                                        prev.map((r, i) =>
-                                          i === idx
-                                            ? part
-                                              ? { ...r, spare_part_id: part.id, sku: part.sku || r.sku, unit_code: part.unit_code || r.unit_code }
-                                              : { ...r, spare_part_id: '' }
-                                            : r
-                                        )
+                                      updateReceiveLine(
+                                        idx,
+                                        part
+                                          ? { spare_part_id: part.id, sku: part.sku || l.sku, unit_code: part.unit_code || l.unit_code }
+                                          : { spare_part_id: '' }
                                       );
                                     }}
                                     className="w-full rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px]"
@@ -817,13 +1307,7 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
                                       onChange={(e) => {
                                         const val = e.target.value;
                                         const match = safeCatalog.find((p) => String(p.sku || '').toLowerCase() === val.toLowerCase());
-                                        setReceiveLines((prev) =>
-                                          prev.map((r, i) =>
-                                            i === idx
-                                              ? { ...r, sku: val, spare_part_id: match ? match.id : '' }
-                                              : r
-                                          )
-                                        );
+                                        updateReceiveLine(idx, { sku: val, spare_part_id: match ? match.id : '' });
                                       }}
                                       placeholder="Search or enter SKU..."
                                       className="w-36 rounded border border-slate-300 px-1.5 py-0.5 text-[10px] font-mono"
@@ -838,57 +1322,50 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
                                 <p className="mt-1 text-[10px] font-semibold text-red-600">{errs.join(' · ')}</p>
                               )}
                             </td>
-                            <td className="px-2 py-2 text-center font-semibold">
+                            <td className="px-2 py-2 text-center font-semibold align-top">
                               {l.unit_code}
                               {l.unit_code === 'PR' && <div className="text-[9px] text-amber-700">={Number(l.received_qty || 0) * 2} PC</div>}
                             </td>
-                            <td className="px-2 py-2 text-center">{l.ordered_qty}</td>
-                            <td className="px-2 py-2 text-center">
+                            <td className="px-2 py-2 text-center align-top">{l.ordered_qty}</td>
+                            <td className="px-2 py-2 text-center align-top">
                               <input
                                 type="number"
                                 min="0"
                                 value={l.received_qty}
-                                onChange={(e) =>
-                                  setReceiveLines((prev) => prev.map((r, i) => (i === idx ? { ...r, received_qty: e.target.value } : r)))
-                                }
+                                onChange={(e) => updateReceiveLine(idx, { received_qty: e.target.value })}
                                 className="w-16 rounded border border-slate-300 px-1.5 py-1 text-xs text-center"
                               />
                             </td>
-                            <td className="px-2 py-2 text-center">
+                            <td className="px-2 py-2 text-center align-top">
                               <input
                                 type="number"
                                 min="0"
                                 value={l.damaged_qty}
-                                onChange={(e) =>
-                                  setReceiveLines((prev) => prev.map((r, i) => (i === idx ? { ...r, damaged_qty: e.target.value } : r)))
-                                }
+                                onChange={(e) => updateReceiveLine(idx, { damaged_qty: e.target.value })}
                                 className="w-16 rounded border border-slate-300 px-1.5 py-1 text-xs text-center"
                               />
                             </td>
-                            <td className={`px-2 py-2 text-center font-bold ${shortQty > 0 ? 'text-amber-700' : shortQty < 0 ? 'text-blue-700' : 'text-emerald-700'}`}>
+                            <td className={`px-2 py-2 text-center font-bold align-top ${shortQty > 0 ? 'text-amber-700' : shortQty < 0 ? 'text-blue-700' : 'text-emerald-700'}`}>
                               {shortQty > 0 ? `${shortQty} short` : shortQty < 0 ? `+${Math.abs(shortQty)} excess` : 'Exact'}
                             </td>
-                            <td className="px-2 py-2 text-center">
+                            <td className="px-2 py-2 text-center align-top">
                               <input
                                 type="number"
                                 min="0"
                                 step="0.01"
                                 value={l.unit_rate}
-                                onChange={(e) =>
-                                  setReceiveLines((prev) => prev.map((r, i) => (i === idx ? { ...r, unit_rate: e.target.value } : r)))
-                                }
+                                onChange={(e) => updateReceiveLine(idx, { unit_rate: e.target.value })}
                                 className="w-20 rounded border border-slate-300 px-1.5 py-1 text-xs text-center"
                               />
                             </td>
-                            <td className="px-2 py-2 text-center">
+                            <td className="px-2 py-2 text-center align-top">
                               <input
                                 type="number"
                                 min="0"
                                 max="100"
+                                step="0.01"
                                 value={l.gst_rate}
-                                onChange={(e) =>
-                                  setReceiveLines((prev) => prev.map((r, i) => (i === idx ? { ...r, gst_rate: e.target.value } : r)))
-                                }
+                                onChange={(e) => updateReceiveLine(idx, { gst_rate: e.target.value })}
                                 className="w-14 rounded border border-slate-300 px-1.5 py-1 text-xs text-center"
                               />
                             </td>
@@ -898,10 +1375,124 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
                     </tbody>
                   </table>
                 </div>
+
+                {grnHasCycleReceipt && (
+                  <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                      <Truck className="w-3.5 h-3.5 text-[#0F3D91]" />
+                      Transport / LR / POD Details (Logged in Transport &amp; POD)
+                    </div>
+                    <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-2">
+                      <input
+                        value={receiveTransport.transporter_name}
+                        onChange={(e) => setReceiveTransport((t) => ({ ...t, transporter_name: e.target.value }))}
+                        placeholder="Transporter Name"
+                        className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                      />
+                      <input
+                        value={receiveTransport.gr_rr_gcn_no}
+                        onChange={(e) => setReceiveTransport((t) => ({ ...t, gr_rr_gcn_no: e.target.value }))}
+                        placeholder="LR / GR / GCN No."
+                        className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                      />
+                      <input
+                        type="date"
+                        value={receiveTransport.gr_rr_date}
+                        onChange={(e) => setReceiveTransport((t) => ({ ...t, gr_rr_date: e.target.value }))}
+                        className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                      />
+                      <input
+                        value={receiveTransport.vehicle_no}
+                        onChange={(e) => setReceiveTransport((t) => ({ ...t, vehicle_no: e.target.value.toUpperCase() }))}
+                        placeholder="Vehicle No."
+                        className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                      />
+                      <input
+                        value={receiveTransport.booking_id}
+                        onChange={(e) => setReceiveTransport((t) => ({ ...t, booking_id: e.target.value }))}
+                        placeholder="Booking / Order ID"
+                        className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                      />
+                      <input
+                        value={receiveTransport.origin_city}
+                        onChange={(e) => setReceiveTransport((t) => ({ ...t, origin_city: e.target.value }))}
+                        placeholder="Origin City"
+                        className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                      />
+                      <input
+                        value={receiveTransport.destination_city}
+                        onChange={(e) => setReceiveTransport((t) => ({ ...t, destination_city: e.target.value }))}
+                        placeholder="Destination City"
+                        className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                      />
+                      <input
+                        value={receiveTransport.pvt_marka}
+                        onChange={(e) => setReceiveTransport((t) => ({ ...t, pvt_marka: e.target.value }))}
+                        placeholder="Pvt Marka"
+                        className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                      />
+                      <input
+                        type="number"
+                        min="0"
+                        value={receiveTransport.nag_packages}
+                        onChange={(e) => setReceiveTransport((t) => ({ ...t, nag_packages: e.target.value }))}
+                        placeholder="Packages (Nag)"
+                        className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                      />
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={receiveTransport.freight_amount}
+                        onChange={(e) => setReceiveTransport((t) => ({ ...t, freight_amount: e.target.value }))}
+                        placeholder="Freight ₹"
+                        className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                      />
+                      <select
+                        value={receiveTransport.freight_mode}
+                        onChange={(e) => setReceiveTransport((t) => ({ ...t, freight_mode: e.target.value }))}
+                        className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                      >
+                        <option value="TO_PAY">Freight: To Pay</option>
+                        <option value="PAID">Freight: Paid</option>
+                        <option value="BILLED">Freight: Billed</option>
+                      </select>
+                      <select
+                        value={receiveTransport.pod_status}
+                        onChange={(e) => setReceiveTransport((t) => ({ ...t, pod_status: e.target.value }))}
+                        className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                      >
+                        <option value="PENDING">POD: Pending</option>
+                        <option value="RECEIVED">POD: Received</option>
+                        <option value="DISPUTED">POD: Disputed</option>
+                      </select>
+                      {receiveTransport.pod_status === 'RECEIVED' && (
+                        <input
+                          type="date"
+                          value={receiveTransport.pod_date}
+                          onChange={(e) => setReceiveTransport((t) => ({ ...t, pod_date: e.target.value }))}
+                          className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                        />
+                      )}
+                      <input
+                        value={receiveTransport.charged_weight}
+                        onChange={(e) => setReceiveTransport((t) => ({ ...t, charged_weight: e.target.value }))}
+                        placeholder="Charged Weight (kg)"
+                        className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                      />
+                      <input
+                        value={receiveTransport.dimensions_lbh}
+                        onChange={(e) => setReceiveTransport((t) => ({ ...t, dimensions_lbh: e.target.value }))}
+                        placeholder="Dimensions (L×B×H)"
+                        className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
               <div className="px-5 py-3 border-t border-slate-200 flex items-center justify-between gap-2 bg-slate-50">
                 <span className="text-[11px] text-slate-600">
-                  {hasGrnErrors ? 'Fix highlighted line/scope items before confirming.' : 'All lines validated — ready to post stock-in.'}
+                  {hasGrnErrors ? 'Fix highlighted line/frame/scope items before confirming.' : 'All lines validated — ready to post stock-in.'}
                 </span>
                 <div className="flex items-center gap-2">
                   <button type="button" onClick={() => setReceivePo(null)} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 cursor-pointer">
