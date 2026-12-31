@@ -8,6 +8,7 @@ const { JWT_SECRET } = require('../utils/jwtConfig');
 const salesService = require('../services/sales.service');
 const purchasesService = require('../services/purchases.service');
 const ledgerService = require('../services/ledger.service');
+const { UUID_REGEX } = require('../utils/schemaHelpers');
 
 const AVAILABLE_STATUSES = new Set(['AVAILABLE', 'IN_STOCK']);
 
@@ -383,14 +384,19 @@ async function listDevices(req, res) {
     const devices = await withShopRls(shopId, async (client) => {
       const r = await client.query(
         `SELECT ud.id, ud.user_id, ud.device_name, ud.user_agent, ud.ip_address,
-                ud.is_active, ud.last_login_at, ud.logged_out_at, ud.created_at,
-                u.full_name AS user_name, u.phone AS user_phone, r.name AS role_name
+                ud.is_active, COALESCE(ud.approval_status, 'APPROVED') AS approval_status,
+                ud.approved_at, ud.last_login_at, ud.logged_out_at, ud.created_at,
+                u.full_name AS user_name, u.phone AS user_phone, u.profile_photo_url,
+                COALESCE(u.discount_limit_type, 'PERCENT') AS discount_limit_type,
+                COALESCE(u.discount_limit_value, 10)::numeric AS discount_limit_value,
+                r.name AS role_name
          FROM user_devices ud
          JOIN users u ON u.id = ud.user_id
          JOIN roles r ON r.id = u.role_id
          WHERE ud.shop_id = $1
            AND ($2::boolean OR ud.user_id = $3)
-         ORDER BY ud.is_active DESC, ud.last_login_at DESC`,
+         ORDER BY CASE WHEN COALESCE(ud.approval_status, 'APPROVED') = 'PENDING' THEN 0 WHEN ud.is_active THEN 1 ELSE 2 END,
+                  ud.last_login_at DESC`,
         [shopId, owner, userId]
       );
       return r.rows;
@@ -399,6 +405,483 @@ async function listDevices(req, res) {
   } catch (err) {
     console.error('listDevices error:', err);
     return res.status(500).json({ error: 'Failed to load devices' });
+  }
+}
+
+async function getRecentMobileBills(req, res) {
+  const { shop_id: shopId, firm_id: firmId = null } = req.user;
+  const sinceRaw = String(req.query.since || '').trim();
+  const sinceIso = sinceRaw && !Number.isNaN(Date.parse(sinceRaw)) ? new Date(sinceRaw).toISOString() : null;
+
+  try {
+    const bills = await withShopRls(shopId, async (client) => {
+      const r = await client.query(
+        `SELECT si.id,
+                mti.client_tx_id,
+                si.invoice_no,
+                si.grand_total,
+                mti.created_at,
+                COALESCE(u.full_name, 'Staff') AS staff_name,
+                COALESCE(
+                  NULLIF((
+                    SELECT STRING_AGG(
+                      NULLIF(TRIM(CONCAT_WS(' ', b.name, cm.name)), ''),
+                      ', '
+                    )
+                    FROM (
+                      SELECT it.variant_id
+                      FROM sales_items it
+                      WHERE it.sales_invoice_id = si.id
+                      LIMIT 2
+                    ) sub
+                    LEFT JOIN cycle_variants cv ON cv.id = sub.variant_id
+                    LEFT JOIN cycle_models cm ON cm.id = cv.model_id
+                    LEFT JOIN brands b ON b.id = cm.brand_id
+                  ), ''),
+                  NULLIF((
+                    SELECT STRING_AGG(COALESCE(elem->>'name', elem->>'part_name', 'Spare Part'), ', ')
+                    FROM (
+                      SELECT elem
+                      FROM jsonb_array_elements(
+                        CASE
+                          WHEN jsonb_typeof(si.custom_field_values->'spare_part_items') = 'array'
+                            THEN si.custom_field_values->'spare_part_items'
+                          ELSE '[]'::jsonb
+                        END
+                      ) elem
+                      LIMIT 2
+                    ) sp_sub
+                  ), ''),
+                  'Cycle / Spare Sale'
+                ) AS item_summary
+         FROM mobile_tx_idempotency mti
+         JOIN sales_invoices si ON si.id = mti.server_entity_id AND si.shop_id = mti.shop_id
+         LEFT JOIN users u ON u.id = COALESCE(si.created_by, mti.created_by)
+         WHERE mti.shop_id = $1
+           AND mti.tx_type = 'SALE'
+           AND mti.status = 'APPLIED'
+           AND COALESCE(si.status, 'ACTIVE') <> 'CANCELLED'
+           AND ($2::timestamptz IS NULL OR mti.created_at > $2::timestamptz)
+           AND ($3::uuid IS NULL OR si.firm_id IS NULL OR si.firm_id = $3::uuid)
+         ORDER BY mti.created_at ASC
+         LIMIT 20`,
+        [shopId, sinceIso, firmId || null]
+      );
+      return r.rows;
+    });
+    return res.json({ bills, server_time: new Date().toISOString() });
+  } catch (err) {
+    console.error('getRecentMobileBills error:', err);
+    return res.status(500).json({ error: 'Failed to load recent mobile bills' });
+  }
+}
+
+async function getDeviceReport(req, res) {
+  const { shop_id: shopId, firm_id: firmId = null } = req.user;
+  const deviceId = String(req.params.deviceId || '').trim();
+  const period = String(req.query.period || 'MONTH').trim().toUpperCase();
+  if (!deviceId || !UUID_REGEX.test(deviceId)) {
+    return res.status(400).json({ error: 'Valid deviceId UUID is required' });
+  }
+
+  let dateClause = '';
+  if (period === 'TODAY') {
+    dateClause = `AND (si.invoice_date AT TIME ZONE 'Asia/Kolkata')::date = (NOW() AT TIME ZONE 'Asia/Kolkata')::date`;
+  } else if (period === 'WEEK') {
+    dateClause = `AND si.invoice_date >= NOW() - INTERVAL '7 days'`;
+  } else if (period === 'MONTH') {
+    dateClause = `AND date_trunc('month', si.invoice_date AT TIME ZONE 'Asia/Kolkata') = date_trunc('month', NOW() AT TIME ZONE 'Asia/Kolkata')`;
+  }
+
+  try {
+    const report = await withShopRls(shopId, async (client) => {
+      const devRes = await client.query(
+        `SELECT ud.id, ud.user_id, ud.device_name, ud.ip_address, ud.is_active,
+                COALESCE(ud.approval_status, 'APPROVED') AS approval_status,
+                ud.last_login_at, ud.created_at,
+                u.full_name AS user_name, u.phone AS user_phone, u.profile_photo_url,
+                COALESCE(u.discount_limit_type, 'PERCENT') AS discount_limit_type,
+                COALESCE(u.discount_limit_value, 10)::numeric AS discount_limit_value,
+                r.name AS role_name
+         FROM user_devices ud
+         JOIN users u ON u.id = ud.user_id
+         JOIN roles r ON r.id = u.role_id
+         WHERE ud.shop_id = $1 AND ud.id = $2
+         LIMIT 1`,
+        [shopId, deviceId]
+      );
+      const device = devRes.rows[0] || null;
+      if (!device) return null;
+
+      const [sumRes, itemRes, spareRes, billsRes] = await Promise.all([
+        client.query(
+          `SELECT COUNT(*)::int AS total_bills,
+                  COALESCE(SUM(si.grand_total), 0)::numeric(14,2) AS total_sales,
+                  COALESCE(SUM(si.paid_amount), 0)::numeric(14,2) AS total_collected,
+                  COALESCE(SUM(si.balance_amount), 0)::numeric(14,2) AS total_due,
+                  COALESCE(SUM(
+                    CASE
+                      WHEN jsonb_typeof(si.custom_field_values->'split_payments') = 'object'
+                        THEN COALESCE((si.custom_field_values->'split_payments'->>'cash_amount')::numeric, 0)
+                      ELSE 0
+                    END
+                  ), 0)::numeric(14,2) AS cash_collected,
+                  COALESCE(SUM(
+                    CASE
+                      WHEN jsonb_typeof(si.custom_field_values->'split_payments') = 'object'
+                        THEN COALESCE((si.custom_field_values->'split_payments'->>'upi_amount')::numeric, 0)
+                      ELSE 0
+                    END
+                  ), 0)::numeric(14,2) AS upi_collected,
+                  COALESCE(SUM(
+                    CASE
+                      WHEN jsonb_typeof(si.custom_field_values->'split_payments') = 'object'
+                        THEN COALESCE((si.custom_field_values->'split_payments'->>'bank_amount')::numeric, 0)
+                           + COALESCE((si.custom_field_values->'split_payments'->>'card_amount')::numeric, 0)
+                      ELSE 0
+                    END
+                  ), 0)::numeric(14,2) AS bank_collected
+           FROM sales_invoices si
+           WHERE si.shop_id = $1
+             AND si.created_by = $2
+             AND ($3::uuid IS NULL OR si.firm_id IS NULL OR si.firm_id = $3::uuid)
+             AND COALESCE(si.status, 'ACTIVE') <> 'CANCELLED'
+             ${dateClause}`,
+          [shopId, device.user_id, firmId || null]
+        ),
+        client.query(
+          `SELECT COALESCE(SUM(COALESCE(it.qty, 1)), 0)::int AS cycles_sold_qty
+           FROM sales_items it
+           JOIN sales_invoices si ON si.id = it.sales_invoice_id
+           WHERE si.shop_id = $1
+             AND si.created_by = $2
+             AND ($3::uuid IS NULL OR si.firm_id IS NULL OR si.firm_id = $3::uuid)
+             AND COALESCE(si.status, 'ACTIVE') <> 'CANCELLED'
+             ${dateClause}`,
+          [shopId, device.user_id, firmId || null]
+        ),
+        client.query(
+          `SELECT COALESCE(SUM(COALESCE((elem->>'qty')::int, 1)), 0)::int AS spare_parts_sold_qty
+           FROM sales_invoices si,
+                LATERAL jsonb_array_elements(
+                  CASE
+                    WHEN jsonb_typeof(si.custom_field_values->'spare_part_items') = 'array'
+                      THEN si.custom_field_values->'spare_part_items'
+                    ELSE '[]'::jsonb
+                  END
+                ) elem
+           WHERE si.shop_id = $1
+             AND si.created_by = $2
+             AND ($3::uuid IS NULL OR si.firm_id IS NULL OR si.firm_id = $3::uuid)
+             AND COALESCE(si.status, 'ACTIVE') <> 'CANCELLED'
+             ${dateClause}`,
+          [shopId, device.user_id, firmId || null]
+        ),
+        client.query(
+          `SELECT si.id, si.invoice_no, si.invoice_date, si.invoice_type, si.billing_mode,
+                  si.grand_total, si.paid_amount, si.balance_amount, si.payment_status,
+                  COALESCE(c.full_name, c.name, 'Walk-in Customer') AS customer_name,
+                  COALESCE(c.mobile, c.phone, '') AS customer_phone,
+                  COALESCE((
+                    SELECT SUM(COALESCE(it.qty, 1))::int
+                    FROM sales_items it WHERE it.sales_invoice_id = si.id
+                  ), 0) AS cycles_qty,
+                  COALESCE((
+                    SELECT SUM(COALESCE((elem->>'qty')::int, 1))::int
+                    FROM jsonb_array_elements(
+                      CASE
+                        WHEN jsonb_typeof(si.custom_field_values->'spare_part_items') = 'array'
+                          THEN si.custom_field_values->'spare_part_items'
+                        ELSE '[]'::jsonb
+                      END
+                    ) elem
+                  ), 0) AS spare_parts_qty
+           FROM sales_invoices si
+           LEFT JOIN customers c ON c.id = si.customer_id
+           WHERE si.shop_id = $1
+             AND si.created_by = $2
+             AND ($3::uuid IS NULL OR si.firm_id IS NULL OR si.firm_id = $3::uuid)
+             AND COALESCE(si.status, 'ACTIVE') <> 'CANCELLED'
+             ${dateClause}
+           ORDER BY si.invoice_date DESC, si.created_at DESC
+           LIMIT 100`,
+          [shopId, device.user_id, firmId || null]
+        ),
+      ]);
+
+      const s = sumRes.rows[0] || {};
+      const it = itemRes.rows[0] || {};
+      const sp = spareRes.rows[0] || {};
+      return {
+        device,
+        period,
+        summary: {
+          total_bills: Number(s.total_bills || 0),
+          total_sales: Number(s.total_sales || 0),
+          total_collected: Number(s.total_collected || 0),
+          total_due: Number(s.total_due || 0),
+          cash_collected: Number(s.cash_collected || 0),
+          upi_collected: Number(s.upi_collected || 0),
+          bank_collected: Number(s.bank_collected || 0),
+          cycles_sold_qty: Number(it.cycles_sold_qty || 0),
+          spare_parts_sold_qty: Number(sp.spare_parts_sold_qty || 0),
+        },
+        bills: billsRes.rows,
+      };
+    });
+
+    if (!report) {
+      return res.status(404).json({ error: 'Device not found' });
+    }
+    return res.json(report);
+  } catch (err) {
+    console.error('getDeviceReport error:', err);
+    return res.status(500).json({ error: 'Failed to load staff device report' });
+  }
+}
+
+async function approveDevice(req, res) {
+  const { shop_id: shopId, user_id: ownerUserId } = req.user;
+  const deviceId = String(req.body?.device_id || req.body?.deviceId || '').trim();
+  if (!deviceId || !UUID_REGEX.test(deviceId)) {
+    return res.status(400).json({ error: 'Valid device_id UUID is required' });
+  }
+
+  try {
+    const result = await withShopRls(shopId, async (client) => {
+      const devRes = await client.query(
+        `SELECT id, is_active, COALESCE(approval_status, 'APPROVED') AS approval_status
+         FROM user_devices
+         WHERE shop_id = $1 AND id = $2
+         LIMIT 1`,
+        [shopId, deviceId]
+      );
+      if (devRes.rows.length === 0) {
+        return { notFound: true };
+      }
+
+      const licRes = await client.query(
+        `SELECT max_devices FROM licenses WHERE shop_id = $1 LIMIT 1`,
+        [shopId]
+      );
+      const maxDevices = Math.max(1, Number(licRes.rows[0]?.max_devices || 5));
+      const cntRes = await client.query(
+        `SELECT COUNT(*)::int AS cnt
+         FROM user_devices
+         WHERE shop_id = $1
+           AND id <> $2
+           AND is_active = TRUE
+           AND COALESCE(approval_status, 'APPROVED') = 'APPROVED'
+           AND LOWER(COALESCE(device_name, '')) NOT LIKE 'desktop%'`,
+        [shopId, deviceId]
+      );
+      if ((cntRes.rows[0]?.cnt || 0) >= maxDevices) {
+        return { limitExceeded: maxDevices };
+      }
+
+      const upRes = await client.query(
+        `UPDATE user_devices
+         SET approval_status = 'APPROVED',
+             is_active = TRUE,
+             logged_out_at = NULL,
+             approved_by = $3,
+             approved_at = NOW()
+         WHERE shop_id = $1 AND id = $2
+         RETURNING id, device_name, is_active, approval_status, approved_at`,
+        [shopId, deviceId, ownerUserId]
+      );
+      return { device: upRes.rows[0] };
+    });
+
+    if (result.notFound) {
+      return res.status(404).json({ error: 'Device not found' });
+    }
+    if (result.limitExceeded) {
+      return res.status(403).json({
+        error: `Mobile device limit reached (${result.limitExceeded} max). Revoke an older device first.`,
+      });
+    }
+    return res.json({ ok: true, device: result.device });
+  } catch (err) {
+    console.error('approveDevice error:', err);
+    return res.status(500).json({ error: 'Failed to approve device' });
+  }
+}
+
+async function rejectDevice(req, res) {
+  const { shop_id: shopId, user_id: ownerUserId } = req.user;
+  const deviceId = String(req.body?.device_id || req.body?.deviceId || '').trim();
+  if (!deviceId || !UUID_REGEX.test(deviceId)) {
+    return res.status(400).json({ error: 'Valid device_id UUID is required' });
+  }
+
+  try {
+    const updated = await withShopRls(shopId, async (client) => {
+      const r = await client.query(
+        `UPDATE user_devices
+         SET approval_status = 'REJECTED',
+             is_active = FALSE,
+             logged_out_at = NOW(),
+             approved_by = $3,
+             approved_at = NOW()
+         WHERE shop_id = $1 AND id = $2
+         RETURNING id, device_name, is_active, approval_status, approved_at`,
+        [shopId, deviceId, ownerUserId]
+      );
+      return r.rows[0] || null;
+    });
+
+    if (!updated) {
+      return res.status(404).json({ error: 'Device not found' });
+    }
+    return res.json({ ok: true, device: updated });
+  } catch (err) {
+    console.error('rejectDevice error:', err);
+    return res.status(500).json({ error: 'Failed to reject device' });
+  }
+}
+
+async function checkApprovalStatus(req, res) {
+  const pendingToken = String(req.body?.pending_token || '').trim();
+  if (!pendingToken) {
+    return res.status(400).json({ error: 'pending_token is required' });
+  }
+
+  let decoded;
+  try {
+    decoded = jwt.verify(pendingToken, JWT_SECRET);
+  } catch {
+    return res.status(401).json({ error: 'Approval session expired. Please sign in again.' });
+  }
+
+  if (
+    decoded?.purpose !== 'mobile_approval_poll' ||
+    !UUID_REGEX.test(String(decoded.shop_id || '')) ||
+    !UUID_REGEX.test(String(decoded.device_id || '')) ||
+    !UUID_REGEX.test(String(decoded.user_id || ''))
+  ) {
+    return res.status(401).json({ error: 'Invalid approval token' });
+  }
+
+  try {
+    const out = await withShopRls(decoded.shop_id, async (client) => {
+      const devRes = await client.query(
+        `SELECT id, user_id, is_active, COALESCE(approval_status, 'APPROVED') AS approval_status
+         FROM user_devices
+         WHERE shop_id = $1 AND id = $2
+         LIMIT 1`,
+        [decoded.shop_id, decoded.device_id]
+      );
+      const dev = devRes.rows[0];
+      if (!dev) {
+        return { status: 'REJECTED', message: 'Device request not found or removed.' };
+      }
+      if (String(dev.user_id) !== String(decoded.user_id)) {
+        return { status: 'INVALID_TOKEN' };
+      }
+      if (dev.approval_status === 'REJECTED') {
+        return { status: 'REJECTED', message: 'Device login request was rejected by Shop Owner.' };
+      }
+      if (dev.approval_status !== 'APPROVED' || !dev.is_active) {
+        return { status: 'PENDING' };
+      }
+
+      const uRes = await client.query(
+        `SELECT u.id, u.shop_id, u.full_name, u.username, u.phone,
+                r.name AS role_name, s.owner_id
+         FROM users u
+         JOIN roles r ON r.id = u.role_id
+         JOIN shops s ON s.id = u.shop_id
+         WHERE u.id = $1 AND u.shop_id = $2 AND u.is_active = TRUE
+         LIMIT 1`,
+        [dev.user_id, decoded.shop_id]
+      );
+      const userRow = uRes.rows[0];
+      if (!userRow) {
+        return { status: 'REJECTED', message: 'User account is inactive.' };
+      }
+
+      const [shopRes, firmRes, licRes] = await Promise.all([
+        client.query(
+          `SELECT id, owner_id, name, code AS shop_code, phone, state, state_code, shop_type, gst_status, gstin
+           FROM shops WHERE id = $1 LIMIT 1`,
+          [decoded.shop_id]
+        ),
+        client.query(
+          `SELECT f.id, f.legal_name, f.trade_name, f.gst_registration_type, f.gstin, f.state, f.state_code
+           FROM shop_firm_map sfm
+           JOIN firms f ON f.id = sfm.firm_id
+           WHERE sfm.shop_id = $1
+           ORDER BY sfm.is_default DESC, f.created_at ASC
+           LIMIT 1`,
+          [decoded.shop_id]
+        ),
+        client.query(
+          `SELECT id, plan_name, status, trial_starts_at, trial_ends_at
+           FROM licenses WHERE shop_id = $1 LIMIT 1`,
+          [decoded.shop_id]
+        ),
+      ]);
+
+      const shop = shopRes.rows[0] || null;
+      const firm = firmRes.rows[0] || null;
+      const license = licRes.rows[0] || null;
+
+      const token = jwt.sign(
+        {
+          user_id: userRow.id,
+          owner_id: userRow.owner_id,
+          shop_id: userRow.shop_id,
+          firm_id: firm?.id || null,
+          role: userRow.role_name,
+          device_id: dev.id,
+        },
+        JWT_SECRET,
+        { expiresIn: '7d' }
+      );
+
+      return {
+        status: 'APPROVED',
+        token,
+        device_id: dev.id,
+        role: userRow.role_name,
+        user: {
+          id: userRow.id,
+          shop_id: userRow.shop_id,
+          owner_id: userRow.owner_id,
+          full_name: userRow.full_name,
+          username: userRow.username,
+          phone: userRow.phone,
+          role: userRow.role_name,
+        },
+        shop,
+        firm,
+        license,
+      };
+    });
+
+    if (out.status === 'INVALID_TOKEN') {
+      return res.status(401).json({ error: 'Invalid approval token' });
+    }
+    if (out.status === 'PENDING') {
+      return res.json({ approval_status: 'PENDING' });
+    }
+    if (out.status === 'REJECTED') {
+      return res.json({ approval_status: 'REJECTED', message: out.message });
+    }
+    return res.json({
+      approval_status: 'APPROVED',
+      token: out.token,
+      device_id: out.device_id,
+      role: out.role,
+      user: out.user,
+      shop: out.shop,
+      firm: out.firm,
+      license: out.license,
+    });
+  } catch (err) {
+    console.error('checkApprovalStatus error:', err);
+    return res.status(500).json({ error: 'Failed to check approval status' });
   }
 }
 
@@ -533,12 +1016,41 @@ async function syncPush(req, res) {
       const totalDisc = itemDiscTotal + billDisc;
       const effectivePct = grossTotal > 0 ? (totalDisc / grossTotal) * 100 : discType === 'PERCENT' ? rawDiscVal : 0;
 
-      if ((discType === 'PERCENT' && rawDiscVal > 10) || effectivePct > 10.001) {
+      let staffDiscType = 'PERCENT';
+      let staffDiscVal = 10;
+      try {
+        const uLim = await withShopRls(shopId, async (c) =>
+          c.query(
+            `SELECT COALESCE(discount_limit_type, 'PERCENT') AS discount_limit_type,
+                    COALESCE(discount_limit_value, 10)::numeric AS discount_limit_value
+             FROM users WHERE id = $1 LIMIT 1`,
+            [userId]
+          )
+        );
+        if (uLim.rows[0]) {
+          staffDiscType = String(uLim.rows[0].discount_limit_type || 'PERCENT').toUpperCase();
+          staffDiscVal = Number(uLim.rows[0].discount_limit_value ?? 10);
+        }
+      } catch {
+        // fallback to default 10%
+      }
+
+      if (staffDiscType === 'AMOUNT') {
+        if (totalDisc > staffDiscVal + 0.01) {
+          results.push({
+            client_tx_id: clientTxId,
+            status: 'FAILED',
+            code: 'DISCOUNT_CAP_EXCEEDED',
+            error: `Forbidden: Staff discount (₹${totalDisc.toFixed(0)}) exceeds allowed limit (₹${staffDiscVal})`,
+          });
+          continue;
+        }
+      } else if ((discType === 'PERCENT' && rawDiscVal > staffDiscVal) || effectivePct > staffDiscVal + 0.001) {
         results.push({
           client_tx_id: clientTxId,
           status: 'FAILED',
           code: 'DISCOUNT_CAP_EXCEEDED',
-          error: 'Forbidden: Employees cannot apply discount above 10%',
+          error: `Forbidden: Employees cannot apply discount above ${staffDiscVal}%`,
         });
         continue;
       }
@@ -1320,7 +1832,12 @@ module.exports = {
   getPairingInfo,
   generateRolePairingQr,
   pairingLogin,
+  checkApprovalStatus,
   listDevices,
+  getRecentMobileBills,
+  getDeviceReport,
+  approveDevice,
+  rejectDevice,
   revokeDevice,
   syncPush,
   syncPull,

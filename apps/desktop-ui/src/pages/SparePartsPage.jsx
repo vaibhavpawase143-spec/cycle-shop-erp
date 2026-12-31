@@ -590,8 +590,8 @@ export default function SparePartsPage() {
               <label className="block text-[11px] font-medium text-slate-600">Base Qty</label>
               <input type="number" min="0" value={newPart.stock_qty} onChange={(e) => setNewPart({ ...newPart, stock_qty: e.target.value })} className="w-full border rounded-lg px-2 py-1 text-xs" />
             </div>
-            <button type="submit" className="px-3 py-1.5 text-xs font-semibold bg-[#0F3D91] text-white rounded-lg flex items-center justify-center gap-1">
-              <Plus className="w-3.5 h-3.5" /> Add Part
+            <button type="submit" className="px-3 py-1.5 text-xs font-semibold bg-[#0F3D91] text-white rounded-lg flex items-center justify-center gap-1 whitespace-nowrap">
+              <Plus className="w-3.5 h-3.5 shrink-0" /> Add Part
             </button>
           </form>
         )}

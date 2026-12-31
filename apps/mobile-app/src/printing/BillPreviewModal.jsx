@@ -208,20 +208,50 @@ export default function BillPreviewModal({
   };
 
   const handleWhatsApp = async () => {
+    setBusy('whatsapp');
     try {
-      await shareReceiptWhatsApp({
-        phone: inv.customerMobile,
-        invoiceNo: inv.invoiceNo,
-        shopName: inv.firmName,
-        customerName: inv.customerName,
-        items: inv.items,
-        grandTotal: inv.grandTotal,
-        paidAmount: inv.paidAmount,
-        balanceAmount: inv.balanceAmount,
-        paymentMode: paymentLine || 'CASH',
-      });
+      // 1. Share the actual Bill PDF via native Share Sheet (WhatsApp)
+      await shareBillPdf(
+        {
+          ...inv,
+          invoice_no: inv.invoiceNo,
+          customer_name: inv.customerName,
+          customer_mobile: inv.customerMobile,
+          grand_total: inv.grandTotal,
+          paid_amount: inv.paidAmount,
+          balance_amount: inv.balanceAmount,
+        },
+        shopProfile,
+        effectiveSettings
+      );
+      // 2. Also offer sending the pre-filled WhatsApp text summary to customer's number
+      Alert.alert(
+        'PDF Ready for WhatsApp',
+        'Send the formatted text bill message to the customer on WhatsApp as well?',
+        [
+          { text: 'Done', style: 'cancel' },
+          {
+            text: 'Send Text Msg',
+            onPress: () => {
+              shareReceiptWhatsApp({
+                phone: inv.customerMobile,
+                invoiceNo: inv.invoiceNo,
+                shopName: inv.firmName,
+                customerName: inv.customerName,
+                items: inv.items,
+                grandTotal: inv.grandTotal,
+                paidAmount: inv.paidAmount,
+                balanceAmount: inv.balanceAmount,
+                paymentMode: paymentLine || 'CASH',
+              }).catch(() => {});
+            },
+          },
+        ]
+      );
     } catch (err) {
-      Alert.alert('WhatsApp Error', err?.message || 'Could not open WhatsApp.');
+      Alert.alert('WhatsApp Error', err?.message || 'Could not share PDF to WhatsApp.');
+    } finally {
+      setBusy('');
     }
   };
 

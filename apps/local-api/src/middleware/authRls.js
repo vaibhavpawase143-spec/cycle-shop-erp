@@ -40,11 +40,16 @@ async function authenticateJwt(req, res, next) {
     try {
       const devCheck = await withShopRls(shopId, async (client) => {
         return client.query(
-          `SELECT is_active FROM user_devices WHERE shop_id = $1 AND id = $2 LIMIT 1`,
+          `SELECT is_active, COALESCE(approval_status, 'APPROVED') AS approval_status
+           FROM user_devices WHERE shop_id = $1 AND id = $2 LIMIT 1`,
           [shopId, deviceId]
         );
       });
-      if (devCheck.rows.length === 0 || devCheck.rows[0].is_active === false) {
+      if (
+        devCheck.rows.length === 0 ||
+        devCheck.rows[0].is_active === false ||
+        (devCheck.rows[0].approval_status || 'APPROVED') !== 'APPROVED'
+      ) {
         return res.status(401).json({
           error: 'This mobile device has been revoked by the Shop Owner. Please re-pair to continue.',
           code: 'DEVICE_REVOKED',

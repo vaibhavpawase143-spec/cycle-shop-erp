@@ -1,6 +1,8 @@
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const { withShopRls } = require('../middleware/authRls');
+const { saveAvatarFile } = require('../utils/avatarUpload');
+const { UUID_REGEX } = require('../utils/schemaHelpers');
 
 const MOBILE_REGEX = /^[6-9]\d{9}$/;
 
@@ -33,6 +35,9 @@ async function listStaff(req, res) {
         `SELECT u.id, u.shop_id, u.owner_id, u.role_id, r.name AS role_name,
                 u.full_name, u.username, u.phone, u.email,
                 u.designation, u.joining_date, u.base_salary, u.emergency_contact, u.address,
+                u.profile_photo_url,
+                COALESCE(u.discount_limit_type, 'PERCENT') AS discount_limit_type,
+                COALESCE(u.discount_limit_value, 10)::numeric AS discount_limit_value,
                 u.is_active, u.created_at
          FROM users u
          JOIN roles r ON r.id = u.role_id
@@ -1108,12 +1113,104 @@ async function deleteStaff(req, res) {
   }
 }
 
+async function uploadStaffPhoto(req, res) {
+  const { shop_id: shopId, user_id: actorUserId } = req.user;
+  const staffId = String(req.params.id || '').trim();
+  if (!UUID_REGEX.test(staffId)) {
+    return res.status(400).json({ error: 'Invalid staff id' });
+  }
+  if (!req.file) {
+    return res.status(400).json({ error: 'Please select an image file (JPG, PNG, or WEBP).' });
+  }
+  try {
+    const photoUrl = await withShopRls(shopId, async (client) => {
+      const access = await getUserAccessContext(client, actorUserId);
+      if (!access.isOwner && !access.permissions?.all && !access.permissions?.staff?.manage_staff) {
+        const err = new Error('Forbidden: you do not have permission to update staff photo');
+        err.statusCode = 403;
+        throw err;
+      }
+      const cur = await client.query(
+        `SELECT profile_photo_url FROM users WHERE id = $1 AND shop_id = $2 LIMIT 1`,
+        [staffId, shopId]
+      );
+      if (cur.rows.length === 0) {
+        const err = new Error('Staff member not found');
+        err.statusCode = 404;
+        throw err;
+      }
+      const savedUrl = saveAvatarFile({
+        rolePrefix: 'staff',
+        entityId: staffId,
+        buffer: req.file.buffer,
+        mimeType: req.file.mimetype,
+        previousPhotoUrl: cur.rows[0].profile_photo_url,
+      });
+      await client.query(
+        `UPDATE users SET profile_photo_url = $1, updated_at = NOW() WHERE id = $2 AND shop_id = $3`,
+        [savedUrl, staffId, shopId]
+      );
+      return savedUrl;
+    });
+    return res.json({ profile_photo_url: photoUrl });
+  } catch (err) {
+    if (err.statusCode) return res.status(err.statusCode).json({ error: err.message });
+    console.error('uploadStaffPhoto error:', err);
+    return res.status(500).json({ error: 'Failed to upload staff photo' });
+  }
+}
+
+async function updateStaffDiscountSettings(req, res) {
+  const { shop_id: shopId } = req.user;
+  const staffId = String(req.params.id || '').trim();
+  if (!UUID_REGEX.test(staffId)) {
+    return res.status(400).json({ error: 'Invalid staff id' });
+  }
+  const limitType = String(req.body?.discount_limit_type || 'PERCENT').trim().toUpperCase();
+  const limitValue = Number(req.body?.discount_limit_value);
+
+  if (!['PERCENT', 'AMOUNT'].includes(limitType)) {
+    return res.status(400).json({ error: 'discount_limit_type must be PERCENT or AMOUNT' });
+  }
+  if (!Number.isFinite(limitValue) || limitValue < 0 || (limitType === 'PERCENT' && limitValue > 100)) {
+    return res.status(400).json({
+      error: limitType === 'PERCENT'
+        ? 'Percentage discount limit must be between 0 and 100'
+        : 'Money discount limit must be 0 or greater',
+    });
+  }
+
+  try {
+    const updated = await withShopRls(shopId, async (client) => {
+      const r = await client.query(
+        `UPDATE users
+         SET discount_limit_type = $1,
+             discount_limit_value = $2,
+             updated_at = NOW()
+         WHERE id = $3 AND shop_id = $4
+         RETURNING id, full_name, discount_limit_type, discount_limit_value`,
+        [limitType, limitValue, staffId, shopId]
+      );
+      return r.rows[0] || null;
+    });
+    if (!updated) {
+      return res.status(404).json({ error: 'Staff member not found' });
+    }
+    return res.json({ ok: true, staff: updated });
+  } catch (err) {
+    console.error('updateStaffDiscountSettings error:', err);
+    return res.status(500).json({ error: 'Failed to update staff discount settings' });
+  }
+}
+
 module.exports = {
   listStaff,
   createStaff,
   updateStaff,
   deleteStaff,
   toggleStaffStatus,
+  uploadStaffPhoto,
+  updateStaffDiscountSettings,
   listRoles,
   createRole,
   updateRole,

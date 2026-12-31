@@ -26,6 +26,7 @@ import {
   Settings,
   ShieldCheck,
   ShoppingBag,
+  Smartphone,
   Store,
   Sun,
   Trash2,
@@ -45,10 +46,12 @@ import { useNotifications } from '../context/NotificationContext';
 import { useAuth } from '../context/AuthContext';
 import { getStoredToken } from '../utils/authStorage';
 import { emitScopeChanged } from '../utils/dataSync';
+import { formatINR } from '../utils/formatters';
 import { flushPendingBackups, runSilentAutoBackup } from '../utils/backupUploadQueue';
 import TechVisionBrand from './TechVisionBrand';
 import FyOnboardingModal from './FyOnboardingModal';
 import FyClosingModal from './FyClosingModal';
+import MobileDevicesModal from './MobileDevicesModal';
 
 const NAV_GROUPS = [
   {
@@ -136,6 +139,31 @@ export default function AppShell({ children }) {
     selectFinancialYear,
   } = useAuth();
   const [fyClosingOpen, setFyClosingOpen] = useState(false);
+  const [devicesModalOpen, setDevicesModalOpen] = useState(false);
+  const [mobileDeviceCounts, setMobileDeviceCounts] = useState({ total: 0, pending: 0 });
+  const [mobilePlanEnabled, setMobilePlanEnabled] = useState(false);
+  const [billAlertsEnabled, setBillAlertsEnabled] = useState(() => {
+    try {
+      const saved = localStorage.getItem('cyclepro_mobile_bill_alerts_enabled');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [mobileBillAlerts, setMobileBillAlerts] = useState([]);
+  const lastBillPollRef = useRef(new Date().toISOString());
+
+  function handleToggleBillAlerts(nextVal) {
+    setBillAlertsEnabled(Boolean(nextVal));
+    try {
+      localStorage.setItem('cyclepro_mobile_bill_alerts_enabled', String(Boolean(nextVal)));
+    } catch {
+      // ignore
+    }
+    if (!nextVal) {
+      setMobileBillAlerts([]);
+    }
+  }
   const hasWarmCache = Boolean(currentToken && shellCache.token === currentToken && shellCache.profile);
   const initialProfile = hasWarmCache ? shellCache.profile : authUser || null;
   const { shopProfile, shopSettings, refreshSettings } = useSettings();
@@ -221,6 +249,85 @@ export default function AppShell({ children }) {
   const [licenseInfo, setLicenseInfo] = useState(() => (hasWarmCache ? shellCache.licenseInfo : null));
   const [loading, setLoading] = useState(() => !initialProfile);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (profile?.user?.role !== 'OWNER') {
+      setMobilePlanEnabled(false);
+      return undefined;
+    }
+    let active = true;
+    apiClient
+      .get('/plans/current')
+      .then((res) => {
+        if (!active) return;
+        const plan = res?.data?.plan;
+        const expired = plan?.expires_at && new Date(plan.expires_at).getTime() <= Date.now();
+        setMobilePlanEnabled(Boolean(!expired && plan?.mobile_app_enabled !== false));
+      })
+      .catch(() => {
+        if (active) setMobilePlanEnabled(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [profile?.user?.role, selectedShopId]);
+
+  useEffect(() => {
+    if (profile?.user?.role !== 'OWNER' || !mobilePlanEnabled) return undefined;
+    let active = true;
+    const fetchCounts = async () => {
+      try {
+        const res = await apiClient.get('/mobile/devices');
+        if (!active) return;
+        const list = (res?.data?.devices || []).filter(
+          (d) => !String(d.device_name || '').toLowerCase().startsWith('desktop')
+        );
+        setMobileDeviceCounts({
+          total: list.length,
+          pending: list.filter((d) => d.approval_status === 'PENDING').length,
+        });
+      } catch {
+        // ignore
+      }
+    };
+    fetchCounts();
+    const t = setInterval(fetchCounts, 15000);
+    return () => {
+      active = false;
+      clearInterval(t);
+    };
+  }, [profile?.user?.role, mobilePlanEnabled]);
+
+  useEffect(() => {
+    if (profile?.user?.role !== 'OWNER' || !billAlertsEnabled || !mobilePlanEnabled) return undefined;
+    let active = true;
+    const pollMobileBills = async () => {
+      try {
+        const res = await apiClient.get('/mobile/recent-bills', {
+          params: { since: lastBillPollRef.current },
+        });
+        if (!active) return;
+        const incoming = res?.data?.bills || [];
+        if (res?.data?.server_time) {
+          lastBillPollRef.current = res.data.server_time;
+        }
+        if (incoming.length > 0) {
+          setMobileBillAlerts((prev) => {
+            const seen = new Set(prev.map((b) => b.id));
+            const fresh = incoming.filter((b) => !seen.has(b.id));
+            return fresh.length > 0 ? [...prev, ...fresh] : prev;
+          });
+        }
+      } catch {
+        // ignore transient poll errors
+      }
+    };
+    const t = setInterval(pollMobileBills, 5000);
+    return () => {
+      active = false;
+      clearInterval(t);
+    };
+  }, [profile?.user?.role, billAlertsEnabled, mobilePlanEnabled]);
 
   async function refreshUserProfile() {
     try {
@@ -603,8 +710,8 @@ export default function AppShell({ children }) {
   return (
     <div className="app-shell-root h-screen overflow-hidden overflow-x-hidden bg-slate-50 flex flex-col">
       {/* Top Header — Single Compact Horizontal Row */}
-      <header className="sticky top-0 shrink-0 z-30 w-full bg-white border-b border-slate-200 px-3 py-1.5 flex flex-wrap lg:flex-nowrap items-center justify-between gap-2">
-        <div className="flex flex-nowrap items-center gap-2 min-w-0">
+      <header className="sticky top-0 shrink-0 z-30 w-full bg-white border-b border-slate-200 px-2.5 py-1.5 flex flex-nowrap items-center justify-between gap-2">
+        <div className="flex flex-nowrap items-center gap-1.5 shrink-0">
           <div className="flex items-center gap-1.5 shrink-0 min-w-0">
             <button
               type="button"
@@ -622,11 +729,11 @@ export default function AppShell({ children }) {
               <Bike className="w-4 h-4" />
             </Link>
             <div className="min-w-0 leading-tight">
-              <h1 className="text-xs sm:text-sm font-bold text-slate-900 truncate max-w-[120px] xl:max-w-[155px]">
+              <h1 className="text-xs sm:text-sm font-bold text-slate-900 truncate max-w-[95px] xl:max-w-[125px]">
                 {activeShop?.name || 'CyclePro India'}
               </h1>
               {activeShop?.shop_code && (
-                <p className="text-[10px] text-slate-500 font-mono whitespace-nowrap truncate max-w-[120px] xl:max-w-[155px]">
+                <p className="text-[10px] text-slate-500 font-mono whitespace-nowrap truncate max-w-[95px] xl:max-w-[125px]">
                   {activeShop.shop_code}
                 </p>
               )}
@@ -641,7 +748,7 @@ export default function AppShell({ children }) {
               disabled={switchingShop}
               value={selectedShopId}
               onChange={(e) => handleShopSwitch(e.target.value)}
-              className="rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-medium text-slate-800 focus:border-[#0F3D91] focus:outline-none disabled:opacity-60 max-w-[110px] xl:max-w-[135px]"
+              className="rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-medium text-slate-800 focus:border-[#0F3D91] focus:outline-none disabled:opacity-60 max-w-[95px] xl:max-w-[115px]"
             >
               {(profile?.shops || []).map((shop) => (
                 <option key={shop.id} value={shop.id}>
@@ -659,7 +766,7 @@ export default function AppShell({ children }) {
               disabled={switchingFirm}
               value={activeFirmId}
               onChange={(e) => handleFirmSwitch(e.target.value)}
-              className="rounded-lg border border-blue-200 bg-blue-50/60 px-1.5 py-1 text-[11px] font-semibold text-[#0F3D91] focus:border-[#0F3D91] focus:outline-none disabled:opacity-60 max-w-[110px] xl:max-w-[135px]"
+              className="rounded-lg border border-blue-200 bg-blue-50/60 px-1.5 py-1 text-[11px] font-semibold text-[#0F3D91] focus:border-[#0F3D91] focus:outline-none disabled:opacity-60 max-w-[95px] xl:max-w-[115px]"
             >
               {(profile?.firms || []).map((firm) => (
                 <option key={firm.id} value={firm.id}>
@@ -670,7 +777,7 @@ export default function AppShell({ children }) {
           </div>
         </div>
 
-        <div className="flex flex-nowrap items-center justify-end gap-1.5 shrink-0">
+        <div className="flex-1 min-w-0 flex flex-nowrap items-center justify-end gap-1 overflow-x-auto">
 
           {/* Live Sync + Exit Safety Pill */}
           <div
@@ -750,10 +857,7 @@ export default function AppShell({ children }) {
               className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer whitespace-nowrap shrink-0"
             >
               <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-              <span className="2xl:hidden">{safeExiting ? '...' : 'Backup'}</span>
-              <span className="hidden 2xl:inline">
-                {safeExiting ? locale.common.backingUp : locale.common.safeExitBackup}
-              </span>
+              <span className="inline">{safeExiting ? '...' : 'Backup'}</span>
             </button>
           )}
 
@@ -777,15 +881,10 @@ export default function AppShell({ children }) {
               <span>Expired</span>
             ) : (
               <>
-                <span className="2xl:hidden">
+                <span>
                   {licenseInfo?.license?.plan_type === 'TRIAL_7D'
                     ? `${locale.common.trialLabel}: ${licenseInfo?.days_remaining ?? trialDays}d`
                     : `${licenseInfo?.days_remaining ?? trialDays}d`}
-                </span>
-                <span className="hidden 2xl:inline">
-                  {licenseInfo?.license?.plan_type === 'TRIAL_7D'
-                    ? `${locale.common.trialLabel}: ${licenseInfo?.days_remaining ?? trialDays} ${locale.common.daysLeft}`
-                    : `${licenseInfo?.license?.plan_type || locale.common.activePlan}: ${licenseInfo?.days_remaining ?? trialDays} ${locale.common.daysLeft}`}
                 </span>
               </>
             )}
@@ -976,6 +1075,9 @@ export default function AppShell({ children }) {
               <img
                 src={`${(apiClient.defaults.baseURL || 'http://localhost:5000/api').replace(/\/api\/?$/, '')}${myUserProfile.profile_photo_url}`}
                 alt={myUserProfile.name || 'Profile'}
+                onError={(e) => {
+                  e.currentTarget.style.display = 'none';
+                }}
                 className="w-6 h-6 rounded-full object-cover"
               />
             ) : (
@@ -993,6 +1095,29 @@ export default function AppShell({ children }) {
             </span>
           </Link>
 
+          {profile?.user?.role === 'OWNER' && (
+            <button
+              type="button"
+              onClick={() => setDevicesModalOpen(true)}
+              title={language === 'mr' ? 'मोबाईल डिव्हाइसेस व स्टाफ रिपोर्ट' : 'Mobile App Devices & Staff Reports'}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Smartphone className="w-3.5 h-3.5 text-[#0F3D91] shrink-0" />
+              <span className="hidden lg:inline">Devices</span>
+              {(mobileDeviceCounts.pending > 0 || mobileDeviceCounts.total > 0) && (
+                <span
+                  className={`rounded-full px-1.5 py-0 text-[10px] font-bold ${
+                    mobileDeviceCounts.pending > 0
+                      ? 'bg-amber-100 text-amber-800'
+                      : 'bg-blue-50 text-[#0F3D91]'
+                  }`}
+                >
+                  {mobileDeviceCounts.pending > 0 ? mobileDeviceCounts.pending : mobileDeviceCounts.total}
+                </span>
+              )}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={handleLogout}
@@ -1004,6 +1129,65 @@ export default function AppShell({ children }) {
           </button>
         </div>
       </header>
+
+      {/* Stacked Live Mobile Bill Notifications (stay until user clicks X) */}
+      {profile?.user?.role === 'OWNER' && billAlertsEnabled && mobileBillAlerts.length > 0 && (
+        <div className="shrink-0 bg-blue-50/95 border-b border-blue-200 px-3 py-1.5 space-y-1 z-30">
+          {mobileBillAlerts.map((b) => (
+            <div
+              key={b.id}
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-200 bg-white px-3 py-1 text-xs shadow-xs"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <Smartphone className="w-3.5 h-3.5 text-[#0F3D91] shrink-0" />
+                <span className="font-bold text-slate-900 truncate">{b.staff_name || 'Staff'}</span>
+                <span className="text-slate-400">•</span>
+                <span className="text-slate-700 font-medium truncate max-w-[260px]">
+                  {b.item_summary || 'Cycle Sale'}
+                </span>
+                <span className="text-slate-400">•</span>
+                <span className="font-bold text-emerald-700">
+                  {formatINR(b.grand_total || 0)}
+                </span>
+                {b.invoice_no && (
+                  <span className="font-mono text-[10px] text-slate-500">({b.invoice_no})</span>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => navigate('/sales', { state: { previewInvoiceId: b.id } })}
+                  className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  View
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('/sales', { state: { previewInvoiceId: b.id } })}
+                  className="rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-[#0F3D91] hover:bg-blue-100 cursor-pointer"
+                >
+                  Print
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate(`/sales/edit/${b.id}`)}
+                  className="rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 hover:bg-amber-100 cursor-pointer"
+                >
+                  Edit
+                </button>
+                <button
+                  type="button"
+                  title="Dismiss"
+                  onClick={() => setMobileBillAlerts((prev) => prev.filter((item) => item.id !== b.id))}
+                  className="rounded p-0.5 text-slate-500 hover:bg-rose-50 hover:text-rose-700 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* Free Trial Demo Company Mode Banner */}
       {!licenseInfo?.is_read_only && licenseInfo?.account_type === 'TRIAL_DEMO' && (
@@ -1215,6 +1399,16 @@ export default function AppShell({ children }) {
         </main>
       </div>
       <FyOnboardingModal />
+      <MobileDevicesModal
+        isOpen={devicesModalOpen}
+        onClose={() => setDevicesModalOpen(false)}
+        billAlertsEnabled={billAlertsEnabled}
+        onToggleBillAlerts={handleToggleBillAlerts}
+        onDevicesUpdated={(list) => {
+          const pending = list.filter((d) => d.approval_status === 'PENDING').length;
+          setMobileDeviceCounts({ total: list.length, pending });
+        }}
+      />
       <FyClosingModal open={fyClosingOpen} onClose={() => setFyClosingOpen(false)} />
     </div>
   );

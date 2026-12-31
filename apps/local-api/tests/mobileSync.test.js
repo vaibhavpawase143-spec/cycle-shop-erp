@@ -569,7 +569,7 @@ test('authenticateJwt immediately rejects revoked or missing mobile device_id wi
     async query(sql, params = []) {
       const s = String(sql);
       if (s === 'BEGIN' || s === 'COMMIT' || s === 'ROLLBACK' || s.includes('set_config')) return { rows: [] };
-      if (s.includes('SELECT is_active FROM user_devices')) {
+      if (s.includes('FROM user_devices') && s.includes('is_active')) {
         if (params[1] === activeDevId) return { rows: [{ is_active: true }] };
         if (params[1] === revokedDevId) return { rows: [{ is_active: false }] };
         return { rows: [] };
