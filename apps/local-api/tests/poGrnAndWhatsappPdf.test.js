@@ -1359,6 +1359,56 @@ test('CYCLE PO GRN short/damaged receipt populates GET /api/purchases/short-rece
   const shortB = await apiReq('/api/purchases/short-received', { token: firmBToken, firmId: s.firmBId });
   assert.equal(shortB.status, 200);
   assert.equal(shortB.json.short_received.length, 0);
+
+  // Zero-received CYCLE PO GRN (e.g. ordered 1, received 0, damaged 0) still appears in short-received
+  const zeroPoRes = await apiReq('/api/purchases/orders', {
+    method: 'POST',
+    token: s.ownerToken,
+    firmId: s.firmAId,
+    body: {
+      supplier_id: supId,
+      scope: 'CYCLE',
+      items: [{ item_scope: 'CYCLE', variant_id: variantId, item_name: 'sert', unit_code: 'PC', ordered_qty: 1, unit_rate: 7000, gst_rate: 5 }],
+    },
+  });
+  assert.equal(zeroPoRes.status, 201);
+  const zeroPo = zeroPoRes.json.purchase_order;
+
+  const zeroGrnRes = await apiReq(`/api/purchases/orders/${zeroPo.id}/receive`, {
+    method: 'POST',
+    token: s.ownerToken,
+    firmId: s.firmAId,
+    body: {
+      idempotency_key: `po-zero-short-${Date.now()}`,
+      items: [
+        {
+          po_item_id: zeroPo.items[0].id,
+          variant_id: variantId,
+          received_qty: 0,
+          damaged_qty: 0,
+          unit_rate: 7000,
+          gst_rate: 5,
+        },
+      ],
+    },
+  });
+  assert.equal(zeroGrnRes.status, 201);
+  assert.equal(zeroGrnRes.json.po.status, 'PARTIAL');
+
+  const shortA2 = await apiReq('/api/purchases/short-received', { token: s.ownerToken, firmId: s.firmAId });
+  assert.equal(shortA2.status, 200);
+  // 1 existing partial PURCHASE row (not double-counted) + 1 new zero-received PO row
+  assert.equal(shortA2.json.short_received.length, 2);
+  const zeroRow = shortA2.json.short_received.find((r) => r.po_id === zeroPo.id);
+  assert.ok(zeroRow, 'Zero-received PO item must appear in short-received register');
+  assert.equal(zeroRow.source_type, 'PO');
+  assert.equal(Number(zeroRow.invoiced_qty), 1);
+  assert.equal(Number(zeroRow.received_qty), 0);
+  assert.equal(Number(zeroRow.short_qty), 1);
+
+  const shortB2 = await apiReq('/api/purchases/short-received', { token: firmBToken, firmId: s.firmBId });
+  assert.equal(shortB2.status, 200);
+  assert.equal(shortB2.json.short_received.length, 0);
 });
 
 test('Direct-stock Purchase Return resolves default supplier + Transport & POD validation/firm isolation', async () => {
