@@ -1,6 +1,7 @@
 const salesService = require('../services/sales.service');
 const { UUID_REGEX } = require('../utils/schemaHelpers');
 const { buildInvoicePdfBuffer } = require('../utils/invoicePdfGenerator');
+const { normalizeIndianMobile } = require('../utils/phoneNormalizer');
 
 function getRequestMeta(req) {
   return {
@@ -142,6 +143,96 @@ async function downloadInvoicePdf(req, res) {
     return res.send(pdfBuf);
   } catch (err) {
     return handleError(res, err, 'Failed to generate invoice PDF');
+  }
+}
+
+async function sendInvoiceWhatsApp(req, res) {
+  try {
+    const { id } = req.params;
+    if (!UUID_REGEX.test(id)) {
+      return res.status(400).json({ error: 'Invalid invoice id' });
+    }
+    const data = await salesService.getSalesInvoiceById({
+      shopId: req.user.shop_id,
+      invoiceId: id,
+      firmId: req.user.firm_id || null,
+    });
+    if (!data || !data.invoice) {
+      return res.status(404).json({ error: 'Sales invoice not found' });
+    }
+    const inv = { ...data.invoice, items: data.items || data.invoice.items || [] };
+    const rawMobile = req.body?.mobile || inv.customer_mobile || inv.customer_phone || '';
+    const norm = normalizeIndianMobile(rawMobile);
+    if (!norm) {
+      return res.status(400).json({
+        error: 'Valid 10-digit Indian customer mobile number (+91) is required',
+        code: 'INVALID_MOBILE',
+      });
+    }
+
+    const pdfBuf = buildInvoicePdfBuffer(inv);
+    const invNo = String(inv.invoice_no || inv.invoice_number || id);
+    const safeNo = invNo.replace(/[^A-Za-z0-9_-]/g, '_');
+    const filename = `CyclePro_${safeNo}.pdf`;
+    const shopName = inv.firm_legal_name || inv.shop_name || 'CyclePro Showroom';
+    const grandTotal = Number(inv.grand_total || 0).toFixed(2);
+    const paidAmt = Number(inv.paid_amount || 0).toFixed(2);
+    const balAmt = Number(inv.balance_amount || 0).toFixed(2);
+    const message = [
+      `Thank you for shopping at *${shopName}*!`,
+      `Invoice: *${invNo}*`,
+      `Total: Rs.${grandTotal} | Paid: Rs.${paidAmt}${Number(balAmt) > 0 ? ` | Due: Rs.${balAmt}` : ''}`,
+      'Please find your invoice PDF attached/downloaded.',
+    ].join('\n');
+    const waUrl = `https://wa.me/${norm.waPhone}?text=${encodeURIComponent(message)}`;
+
+    const relayUrl = String(process.env.WHATSAPP_RELAY_URL || '').trim();
+    const relayToken = String(process.env.WHATSAPP_RELAY_TOKEN || '').trim();
+    if (relayUrl) {
+      try {
+        const headers = { 'Content-Type': 'application/json' };
+        if (relayToken) headers.Authorization = `Bearer ${relayToken}`;
+        const relayRes = await fetch(relayUrl, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            to: norm.waPhone,
+            message,
+            invoice_no: invNo,
+            filename,
+            pdf_base64: pdfBuf.toString('base64'),
+          }),
+          signal: AbortSignal.timeout(15000),
+        });
+        if (relayRes.ok) {
+          return res.json({
+            ok: true,
+            mode: 'RELAY_SENT',
+            normalized_mobile: norm.waPhone,
+            display_mobile: norm.display,
+            filename,
+            wa_url: waUrl,
+            message,
+            pdf_url: `/api/sales/invoices/${id}/pdf`,
+          });
+        }
+      } catch {
+        // fall through to safe manual WhatsApp + PDF fallback
+      }
+    }
+
+    return res.json({
+      ok: true,
+      mode: 'MANUAL_FALLBACK',
+      normalized_mobile: norm.waPhone,
+      display_mobile: norm.display,
+      filename,
+      wa_url: waUrl,
+      message,
+      pdf_url: `/api/sales/invoices/${id}/pdf`,
+    });
+  } catch (err) {
+    return handleError(res, err, 'Failed to prepare WhatsApp invoice');
   }
 }
 
@@ -407,6 +498,7 @@ module.exports = {
   listInvoices,
   getInvoiceById,
   downloadInvoicePdf,
+  sendInvoiceWhatsApp,
   updateInvoice,
   deleteInvoice,
   cancelInvoice,

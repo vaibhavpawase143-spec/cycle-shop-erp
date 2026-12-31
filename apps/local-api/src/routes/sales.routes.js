@@ -17,6 +17,7 @@ router.get('/invoices', controller.listInvoices);
 router.post('/invoices', controller.createInvoice);
 router.get('/invoices/:id', controller.getInvoiceById);
 router.get('/invoices/:id/pdf', controller.downloadInvoicePdf);
+router.post('/invoices/:id/send-whatsapp', controller.sendInvoiceWhatsApp);
 router.put('/invoices/:id', requireOwner, controller.updateInvoice);
 router.delete('/invoices/:id', requireOwner, controller.deleteInvoice);
 router.post('/invoices/:id/cancel', requireOwner, controller.cancelInvoice);
