@@ -1,4 +1,4 @@
-import { Component, useEffect, useMemo, useState } from 'react';
+import { Component, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bike,
@@ -132,6 +132,140 @@ function formatVariantLabel(v) {
   const spec = [v.size, v.color].filter(Boolean).join(' · ');
   const sku = v.sku_code ? ` [${v.sku_code}]` : '';
   return `${title}${spec ? ` — ${spec}` : ''}${sku}`;
+}
+
+function SearchableVariantCombobox({
+  variants = [],
+  value = '',
+  onSelect,
+  onAddCustom,
+  placeholder = 'Search variant, brand, model, SKU...',
+  compact = false,
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const wrapperRef = useRef(null);
+
+  const selectedVariant = useMemo(
+    () => variants.find((v) => v.id === value) || null,
+    [variants, value]
+  );
+
+  useEffect(() => {
+    function handleOutside(e) {
+      if (wrapperRef.current && !wrapperRef.current.contains(e.target)) {
+        setOpen(false);
+        setQuery('');
+      }
+    }
+    if (open) document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [open]);
+
+  const filtered = useMemo(() => {
+    const q = String(query || '').trim().toLowerCase();
+    if (!q) return variants;
+    return variants.filter((v) => {
+      const hay = [
+        v.brand_name,
+        v.model_name,
+        v.size,
+        v.color,
+        v.sku_code,
+        v.is_electric ? 'e-cycle electric' : 'normal',
+        formatVariantLabel(v),
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }, [variants, query]);
+
+  const displayText = open
+    ? query
+    : selectedVariant
+      ? `${formatVariantLabel(selectedVariant)}${selectedVariant.is_electric ? ' (E-Cycle)' : ''}`
+      : '';
+
+  return (
+    <div ref={wrapperRef} className="relative">
+      <input
+        type="text"
+        value={displayText}
+        placeholder={selectedVariant ? formatVariantLabel(selectedVariant) : placeholder}
+        onFocus={() => {
+          setOpen(true);
+          setQuery('');
+        }}
+        onChange={(e) => {
+          setOpen(true);
+          setQuery(e.target.value);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') {
+            setOpen(false);
+            setQuery('');
+          }
+        }}
+        className={`w-full rounded border border-slate-300 bg-white px-2 ${compact ? 'py-1 text-[11px]' : 'py-1 text-xs mb-1'}`}
+      />
+      {open && (
+        <div className="absolute z-40 mt-0.5 w-full max-h-56 overflow-y-auto rounded-lg border border-slate-200 bg-white shadow-lg">
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              setOpen(false);
+              setQuery('');
+              if (onAddCustom) onAddCustom();
+            }}
+            className="w-full text-left px-2.5 py-1.5 text-[11px] font-semibold text-[#0F3D91] bg-blue-50/70 hover:bg-blue-100 border-b border-slate-200 cursor-pointer"
+          >
+            + Add Custom Variant...
+          </button>
+          {value && (
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                setOpen(false);
+                setQuery('');
+                if (onSelect) onSelect(null);
+              }}
+              className="w-full text-left px-2.5 py-1 text-[10px] text-slate-500 hover:bg-slate-50 border-b border-slate-100 cursor-pointer"
+            >
+              Clear selection
+            </button>
+          )}
+          {filtered.length === 0 ? (
+            <div className="px-2.5 py-2 text-[11px] text-slate-500">
+              No matching variant. Click <strong>+ Add Custom Variant</strong> above.
+            </div>
+          ) : (
+            filtered.map((v) => (
+              <button
+                key={v.id}
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  setOpen(false);
+                  setQuery('');
+                  if (onSelect) onSelect(v);
+                }}
+                className={`w-full text-left px-2.5 py-1.5 text-[11px] hover:bg-slate-100 cursor-pointer ${
+                  v.id === value ? 'bg-blue-50 font-semibold text-[#0F3D91]' : 'text-slate-800'
+                }`}
+              >
+                {formatVariantLabel(v)}
+                {v.is_electric ? ' (E-Cycle)' : ''}
+              </button>
+            ))
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function resizeUnits(existingUnits, targetCount) {
@@ -953,14 +1087,11 @@ export default function PurchaseOrdersPanel({
                           + Add Custom Variant
                         </button>
                       </div>
-                      <select
+                      <SearchableVariantCombobox
+                        variants={safeVariants}
                         value={it.variant_id || ''}
-                        onChange={(e) => {
-                          if (e.target.value === ADD_CUSTOM_VARIANT_VALUE) {
-                            openCustomVariantModal('po', idx);
-                            return;
-                          }
-                          const v = safeVariants.find((item) => item.id === e.target.value);
+                        onAddCustom={() => openCustomVariantModal('po', idx)}
+                        onSelect={(v) => {
                           if (v) {
                             updatePoItem(idx, {
                               variant_id: v.id,
@@ -974,16 +1105,7 @@ export default function PurchaseOrdersPanel({
                             updatePoItem(idx, { variant_id: '' });
                           }
                         }}
-                        className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs mb-1"
-                      >
-                        <option value="">-- Select Cycle Variant --</option>
-                        <option value={ADD_CUSTOM_VARIANT_VALUE}>+ Add Custom Variant...</option>
-                        {safeVariants.map((v) => (
-                          <option key={v.id} value={v.id}>
-                            {formatVariantLabel(v)}{v.is_electric ? ' (E-Cycle)' : ''}
-                          </option>
-                        ))}
-                      </select>
+                      />
                       <input
                         required
                         value={it.item_name}
@@ -1372,14 +1494,12 @@ export default function PurchaseOrdersPanel({
                                         + Add Custom Variant
                                       </button>
                                     </div>
-                                    <select
+                                    <SearchableVariantCombobox
+                                      compact
+                                      variants={safeVariants}
                                       value={l.variant_id || ''}
-                                      onChange={(e) => {
-                                        if (e.target.value === ADD_CUSTOM_VARIANT_VALUE) {
-                                          openCustomVariantModal('grn', idx);
-                                          return;
-                                        }
-                                        const v = safeVariants.find((item) => item.id === e.target.value);
+                                      onAddCustom={() => openCustomVariantModal('grn', idx)}
+                                      onSelect={(v) => {
                                         updateReceiveLine(
                                           idx,
                                           v
@@ -1396,16 +1516,7 @@ export default function PurchaseOrdersPanel({
                                             : { variant_id: '' }
                                         );
                                       }}
-                                      className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-[11px]"
-                                    >
-                                      <option value="">-- Select Cycle Variant --</option>
-                                      <option value={ADD_CUSTOM_VARIANT_VALUE}>+ Add Custom Variant...</option>
-                                      {safeVariants.map((v) => (
-                                        <option key={v.id} value={v.id}>
-                                          {formatVariantLabel(v)}{v.is_electric ? ' (E-Cycle)' : ''}
-                                        </option>
-                                      ))}
-                                    </select>
+                                    />
                                   </div>
 
                                   <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
