@@ -43,7 +43,7 @@ async function getPurchaseMeta(req, res) {
     const data = await withShopRls(shopId, async (client) => {
       const firm = await resolveActiveFirm(client, shopId, tokenFirmId);
       const suppliersRes = await client.query(
-        `SELECT id, name, branch_name, gstin, state, state_code, phone, address, credit_days, current_balance,
+        `SELECT id, name, branch_name, gstin, state, state_code, phone, mobile, email, address, credit_days, current_balance,
                 COALESCE(supply_scope, 'CYCLE') AS supply_scope
          FROM suppliers
          WHERE shop_id = $1 AND is_active = TRUE
@@ -74,8 +74,9 @@ async function getPurchaseMeta(req, res) {
          LEFT JOIN purchases p ON p.id = cu.purchase_id
          LEFT JOIN suppliers s ON s.id = p.supplier_id
          WHERE cu.shop_id = $1 AND cu.status = 'AVAILABLE'
+           AND ($2::uuid IS NULL OR cu.firm_id = $2::uuid)
          ORDER BY cu.created_at DESC`,
-        [shopId]
+        [shopId, firm?.id || null]
       );
       return {
         active_firm: firm,
@@ -99,6 +100,7 @@ async function createSupplier(req, res) {
     gstin = '',
     state = 'Maharashtra',
     phone = '',
+    email = '',
     address = '',
     credit_days = 45,
     supply_scope = 'CYCLE',
@@ -118,8 +120,8 @@ async function createSupplier(req, res) {
     const supplier = await withShopRls(shopId, async (client) => {
       const firm = await resolveActiveFirm(client, shopId, tokenFirmId);
       const r = await client.query(
-        `INSERT INTO suppliers (id, shop_id, firm_id, name, supplier_name, branch_name, supplier_type, supply_scope, gstin, state, phone, mobile, address, credit_days)
-         VALUES ($1, $2, $3, $4, $4, $5, 'Distributor', $6, $7, $8, $9, $9, $10, $11)
+        `INSERT INTO suppliers (id, shop_id, firm_id, name, supplier_name, branch_name, supplier_type, supply_scope, gstin, state, phone, mobile, email, address, credit_days)
+         VALUES ($1, $2, $3, $4, $4, $5, 'Distributor', $6, $7, $8, $9, $9, $10, $11, $12)
          RETURNING *`,
         [
           id,
@@ -131,6 +133,7 @@ async function createSupplier(req, res) {
           String(gstin || '').trim().toUpperCase() || null,
           String(state || 'Maharashtra').trim(),
           String(phone || '').trim() || null,
+          String(email || '').trim() || null,
           String(address || '').trim() || null,
           Number(credit_days) || 45,
         ]
@@ -831,7 +834,8 @@ async function createPurchase(req, res) {
 // ----------------------------------------------------------------------------
 
 async function listShortReceived(req, res) {
-  const { shop_id: shopId } = req.user;
+  const { shop_id: shopId, firm_id: tokenFirmId } = req.user;
+  const firmId = req.query.firm_id || tokenFirmId || null;
   try {
     const items = await withShopRls(shopId, async (client) => {
       const r = await client.query(
@@ -845,8 +849,9 @@ async function listShortReceived(req, res) {
          JOIN cycle_variants v ON v.id = pi.variant_id
          JOIN cycle_models m ON m.id = v.model_id
          WHERE pi.shop_id = $1 AND pi.invoiced_qty > pi.received_qty
+           AND ($2::uuid IS NULL OR p.firm_id = $2::uuid)
          ORDER BY p.invoice_date DESC`,
-        [shopId]
+        [shopId, firmId]
       );
       return r.rows;
     });
@@ -858,7 +863,8 @@ async function listShortReceived(req, res) {
 }
 
 async function listTransport(req, res) {
-  const { shop_id: shopId } = req.user;
+  const { shop_id: shopId, firm_id: tokenFirmId } = req.user;
+  const firmId = req.query.firm_id || tokenFirmId || null;
   try {
     const entries = await withShopRls(shopId, async (client) => {
       const r = await client.query(
@@ -867,8 +873,9 @@ async function listTransport(req, res) {
          JOIN purchases p ON p.id = td.purchase_id
          JOIN suppliers s ON s.id = p.supplier_id
          WHERE td.shop_id = $1
+           AND ($2::uuid IS NULL OR p.firm_id = $2::uuid)
          ORDER BY td.created_at DESC`,
-        [shopId]
+        [shopId, firmId]
       );
       return r.rows;
     });
@@ -907,7 +914,8 @@ async function markPodReceived(req, res) {
 }
 
 async function listPurchaseReturns(req, res) {
-  const { shop_id: shopId } = req.user;
+  const { shop_id: shopId, firm_id: tokenFirmId } = req.user;
+  const firmId = req.query.firm_id || tokenFirmId || null;
   try {
     const returns = await withShopRls(shopId, async (client) => {
       const r = await client.query(
@@ -921,8 +929,9 @@ async function listPurchaseReturns(req, res) {
          JOIN cycle_models m ON m.id = v.model_id
          LEFT JOIN purchases p ON p.id = pr.purchase_id
          WHERE pr.shop_id = $1
+           AND ($2::uuid IS NULL OR pr.firm_id = $2::uuid)
          ORDER BY pr.return_date DESC, pr.created_at DESC`,
-        [shopId]
+        [shopId, firmId]
       );
       return r.rows;
     });
@@ -958,7 +967,7 @@ async function createPurchaseReturn(req, res) {
          FROM cycle_units cu
          LEFT JOIN purchases p ON p.id = cu.purchase_id
          WHERE cu.id = $1 AND cu.shop_id = $2
-         FOR UPDATE`,
+         FOR UPDATE OF cu`,
         [cycle_unit_id, shopId]
       );
       if (unitRes.rows.length === 0) {

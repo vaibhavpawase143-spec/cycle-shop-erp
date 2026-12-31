@@ -266,7 +266,7 @@ export default function PurchaseOrdersPanel({
       scope,
       status: 'DRAFT',
       gst_mode: 'REGULAR',
-      supplier_phone: firstSup?.phone || '',
+      supplier_phone: firstSup?.phone || firstSup?.mobile || '',
       supplier_email: firstSup?.email || '',
       notes: '',
       items: [emptyPoItem(scope)],
@@ -312,7 +312,7 @@ export default function PurchaseOrdersPanel({
     setPoForm((prev) => ({
       ...prev,
       supplier_id: supplierId,
-      supplier_phone: sup?.phone || '',
+      supplier_phone: sup?.phone || sup?.mobile || '',
       supplier_email: sup?.email || '',
     }));
   }
