@@ -137,14 +137,30 @@ function buildInvoiceShareContext(invoice, shopNameFallback = 'CyclePro Showroom
   return { text: lines.join('\n'), phonePrefix };
 }
 
+export function normalizeIndianMobile(raw) {
+  const cleaned = String(raw || '').replace(/[^\d+]/g, '');
+  let digits = cleaned.replace(/^\+/, '');
+  if (digits.length === 12 && digits.startsWith('91')) digits = digits.slice(2);
+  else if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);
+  if (!/^[6-9]\d{9}$/.test(digits)) return null;
+  return {
+    digits,
+    waPhone: `91${digits}`,
+    e164: `+91${digits}`,
+    display: `+91 ${digits.slice(0, 5)} ${digits.slice(5)}`,
+  };
+}
+
 /**
  * Formats a WhatsApp `wa.me` URL pre-filled with the formatted invoice summary.
  */
-export function buildWhatsAppInvoiceUrl(invoice, shopNameFallback = 'CyclePro Showroom') {
+export function buildWhatsAppInvoiceUrl(invoice, shopNameFallback = 'CyclePro Showroom', mobileOverride = null) {
   if (!invoice) return 'https://wa.me/';
   const { text, phonePrefix } = buildInvoiceShareContext(invoice, shopNameFallback);
+  const norm = mobileOverride ? normalizeIndianMobile(mobileOverride) : null;
+  const finalPhone = norm ? norm.waPhone : phonePrefix;
   const encoded = encodeURIComponent(text);
-  return phonePrefix ? `https://wa.me/${phonePrefix}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
+  return finalPhone ? `https://wa.me/${finalPhone}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
 }
 
 export function buildPrintableInvoiceHtml(printableElement, title = 'CyclePro Invoice') {
@@ -177,8 +193,10 @@ export async function shareInvoiceWhatsAppWithPdf({
   invoice,
   shopNameFallback = 'CyclePro Showroom',
   printableElement = null,
+  mobileOverride = null,
 }) {
-  const waUrl = buildWhatsAppInvoiceUrl(invoice, shopNameFallback);
+  const effectiveMobile = mobileOverride || invoice?.customer_mobile || invoice?.customer_phone || '';
+  const waUrl = buildWhatsAppInvoiceUrl(invoice, shopNameFallback, effectiveMobile);
   const invoiceNo = String(invoice?.invoice_no || invoice?.invoice_number || invoice?.estimate_no || 'Invoice')
     .replace(/[^A-Za-z0-9_-]/g, '_');
 
@@ -189,6 +207,20 @@ export async function shareInvoiceWhatsAppWithPdf({
   }
 
   let pdfResult = { ok: false, mode: 'TEXT_ONLY', filePath: null };
+
+  // Check optional backend WhatsApp relay (sends PDF directly when configured in VPS .env)
+  if (invoice?.id && effectiveMobile && normalizeIndianMobile(effectiveMobile)) {
+    try {
+      const relayRes = await apiClient.post(`/sales/invoices/${invoice.id}/send-whatsapp`, {
+        mobile: effectiveMobile,
+      });
+      if (relayRes?.data?.mode === 'RELAY_SENT') {
+        return { waUrl, popupBlocked: !openedWin, ok: true, mode: 'RELAY_SENT', filePath: relayRes.data.filename };
+      }
+    } catch {
+      // ignore and fall back to local/browser PDF download
+    }
+  }
 
   if (printableElement) {
     const html = buildPrintableInvoiceHtml(printableElement, `Invoice_${invoiceNo}`);

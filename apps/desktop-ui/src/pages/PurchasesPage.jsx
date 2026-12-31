@@ -17,12 +17,14 @@ import { emitDataUpdated } from '../utils/dataSync';
 import apiClient from '../api/client';
 import SearchableStateSelect from '../components/common/SearchableStateSelect';
 import SearchableBankSelect from '../components/common/SearchableBankSelect';
+import PurchaseOrdersPanel from '../components/purchases/PurchaseOrdersPanel';
 import { sanitizeNumericInput } from '../utils/numericInput';
 import { useLanguage } from '../i18n/LanguageContext';
 import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
 
 const TABS = [
   { id: 'new', label: 'New Purchase (F4)' },
+  { id: 'po', label: 'Purchase Orders (PO → GRN)' },
   { id: 'register', label: 'Purchase Register' },
   { id: 'short', label: 'Short Received' },
   { id: 'transport', label: 'Transport & POD' },
@@ -732,10 +734,26 @@ function PurchasesContent({ activeFirm }) {
                 : 'border-transparent text-slate-500 hover:text-slate-800'
             }`}
           >
-            {tab.id === 'new' ? s.newPurchase : tab.id === 'register' ? s.register : tab.id === 'short' ? s.short : tab.id === 'transport' ? s.transport : s.returns}
+            {tab.id === 'new' ? s.newPurchase : tab.id === 'po' ? 'Purchase Orders (PO)' : tab.id === 'register' ? s.register : tab.id === 'short' ? s.short : tab.id === 'transport' ? s.transport : s.returns}
           </button>
         ))}
       </div>
+
+      {/* TAB: Purchase Orders (PO -> GRN Validation) */}
+      {activeTab === 'po' && (
+        <PurchaseOrdersPanel
+          suppliers={meta.suppliers || []}
+          spareCatalog={spareCatalog || []}
+          activeFirm={activeFirm || meta.active_firm}
+          onGrnPosted={() => {
+            loadSparePartsCatalog();
+            loadAllData?.();
+            emitDataUpdated('stock');
+            emitDataUpdated('spare-parts');
+            emitDataUpdated('purchases');
+          }}
+        />
+      )}
 
       {/* TAB 1: New Purchase (F4) */}
       {activeTab === 'new' && (

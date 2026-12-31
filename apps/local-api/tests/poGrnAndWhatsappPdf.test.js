@@ -1,0 +1,278 @@
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('crypto');
+const http = require('http');
+const jwt = require('jsonwebtoken');
+
+require('dotenv').config({ path: require('path').resolve(__dirname, '../.env') });
+const pool = require('../src/db/pool');
+const { runAutoMigrations } = require('../src/db/autoMigrate');
+const { JWT_SECRET } = require('../src/utils/jwtConfig');
+const { normalizeIndianMobile } = require('../src/utils/phoneNormalizer');
+
+let app;
+let server;
+let baseUrl;
+const createdOwnerIds = [];
+
+async function apiReq(path, { method = 'GET', token, firmId, body } = {}) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (firmId) headers['X-Firm-Id'] = firmId;
+  const res = await fetch(`${baseUrl}${path}`, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const ct = res.headers.get('content-type') || '';
+  if (ct.includes('application/pdf')) {
+    const buf = Buffer.from(await res.arrayBuffer());
+    return { status: res.status, buffer: buf, contentType: ct };
+  }
+  const text = await res.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch { /* ignore */ }
+  return { status: res.status, json, text };
+}
+
+async function seedShop(tag) {
+  const ownerId = crypto.randomUUID();
+  const shopId = crypto.randomUUID();
+  const firmAId = crypto.randomUUID();
+  const firmBId = crypto.randomUUID();
+  const ownerUserId = crypto.randomUUID();
+  const staffUserId = crypto.randomUUID();
+  createdOwnerIds.push(ownerId);
+
+  const ownerRoleId = (await pool.query(`SELECT id FROM roles WHERE UPPER(name) = 'OWNER' LIMIT 1`)).rows[0].id;
+  const staffRoleId = (await pool.query(`SELECT id FROM roles WHERE UPPER(name) <> 'OWNER' LIMIT 1`)).rows[0].id;
+
+  await pool.query(
+    `INSERT INTO owners (id, full_name, email, phone, password_hash) VALUES ($1,$2,$3,$4,'hash')`,
+    [ownerId, `PO Owner ${tag}`, `po-${tag}-${Date.now()}@example.test`, `9${String(Math.floor(100000000 + Math.random() * 899999999))}`]
+  );
+  await pool.query(
+    `INSERT INTO shops (id, owner_id, name, code, state, state_code) VALUES ($1,$2,$3,$4,'Maharashtra','27')`,
+    [shopId, ownerId, `PO Shop ${tag}`, `PO-${tag}-${Date.now().toString().slice(-4)}`]
+  );
+  for (const [fId, fName, isDef] of [[firmAId, `Firm A ${tag}`, true], [firmBId, `Firm B ${tag}`, false]]) {
+    await pool.query(
+      `INSERT INTO firms (id, owner_id, legal_name, trade_name, gst_registration_type, state, state_code, address, is_active)
+       VALUES ($1,$2,$3,$3,'REGULAR','Maharashtra','27','Pune',TRUE)`,
+      [fId, ownerId, fName]
+    );
+    await pool.query(
+      `INSERT INTO shop_firm_map (shop_id, firm_id, is_default) VALUES ($1,$2,$3)`,
+      [shopId, fId, isDef]
+    );
+  }
+  await pool.query(
+    `INSERT INTO licenses (id, owner_id, shop_id, plan_name, status, max_devices, trial_starts_at, trial_ends_at)
+     VALUES ($1,$2,$3,'PRO_ANNUAL','ACTIVE',5,NOW(),NOW() + INTERVAL '365 days')`,
+    [crypto.randomUUID(), ownerId, shopId]
+  );
+  await pool.query(
+    `INSERT INTO users (id, shop_id, owner_id, role_id, full_name, username, email, phone, password_hash, is_active)
+     VALUES ($1,$2,$3,$4,'Owner',$5,$6,'9811122233','hash',TRUE),
+            ($7,$2,$3,$8,'Staff',$9,$10,'9811122244','hash',TRUE)`,
+    [ownerUserId, shopId, ownerId, ownerRoleId, `own-${tag}-${Date.now()}`, `own-${tag}-${Date.now()}@t.test`, staffUserId, staffRoleId, `stf-${tag}-${Date.now()}`, `stf-${tag}-${Date.now()}@t.test`]
+  );
+
+  const ownerToken = jwt.sign({ user_id: ownerUserId, owner_id: ownerId, shop_id: shopId, firm_id: firmAId, role: 'OWNER' }, JWT_SECRET, { expiresIn: '1h' });
+  const staffToken = jwt.sign({ user_id: staffUserId, owner_id: ownerId, shop_id: shopId, firm_id: firmAId, role: 'EMPLOYEE' }, JWT_SECRET, { expiresIn: '1h' });
+  return { shopId, ownerId, firmAId, firmBId, ownerUserId, staffUserId, ownerToken, staffToken };
+}
+
+before(async () => {
+  await runAutoMigrations();
+  app = require('../src/server');
+  server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  baseUrl = `http://127.0.0.1:${server.address().port}`;
+});
+
+after(async () => {
+  if (server) await new Promise((resolve) => server.close(resolve));
+  for (const oid of createdOwnerIds) {
+    await pool.query(`DELETE FROM owners WHERE id = $1`, [oid]).catch(() => {});
+  }
+  await pool.end();
+});
+
+test('Track A: approval-status user_id mismatch returns 401 & invalid UUIDs return 400', async () => {
+  const s = await seedShop('TA');
+  const devId = crypto.randomUUID();
+  await pool.query(
+    `INSERT INTO user_devices (id, user_id, shop_id, device_name, is_active, approval_status)
+     VALUES ($1,$2,$3,'Mobile Test',TRUE,'APPROVED')`,
+    [devId, s.staffUserId, s.shopId]
+  );
+  const badPollToken = jwt.sign(
+    { user_id: s.ownerUserId, shop_id: s.shopId, device_id: devId, purpose: 'mobile_approval_poll' },
+    JWT_SECRET,
+    { expiresIn: '10m' }
+  );
+  const mismatch = await apiReq('/api/mobile/approval-status', { method: 'POST', body: { pending_token: badPollToken } });
+  assert.equal(mismatch.status, 401);
+
+  assert.equal((await apiReq('/api/mobile/devices/not-a-uuid/report', { token: s.ownerToken })).status, 400);
+  assert.equal((await apiReq('/api/mobile/devices/approve', { method: 'POST', token: s.ownerToken, body: { device_id: 'bad-id' } })).status, 400);
+  assert.equal((await apiReq('/api/mobile/devices/reject', { method: 'POST', token: s.ownerToken, body: { device_id: 'bad-id' } })).status, 400);
+  assert.equal((await apiReq('/api/staff/not-a-uuid/discount-settings', { method: 'PUT', token: s.ownerToken, body: { discount_limit_type: 'PERCENT', discount_limit_value: 15 } })).status, 400);
+});
+
+test('Track B: PO -> Dispatch -> GRN validation (zero stock on PO, PR=2 PC rule, idempotency, RBAC, cross-shop)', async () => {
+  const s1 = await seedShop('PO1');
+  const s2 = await seedShop('PO2');
+
+  const supId = (
+    await pool.query(
+      `INSERT INTO suppliers (id, shop_id, firm_id, name, supplier_name, phone, email, state, supply_scope)
+       VALUES ($1,$2,$3,'Alpha Spares','Alpha Spares','9822334455','alpha@spares.test','Maharashtra','BOTH') RETURNING id`,
+      [crypto.randomUUID(), s1.shopId, s1.firmAId]
+    )
+  ).rows[0].id;
+
+  const partId = (
+    await pool.query(
+      `INSERT INTO spare_parts (id, shop_id, firm_id, supplier_id, sku, name, unit_code, pack_qty, allow_pair_split, purchase_price, selling_price, stock_qty, active)
+       VALUES ($1,$2,$3,$4,'PED-PR-1','Pedal Pair','PR',2,TRUE,120,200,0,TRUE) RETURNING id`,
+      [crypto.randomUUID(), s1.shopId, s1.firmAId, supId]
+    )
+  ).rows[0].id;
+
+  // Create PO as DRAFT
+  const createRes = await apiReq('/api/purchases/orders', {
+    method: 'POST',
+    token: s1.ownerToken,
+    firmId: s1.firmAId,
+    body: {
+      supplier_id: supId,
+      scope: 'SPARE_PARTS',
+      status: 'DRAFT',
+      gst_mode: 'REGULAR',
+      notes: 'Urgent order',
+      items: [
+        { item_scope: 'SPARE_PARTS', spare_part_id: partId, sku: 'PED-PR-1', item_name: 'Pedal Pair', unit_code: 'PR', ordered_qty: 5, unit_rate: 120, gst_rate: 18, selling_price: 200 },
+      ],
+    },
+  });
+  assert.equal(createRes.status, 201);
+  const po = createRes.json.purchase_order;
+  assert.equal(po.status, 'DRAFT');
+  assert.equal(po.supplier_phone, '9822334455');
+  assert.equal(po.supplier_email, 'alpha@spares.test');
+
+  // Verify zero stock change on PO save
+  const stockAfterPo = (await pool.query(`SELECT stock_qty FROM spare_parts WHERE id = $1`, [partId])).rows[0].stock_qty;
+  assert.equal(Number(stockAfterPo), 0);
+
+  // Dispatch WhatsApp + Email fallback (status -> SENT, logs appended)
+  const waRes = await apiReq(`/api/purchases/orders/${po.id}/dispatch`, {
+    method: 'POST',
+    token: s1.ownerToken,
+    firmId: s1.firmAId,
+    body: { channel: 'WHATSAPP' },
+  });
+  assert.equal(waRes.status, 200);
+  assert.ok(waRes.json.wa_url.startsWith('https://wa.me/919822334455?text='));
+  assert.equal(waRes.json.po_status, 'SENT');
+
+  const stockAfterDispatch = (await pool.query(`SELECT stock_qty FROM spare_parts WHERE id = $1`, [partId])).rows[0].stock_qty;
+  assert.equal(Number(stockAfterDispatch), 0);
+
+  // RBAC & cross-shop & bad UUID
+  assert.equal((await apiReq('/api/purchases/orders', { token: s1.staffToken })).status, 403);
+  assert.equal((await apiReq(`/api/purchases/orders/${po.id}/dispatch`, { method: 'POST', token: s2.ownerToken, body: { channel: 'WHATSAPP' } })).status, 404);
+  assert.equal((await apiReq('/api/purchases/orders/not-uuid/receive', { method: 'POST', token: s1.ownerToken, body: { idempotency_key: 'k', items: [] } })).status, 400);
+
+  // Receive partial GRN: 3 PR received (+ 1 damaged, 1 short) => 3 * 2 = 6 base PCs stocked in!
+  const idempKey = `po-grn-test-${Date.now()}`;
+  const recRes = await apiReq(`/api/purchases/orders/${po.id}/receive`, {
+    method: 'POST',
+    token: s1.ownerToken,
+    firmId: s1.firmAId,
+    body: {
+      idempotency_key: idempKey,
+      invoice_number: 'SUP-INV-101',
+      items: [
+        { po_item_id: po.items[0].id, spare_part_id: partId, unit_code: 'PR', received_qty: 3, damaged_qty: 1, unit_rate: 125, gst_rate: 18, selling_price: 200 },
+      ],
+    },
+  });
+  assert.equal(recRes.status, 201);
+  assert.equal(recRes.json.po.status, 'PARTIAL');
+  const stockAfterGrn = (await pool.query(`SELECT stock_qty FROM spare_parts WHERE id = $1`, [partId])).rows[0].stock_qty;
+  assert.equal(Number(stockAfterGrn), 6);
+
+  // Idempotent replay does NOT double-stock
+  const replayRes = await apiReq(`/api/purchases/orders/${po.id}/receive`, {
+    method: 'POST',
+    token: s1.ownerToken,
+    firmId: s1.firmAId,
+    body: {
+      idempotency_key: idempKey,
+      invoice_number: 'SUP-INV-101',
+      items: [
+        { po_item_id: po.items[0].id, spare_part_id: partId, unit_code: 'PR', received_qty: 3, damaged_qty: 1, unit_rate: 125, gst_rate: 18, selling_price: 200 },
+      ],
+    },
+  });
+  assert.equal(replayRes.status, 200);
+  assert.equal(replayRes.json.idempotent_replay, true);
+  const stockAfterReplay = (await pool.query(`SELECT stock_qty FROM spare_parts WHERE id = $1`, [partId])).rows[0].stock_qty;
+  assert.equal(Number(stockAfterReplay), 6);
+});
+
+test('Track C: +91 normalization, invoice PDF download, WhatsApp fallback, and firm isolation', async () => {
+  assert.equal(normalizeIndianMobile('+91 98765 43210').waPhone, '919876543210');
+  assert.equal(normalizeIndianMobile('09876543210').waPhone, '919876543210');
+  assert.equal(normalizeIndianMobile('9876543210').e164, '+919876543210');
+  assert.equal(normalizeIndianMobile('0000000000'), null);
+  assert.equal(normalizeIndianMobile('12345'), null);
+
+  const s = await seedShop('TC');
+  const custId = crypto.randomUUID();
+  const invId = crypto.randomUUID();
+  await pool.query(
+    `INSERT INTO customers (id, shop_id, name, full_name, phone, mobile) VALUES ($1,$2,'Test Buyer','Test Buyer','9876543210','9876543210')`,
+    [custId, s.shopId]
+  );
+  await pool.query(
+    `INSERT INTO sales_invoices (id, shop_id, firm_id, customer_id, invoice_no, invoice_number, invoice_date, invoice_type, billing_mode, subtotal, grand_total, paid_amount, balance_amount, payment_status, created_by)
+     VALUES ($1,$2,$3,$4,'INV-TC-001','INV-TC-001',NOW(),'RETAIL','GST',1000,1050,1050,0,'PAID',$5)`,
+    [invId, s.shopId, s.firmAId, custId, s.ownerUserId]
+  );
+
+  // PDF works for Firm A
+  const pdfRes = await apiReq(`/api/sales/invoices/${invId}/pdf`, { token: s.ownerToken, firmId: s.firmAId });
+  assert.equal(pdfRes.status, 200);
+  assert.ok(pdfRes.buffer.toString('utf8').startsWith('%PDF-1.4'));
+
+  // Cross-firm blocked for Firm B (404)
+  const firmBToken = jwt.sign({ user_id: s.ownerUserId, owner_id: s.ownerId, shop_id: s.shopId, firm_id: s.firmBId, role: 'OWNER' }, JWT_SECRET, { expiresIn: '1h' });
+  const crossFirm = await apiReq(`/api/sales/invoices/${invId}/pdf`, { token: firmBToken, firmId: s.firmBId });
+  assert.equal(crossFirm.status, 404);
+
+  // Invalid mobile override returns 400
+  const badMob = await apiReq(`/api/sales/invoices/${invId}/send-whatsapp`, {
+    method: 'POST',
+    token: s.ownerToken,
+    firmId: s.firmAId,
+    body: { mobile: '12345' },
+  });
+  assert.equal(badMob.status, 400);
+
+  // Valid +91 mobile returns fallback payload cleanly
+  const waOk = await apiReq(`/api/sales/invoices/${invId}/send-whatsapp`, {
+    method: 'POST',
+    token: s.ownerToken,
+    firmId: s.firmAId,
+    body: { mobile: '+91 98765 43210' },
+  });
+  assert.equal(waOk.status, 200);
+  assert.equal(waOk.json.ok, true);
+  assert.equal(waOk.json.normalized_mobile, '919876543210');
+  assert.ok(waOk.json.wa_url.startsWith('https://wa.me/919876543210?text='));
+  assert.equal(waOk.json.pdf_url, `/api/sales/invoices/${invId}/pdf`);
+});

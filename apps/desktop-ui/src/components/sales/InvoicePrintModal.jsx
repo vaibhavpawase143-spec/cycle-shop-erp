@@ -81,6 +81,11 @@ export default function InvoicePrintModal({
 
   const [whatsappNotice, setWhatsappNotice] = useState('');
   const [sharingWhatsapp, setSharingWhatsapp] = useState(false);
+  const [waMobile, setWaMobile] = useState('');
+
+  useEffect(() => {
+    setWaMobile(String(invoice?.customer_mobile || invoice?.customer_phone || ''));
+  }, [invoice?.id, invoice?.customer_mobile, invoice?.customer_phone]);
 
   if (!open || !invoice) return null;
 
@@ -88,12 +93,15 @@ export default function InvoicePrintModal({
     const resPromise = shareInvoiceWhatsAppWithPdf({
       invoice,
       printableElement: printRef.current,
+      mobileOverride: waMobile.trim() || null,
     });
     setSharingWhatsapp(true);
     setWhatsappNotice('');
     try {
       const res = await resPromise;
-      if (res.mode === 'ELECTRON_PDF' && res.filePath) {
+      if (res.mode === 'RELAY_SENT') {
+        setWhatsappNotice(`Invoice PDF sent directly to WhatsApp (${res.filePath})!`);
+      } else if (res.mode === 'ELECTRON_PDF' && res.filePath) {
         setWhatsappNotice(`WhatsApp opened with bill text + PDF saved: ${res.filePath} (drag & drop to attach).`);
       } else if (res.mode === 'BROWSER_PDF_DOWNLOAD' && res.filePath) {
         setWhatsappNotice(`WhatsApp opened with bill text + PDF downloaded (${res.filePath}) — attach it in WhatsApp!`);
@@ -281,6 +289,14 @@ export default function InvoicePrintModal({
 
             {!isDraftPreview && (
               <>
+                <input
+                  type="tel"
+                  value={waMobile}
+                  onChange={(e) => setWaMobile(e.target.value)}
+                  placeholder="+91 98XXXXXXXX"
+                  aria-label="Customer WhatsApp mobile"
+                  className="w-32 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-[11px] font-mono text-slate-800"
+                />
                 <button
                   type="button"
                   disabled={sharingWhatsapp}
