@@ -8,6 +8,7 @@ const { JWT_SECRET } = require('../utils/jwtConfig');
 const salesService = require('../services/sales.service');
 const purchasesService = require('../services/purchases.service');
 const ledgerService = require('../services/ledger.service');
+const { UUID_REGEX } = require('../utils/schemaHelpers');
 
 const AVAILABLE_STATUSES = new Set(['AVAILABLE', 'IN_STOCK']);
 
@@ -408,7 +409,7 @@ async function listDevices(req, res) {
 }
 
 async function getRecentMobileBills(req, res) {
-  const { shop_id: shopId } = req.user;
+  const { shop_id: shopId, firm_id: firmId = null } = req.user;
   const sinceRaw = String(req.query.since || '').trim();
   const sinceIso = sinceRaw && !Number.isNaN(Date.parse(sinceRaw)) ? new Date(sinceRaw).toISOString() : null;
 
@@ -461,9 +462,10 @@ async function getRecentMobileBills(req, res) {
            AND mti.status = 'APPLIED'
            AND COALESCE(si.status, 'ACTIVE') <> 'CANCELLED'
            AND ($2::timestamptz IS NULL OR mti.created_at > $2::timestamptz)
+           AND ($3::uuid IS NULL OR si.firm_id IS NULL OR si.firm_id = $3::uuid)
          ORDER BY mti.created_at ASC
          LIMIT 20`,
-        [shopId, sinceIso]
+        [shopId, sinceIso, firmId || null]
       );
       return r.rows;
     });
@@ -475,11 +477,11 @@ async function getRecentMobileBills(req, res) {
 }
 
 async function getDeviceReport(req, res) {
-  const { shop_id: shopId } = req.user;
+  const { shop_id: shopId, firm_id: firmId = null } = req.user;
   const deviceId = String(req.params.deviceId || '').trim();
   const period = String(req.query.period || 'MONTH').trim().toUpperCase();
-  if (!deviceId) {
-    return res.status(400).json({ error: 'deviceId is required' });
+  if (!deviceId || !UUID_REGEX.test(deviceId)) {
+    return res.status(400).json({ error: 'Valid deviceId UUID is required' });
   }
 
   let dateClause = '';
@@ -542,9 +544,10 @@ async function getDeviceReport(req, res) {
            FROM sales_invoices si
            WHERE si.shop_id = $1
              AND si.created_by = $2
+             AND ($3::uuid IS NULL OR si.firm_id IS NULL OR si.firm_id = $3::uuid)
              AND COALESCE(si.status, 'ACTIVE') <> 'CANCELLED'
              ${dateClause}`,
-          [shopId, device.user_id]
+          [shopId, device.user_id, firmId || null]
         ),
         client.query(
           `SELECT COALESCE(SUM(COALESCE(it.qty, 1)), 0)::int AS cycles_sold_qty
@@ -552,9 +555,10 @@ async function getDeviceReport(req, res) {
            JOIN sales_invoices si ON si.id = it.sales_invoice_id
            WHERE si.shop_id = $1
              AND si.created_by = $2
+             AND ($3::uuid IS NULL OR si.firm_id IS NULL OR si.firm_id = $3::uuid)
              AND COALESCE(si.status, 'ACTIVE') <> 'CANCELLED'
              ${dateClause}`,
-          [shopId, device.user_id]
+          [shopId, device.user_id, firmId || null]
         ),
         client.query(
           `SELECT COALESCE(SUM(COALESCE((elem->>'qty')::int, 1)), 0)::int AS spare_parts_sold_qty
@@ -568,9 +572,10 @@ async function getDeviceReport(req, res) {
                 ) elem
            WHERE si.shop_id = $1
              AND si.created_by = $2
+             AND ($3::uuid IS NULL OR si.firm_id IS NULL OR si.firm_id = $3::uuid)
              AND COALESCE(si.status, 'ACTIVE') <> 'CANCELLED'
              ${dateClause}`,
-          [shopId, device.user_id]
+          [shopId, device.user_id, firmId || null]
         ),
         client.query(
           `SELECT si.id, si.invoice_no, si.invoice_date, si.invoice_type, si.billing_mode,
@@ -595,11 +600,12 @@ async function getDeviceReport(req, res) {
            LEFT JOIN customers c ON c.id = si.customer_id
            WHERE si.shop_id = $1
              AND si.created_by = $2
+             AND ($3::uuid IS NULL OR si.firm_id IS NULL OR si.firm_id = $3::uuid)
              AND COALESCE(si.status, 'ACTIVE') <> 'CANCELLED'
              ${dateClause}
            ORDER BY si.invoice_date DESC, si.created_at DESC
            LIMIT 100`,
-          [shopId, device.user_id]
+          [shopId, device.user_id, firmId || null]
         ),
       ]);
 
@@ -637,8 +643,8 @@ async function getDeviceReport(req, res) {
 async function approveDevice(req, res) {
   const { shop_id: shopId, user_id: ownerUserId } = req.user;
   const deviceId = String(req.body?.device_id || req.body?.deviceId || '').trim();
-  if (!deviceId) {
-    return res.status(400).json({ error: 'device_id is required' });
+  if (!deviceId || !UUID_REGEX.test(deviceId)) {
+    return res.status(400).json({ error: 'Valid device_id UUID is required' });
   }
 
   try {
@@ -705,8 +711,8 @@ async function approveDevice(req, res) {
 async function rejectDevice(req, res) {
   const { shop_id: shopId, user_id: ownerUserId } = req.user;
   const deviceId = String(req.body?.device_id || req.body?.deviceId || '').trim();
-  if (!deviceId) {
-    return res.status(400).json({ error: 'device_id is required' });
+  if (!deviceId || !UUID_REGEX.test(deviceId)) {
+    return res.status(400).json({ error: 'Valid device_id UUID is required' });
   }
 
   try {
@@ -748,7 +754,12 @@ async function checkApprovalStatus(req, res) {
     return res.status(401).json({ error: 'Approval session expired. Please sign in again.' });
   }
 
-  if (decoded?.purpose !== 'mobile_approval_poll' || !decoded.shop_id || !decoded.device_id) {
+  if (
+    decoded?.purpose !== 'mobile_approval_poll' ||
+    !UUID_REGEX.test(String(decoded.shop_id || '')) ||
+    !UUID_REGEX.test(String(decoded.device_id || '')) ||
+    !UUID_REGEX.test(String(decoded.user_id || ''))
+  ) {
     return res.status(401).json({ error: 'Invalid approval token' });
   }
 
@@ -764,6 +775,9 @@ async function checkApprovalStatus(req, res) {
       const dev = devRes.rows[0];
       if (!dev) {
         return { status: 'REJECTED', message: 'Device request not found or removed.' };
+      }
+      if (String(dev.user_id) !== String(decoded.user_id)) {
+        return { status: 'INVALID_TOKEN' };
       }
       if (dev.approval_status === 'REJECTED') {
         return { status: 'REJECTED', message: 'Device login request was rejected by Shop Owner.' };
@@ -846,6 +860,9 @@ async function checkApprovalStatus(req, res) {
       };
     });
 
+    if (out.status === 'INVALID_TOKEN') {
+      return res.status(401).json({ error: 'Invalid approval token' });
+    }
     if (out.status === 'PENDING') {
       return res.json({ approval_status: 'PENDING' });
     }

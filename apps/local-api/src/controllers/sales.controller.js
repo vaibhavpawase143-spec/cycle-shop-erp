@@ -109,6 +109,7 @@ async function getInvoiceById(req, res) {
     const data = await salesService.getSalesInvoiceById({
       shopId: req.user.shop_id,
       invoiceId: id,
+      firmId: req.user.firm_id || null,
     });
     if (!data) {
       return res.status(404).json({ error: 'Sales invoice not found' });
@@ -128,6 +129,7 @@ async function downloadInvoicePdf(req, res) {
     const data = await salesService.getSalesInvoiceById({
       shopId: req.user.shop_id,
       invoiceId: id,
+      firmId: req.user.firm_id || null,
     });
     if (!data || !data.invoice) {
       return res.status(404).json({ error: 'Sales invoice not found' });
