@@ -1644,17 +1644,38 @@ function PurchasesContent({ activeFirm }) {
                 </tr>
               ) : (
                 shortItems.map((item) => (
-                  <tr key={item.id}>
+                  <tr key={`${item.source_type || 'PUR'}-${item.id}`}>
                     <td className="px-4 py-3">
-                      <p className="font-semibold text-slate-900">{item.internal_pur_no}</p>
+                      <div className="flex items-center gap-2">
+                        <p className="font-semibold text-slate-900">{item.internal_pur_no}</p>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                            item.source_type === 'PO'
+                              ? 'bg-indigo-50 text-indigo-700'
+                              : 'bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          {item.source_type === 'PO' ? 'PO' : 'PUR'}
+                        </span>
+                      </div>
                       <p className="text-xs text-slate-500">{item.supplier_name}</p>
                     </td>
                     <td className="px-4 py-3 text-xs text-slate-700">
-                      {item.model_name} ({item.size} / {item.color})
+                      {item.model_name}
+                      {item.size || item.color ? ` (${[item.size, item.color].filter(Boolean).join(' / ')})` : ''}
                     </td>
                     <td className="px-4 py-3">{item.invoiced_qty}</td>
-                    <td className="px-4 py-3">{item.received_qty}</td>
-                    <td className="px-4 py-3 font-bold text-red-700">{item.short_qty} PCS</td>
+                    <td className="px-4 py-3">
+                      {item.received_qty}
+                      {Number(item.damaged_qty || 0) > 0 && (
+                        <span className="block text-[11px] text-amber-700">
+                          {tr("Damaged:")} {item.damaged_qty}
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 font-bold text-red-700">
+                      {item.short_qty} {item.unit_code || 'PCS'}
+                    </td>
                   </tr>
                 ))
               )}
@@ -1677,39 +1698,52 @@ function PurchasesContent({ activeFirm }) {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {transportList.map((td) => (
-                <tr key={td.id}>
-                  <td className="px-4 py-3">
-                    <p className="font-semibold text-slate-900">{td.transporter_name}</p>
-                    <p className="text-xs text-slate-500">{tr("GCN:")}{td.gr_rr_gcn_no} &bull; {td.internal_pur_no}
-                    </p>
-                  </td>
-                  <td className="px-4 py-3 text-xs text-slate-700">
-                    {td.pvt_marka || '—'} / {td.nag_packages || 0}{' '}{tr("NAG /")}{' '}{td.charged_weight || 0} kg
-                  </td>
-                  <td className="px-4 py-3 text-xs text-slate-600">{td.transit_risk || '—'}</td>
-                  <td className="px-4 py-3">
-                    <span
-                      className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                        td.pod_status === 'RECEIVED'
-                          ? 'bg-emerald-50 text-emerald-700'
-                          : 'bg-amber-50 text-amber-800'
-                      }`}
-                    >
-                      {td.pod_status}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 text-right">
-                    {td.pod_status === 'PENDING' && (
-                      <button
-                        type="button"
-                        onClick={() => handleMarkPod(td.id)}
-                        className="rounded-lg bg-[#0F3D91] px-3 py-1 text-xs font-semibold text-white cursor-pointer"
-                      >{tr("Mark POD Received")}</button>
-                    )}
+              {transportList.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="px-4 py-6 text-center text-xs text-slate-500">
+                    {tr("No transport / POD entries found. Transport details appear here when entered on a purchase or Cycle GRN with received quantity > 0.")}
                   </td>
                 </tr>
-              ))}
+              ) : (
+                transportList.map((td) => (
+                  <tr key={td.id}>
+                    <td className="px-4 py-3">
+                      <p className="font-semibold text-slate-900">{td.transporter_name}</p>
+                      <p className="text-xs text-slate-500">{tr("GCN:")}{td.gr_rr_gcn_no} &bull; {td.internal_pur_no}
+                      </p>
+                    </td>
+                    <td className="px-4 py-3 text-xs text-slate-700">
+                      {td.pvt_marka || '—'} / {td.nag_packages || 0}{' '}{tr("NAG /")}{' '}{td.charged_weight || 0} kg
+                    </td>
+                    <td className="px-4 py-3 text-xs text-slate-600">{td.transit_risk || '—'}</td>
+                    <td className="px-4 py-3">
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                          td.pod_status === 'RECEIVED'
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : 'bg-amber-50 text-amber-800'
+                        }`}
+                      >
+                        {td.pod_status}
+                      </span>
+                      {td.pod_date && (
+                        <p className="mt-0.5 text-[11px] text-slate-500">
+                          {String(td.pod_date).slice(0, 10)}
+                        </p>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      {td.pod_status === 'PENDING' && (
+                        <button
+                          type="button"
+                          onClick={() => handleMarkPod(td.id)}
+                          className="rounded-lg bg-[#0F3D91] px-3 py-1 text-xs font-semibold text-white cursor-pointer"
+                        >{tr("Mark POD Received")}</button>
+                      )}
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>

@@ -841,18 +841,78 @@ async function listShortReceived(req, res) {
   try {
     const items = await withShopRls(shopId, async (client) => {
       const r = await client.query(
-        `SELECT pi.id, pi.purchase_id, pi.invoiced_qty, pi.received_qty, pi.short_qty,
-                pi.unit_price, p.internal_pur_no, p.invoice_number, p.invoice_date,
-                s.name AS supplier_name,
-                m.name AS model_name, COALESCE(v.size, v.wheel_size) AS size, v.color
-         FROM purchase_items pi
-         JOIN purchases p ON p.id = pi.purchase_id
-         JOIN suppliers s ON s.id = p.supplier_id
-         JOIN cycle_variants v ON v.id = pi.variant_id
-         JOIN cycle_models m ON m.id = v.model_id
-         WHERE pi.shop_id = $1 AND pi.invoiced_qty > pi.received_qty
-           AND ($2::uuid IS NULL OR p.firm_id = $2::uuid)
-         ORDER BY p.invoice_date DESC`,
+        `SELECT *
+         FROM (
+           SELECT pi.id,
+                  'PURCHASE'::text AS source_type,
+                  pi.purchase_id,
+                  NULL::uuid AS po_id,
+                  pi.invoiced_qty,
+                  pi.received_qty,
+                  0::int AS damaged_qty,
+                  pi.short_qty,
+                  pi.unit_price,
+                  'PCS'::text AS unit_code,
+                  p.internal_pur_no,
+                  p.invoice_number,
+                  p.invoice_date,
+                  s.name AS supplier_name,
+                  m.name AS model_name,
+                  COALESCE(v.size, v.wheel_size) AS size,
+                  v.color
+           FROM purchase_items pi
+           JOIN purchases p ON p.id = pi.purchase_id
+           JOIN suppliers s ON s.id = p.supplier_id
+           JOIN cycle_variants v ON v.id = pi.variant_id
+           JOIN cycle_models m ON m.id = v.model_id
+           WHERE pi.shop_id = $1
+             AND pi.invoiced_qty > pi.received_qty
+             AND ($2::uuid IS NULL OR p.firm_id = $2::uuid)
+
+           UNION ALL
+
+           SELECT poi.id,
+                  'PO'::text AS source_type,
+                  NULL::uuid AS purchase_id,
+                  po.id AS po_id,
+                  poi.ordered_qty AS invoiced_qty,
+                  poi.received_qty,
+                  COALESCE(poi.damaged_qty, 0)::int AS damaged_qty,
+                  (poi.ordered_qty - poi.received_qty) AS short_qty,
+                  poi.unit_rate AS unit_price,
+                  COALESCE(NULLIF(poi.unit_code, ''), 'PCS') AS unit_code,
+                  po.po_no AS internal_pur_no,
+                  po.po_no AS invoice_number,
+                  COALESCE(po.grn_received_at::date, po.created_at::date) AS invoice_date,
+                  s.name AS supplier_name,
+                  COALESCE(m.name, poi.item_name) AS model_name,
+                  COALESCE(v.size, v.wheel_size, '') AS size,
+                  COALESCE(v.color, '') AS color
+           FROM purchase_order_items poi
+           JOIN purchase_orders po ON po.id = poi.po_id
+           JOIN suppliers s ON s.id = po.supplier_id
+           LEFT JOIN cycle_variants v ON v.id = poi.variant_id
+           LEFT JOIN cycle_models m ON m.id = v.model_id
+           WHERE po.shop_id = $1
+             AND po.grn_received_at IS NOT NULL
+             AND po.status IN ('PARTIAL', 'SENT', 'DRAFT')
+             AND poi.ordered_qty > poi.received_qty
+             AND ($2::uuid IS NULL OR po.firm_id = $2::uuid)
+             AND NOT EXISTS (
+               SELECT 1
+               FROM purchase_items pi2
+               JOIN purchases p2 ON p2.id = pi2.purchase_id
+               WHERE p2.shop_id = po.shop_id
+                 AND p2.supplier_id = po.supplier_id
+                 AND pi2.variant_id = poi.variant_id
+                 AND pi2.invoiced_qty > pi2.received_qty
+                 AND (
+                   p2.notes = 'GRN received against ' || po.po_no
+                   OR p2.notes LIKE '%(PO: ' || po.po_no || ')%'
+                 )
+             )
+         ) combined
+         ORDER BY combined.invoice_date DESC NULLS LAST, combined.internal_pur_no DESC`,
         [shopId, firmId]
       );
       return r.rows;
