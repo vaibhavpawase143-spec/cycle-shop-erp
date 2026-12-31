@@ -1,6 +1,7 @@
 import { Component, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Ban,
   Bike,
   CheckCircle2,
   ClipboardCopy,
@@ -364,6 +365,41 @@ export default function PurchaseOrdersPanel({
   const [enableBothForGrn, setEnableBothForGrn] = useState(true);
   const [receiving, setReceiving] = useState(false);
 
+  // Cancel PO modal
+  const [cancelPo, setCancelPo] = useState(null);
+  const [cancelReason, setCancelReason] = useState('');
+  const [cancelling, setCancelling] = useState(false);
+
+  async function handleConfirmCancelPo(e) {
+    e.preventDefault();
+    if (!cancelPo) return;
+    setCancelling(true);
+    setNotice({ type: '', text: '' });
+    try {
+      await apiClient.post(`/purchases/orders/${cancelPo.id}/cancel`, { reason: cancelReason });
+      setNotice({ type: 'success', text: `PO ${cancelPo.po_no} cancelled.` });
+      setCancelPo(null);
+      setCancelReason('');
+      await loadOrders();
+    } catch (err) {
+      setNotice({ type: 'error', text: err.response?.data?.error || 'Failed to cancel PO' });
+    } finally {
+      setCancelling(false);
+    }
+  }
+
+  async function handleDeleteDraftPo(po) {
+    if (!window.confirm(`Permanently delete DRAFT PO ${po.po_no}?`)) return;
+    setNotice({ type: '', text: '' });
+    try {
+      await apiClient.delete(`/purchases/orders/${po.id}`);
+      setNotice({ type: 'success', text: `Draft PO ${po.po_no} deleted.` });
+      await loadOrders();
+    } catch (err) {
+      setNotice({ type: 'error', text: err.response?.data?.error || 'Failed to delete draft PO' });
+    }
+  }
+
   async function loadOrders() {
     setLoading(true);
     try {
@@ -627,10 +663,18 @@ export default function PurchaseOrdersPanel({
     }
     try {
       const { data } = await apiClient.post(`/purchases/orders/${po.id}/dispatch`, { channel });
-      if (channel === 'WHATSAPP' && data.wa_url) {
-        if (popup) popup.location.href = data.wa_url;
-        else window.open(data.wa_url, '_blank', 'noopener,noreferrer');
-        setNotice({ type: 'success', text: `PO ${po.po_no} ready on WhatsApp and logged as SENT.` });
+      if (channel === 'WHATSAPP') {
+        if (data.mode === 'META_CLOUD' || data.mode === 'RELAY') {
+          if (popup) popup.close();
+          setNotice({
+            type: 'success',
+            text: `PO ${po.po_no} sent via WhatsApp (${data.mode}) to +${data.to}.`,
+          });
+        } else if (data.wa_url) {
+          if (popup) popup.location.href = data.wa_url;
+          else window.open(data.wa_url, '_blank', 'noopener,noreferrer');
+          setNotice({ type: 'success', text: `PO ${po.po_no} ready on WhatsApp and logged as SENT.` });
+        }
       } else if (channel === 'EMAIL') {
         if (data.mode === 'SMTP') {
           setNotice({ type: 'success', text: `PO ${po.po_no} emailed via SMTP to ${data.to}.` });
@@ -647,16 +691,31 @@ export default function PurchaseOrdersPanel({
   }
 
   async function handleCopyPoText(po) {
+    const useGst = String(po.gst_mode || 'REGULAR').toUpperCase() === 'REGULAR';
     const lines = [
-      `PO: ${po.po_no} | Supplier: ${po.supplier_name}`,
-      ...(Array.isArray(po.items) ? po.items : []).map(
-        (it, i) =>
-          `${i + 1}. ${it.item_name}${it.sku ? ` [${it.sku}]` : ''} - ${it.ordered_qty} ${it.unit_code}${it.unit_code === 'PR' ? ` (${it.ordered_qty * 2} PC)` : ''} @ Rs.${Number(it.unit_rate || 0).toFixed(2)} (GST ${Number(it.gst_rate || 0)}%)`
-      ),
-      `Total: Rs.${Number(po.total_amount || 0).toFixed(2)}`,
+      `Purchase Order: ${po.po_no}`,
+      `From: ${activeFirm?.legal_name || po.firm_legal_name || 'CyclePro Showroom'}`,
+      `Supplier: ${po.supplier_name || 'Supplier'}`,
+      `Status: ${po.status || 'DRAFT'} | GST Mode: ${po.gst_mode || 'REGULAR'}`,
+      '',
+      'Items:',
+      ...(Array.isArray(po.items) ? po.items : []).map((it, i) => {
+        const qty = Number(it.ordered_qty || 0);
+        const rate = Number(it.unit_rate || 0);
+        const gst = useGst ? Number(it.gst_rate || 0) : 0;
+        const unitLabel = it.unit_code === 'PR' ? `PR (${qty * 2} PC)` : it.unit_code || 'PC';
+        const lineSub = qty * rate;
+        const lineTotal = lineSub + (lineSub * gst) / 100;
+        return `${i + 1}. ${it.item_name}${it.sku ? ` [${it.sku}]` : ''} - ${qty} ${unitLabel} @ Rs.${rate.toFixed(2)} (GST ${gst}%) = Rs.${lineTotal.toFixed(2)}`;
+      }),
+      '',
+      `Subtotal: Rs.${Number(po.subtotal || 0).toFixed(2)}`,
+      `GST Total: Rs.${Number(po.gst_total || 0).toFixed(2)}`,
+      `Total Amount: Rs.${Number(po.total_amount || 0).toFixed(2)}`,
+      ...(po.notes ? [`Notes: ${po.notes}`] : []),
     ];
     try {
-      await navigator.clipboard.writeText(lines.join('\n'));
+      await navigator.clipboard.writeText(lines.join('\n').replace(/\*/g, ''));
       setNotice({ type: 'success', text: `Copied PO ${po.po_no} text to clipboard.` });
     } catch {
       setNotice({ type: 'error', text: 'Could not copy to clipboard.' });
@@ -1301,6 +1360,7 @@ export default function PurchaseOrdersPanel({
                       po.status === 'RECEIVED' ? 'bg-emerald-100 text-emerald-700' :
                       po.status === 'PARTIAL' ? 'bg-amber-100 text-amber-800' :
                       po.status === 'SENT' ? 'bg-blue-100 text-[#0F3D91]' :
+                      po.status === 'CANCELLED' ? 'bg-rose-100 text-rose-700' :
                       'bg-slate-100 text-slate-700'
                     }`}>
                       {po.status}
@@ -1352,6 +1412,29 @@ export default function PurchaseOrdersPanel({
                           className="inline-flex items-center gap-1 rounded bg-[#0F3D91] px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-[#0c3176] cursor-pointer"
                         >
                           <PackageCheck className="w-3 h-3" /> Receive / Validate GRN
+                        </button>
+                      )}
+                      {['DRAFT', 'SENT'].includes(po.status) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCancelPo(po);
+                            setCancelReason('');
+                          }}
+                          title="Cancel PO"
+                          className="inline-flex items-center gap-1 rounded border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer"
+                        >
+                          <Ban className="w-3 h-3" /> Cancel PO
+                        </button>
+                      )}
+                      {po.status === 'DRAFT' && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteDraftPo(po)}
+                          title="Delete Draft PO"
+                          className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[10px] font-semibold text-rose-600 hover:bg-rose-50 cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
                         </button>
                       )}
                     </div>
@@ -1866,6 +1949,68 @@ export default function PurchaseOrdersPanel({
             </form>
           </div>
         </GrnModalErrorBoundary>
+      )}
+
+      {cancelPo && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/50 p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !cancelling) setCancelPo(null);
+          }}
+        >
+          <form
+            onSubmit={handleConfirmCancelPo}
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-md w-full overflow-hidden"
+          >
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+              <div className="flex items-center gap-2">
+                <Ban className="w-4 h-4 text-rose-600" />
+                <h3 className="text-sm font-bold text-slate-900">Cancel PO {cancelPo.po_no}</h3>
+              </div>
+              <button
+                type="button"
+                disabled={cancelling}
+                onClick={() => setCancelPo(null)}
+                className="p-1 text-slate-500 hover:text-slate-900 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3">
+              <p className="text-xs text-slate-600">
+                Cancelling marks <strong>{cancelPo.po_no}</strong> as <strong>CANCELLED</strong> with no stock impact. Received POs cannot be cancelled.
+              </p>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">Reason (optional)</label>
+                <textarea
+                  rows={3}
+                  value={cancelReason}
+                  onChange={(e) => setCancelReason(e.target.value)}
+                  placeholder="e.g. Supplier out of stock / revised quotation"
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                />
+              </div>
+            </div>
+            <div className="px-4 py-3 border-t border-slate-200 flex items-center justify-end gap-2 bg-slate-50">
+              <button
+                type="button"
+                disabled={cancelling}
+                onClick={() => setCancelPo(null)}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Keep PO
+              </button>
+              <button
+                type="submit"
+                disabled={cancelling}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50 cursor-pointer"
+              >
+                <Ban className="w-3.5 h-3.5" />
+                {cancelling ? 'Cancelling...' : 'Confirm Cancel PO'}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
 
       {customVarTarget && (

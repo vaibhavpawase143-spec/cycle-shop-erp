@@ -134,7 +134,7 @@ function resolvePoSenderInfo({ shop = null, firm = null, ownerEmail = null, smtp
   };
 }
 
-function buildPoTextMessage(po, items, shopName, firmInfo = null, ownerEmail = null) {
+function buildPoTextMessage(po, items, shopName, firmInfo = null, ownerEmail = null, ownerPhone = null) {
   const senderName = firmInfo?.legal_name || firmInfo?.trade_name || shopName || 'CyclePro Showroom';
   const lines = [
     `Purchase Order: ${po.po_no}`,
@@ -142,6 +142,7 @@ function buildPoTextMessage(po, items, shopName, firmInfo = null, ownerEmail = n
   ];
   if (firmInfo?.gstin) lines.push(`GSTIN: ${firmInfo.gstin}`);
   if (firmInfo?.address) lines.push(`Address: ${firmInfo.address}`);
+  if (ownerPhone) lines.push(`Contact Phone: ${ownerPhone}`);
   if (ownerEmail) lines.push(`Reply-To: ${ownerEmail}`);
   lines.push(`Supplier: ${po.supplier_name || 'Supplier'}`);
   if (po.supplier_phone) lines.push(`Supplier Phone: ${po.supplier_phone}`);
@@ -150,7 +151,7 @@ function buildPoTextMessage(po, items, shopName, firmInfo = null, ownerEmail = n
   lines.push('');
   lines.push('Items:');
   (Array.isArray(items) ? items : []).forEach((it, idx) => {
-    const unitLabel = it.unit_code === 'PR' ? `PR (${Number(it.ordered_qty || 0) * 2} PC)` : it.unit_code;
+    const unitLabel = it.unit_code === 'PR' ? `PR (${Number(it.ordered_qty || 0) * 2} PC)` : it.unit_code || 'PC';
     const rate = Number(it.unit_rate || 0);
     const gst = po.gst_mode === 'REGULAR' ? Number(it.gst_rate || 0) : 0;
     const lineSub = round2(Number(it.ordered_qty || 0) * rate);
@@ -164,7 +165,25 @@ function buildPoTextMessage(po, items, shopName, firmInfo = null, ownerEmail = n
   lines.push(`GST Total: Rs.${Number(po.gst_total || 0).toFixed(2)}`);
   lines.push(`Total Amount: Rs.${Number(po.total_amount || 0).toFixed(2)}`);
   if (po.notes) lines.push(`Notes: ${po.notes}`);
-  return lines.join('\n');
+  return lines.join('\n').replace(/\*/g, '');
+}
+
+function buildPoWhatsAppMessage(po, items, shopInfo = null, firmInfo = null, ownerEmail = null, ownerPhone = null) {
+  const senderAddr = firmInfo?.address || [shopInfo?.address, shopInfo?.city, shopInfo?.state, shopInfo?.pincode].filter(Boolean).join(', ');
+  const enrichedFirm = {
+    ...(firmInfo || {}),
+    address: senderAddr || firmInfo?.address || null,
+  };
+  const resolvedPhone = String(ownerPhone || shopInfo?.phone || '').trim() || null;
+  const shopName = firmInfo?.legal_name || firmInfo?.trade_name || shopInfo?.name || 'CyclePro Showroom';
+  const body = buildPoTextMessage(po, items, shopName, enrichedFirm, ownerEmail, resolvedPhone);
+  const replyCue = [
+    ownerPhone ? `Phone: ${resolvedPhone}` : '',
+    ownerEmail ? `Email: ${ownerEmail}` : '',
+  ]
+    .filter(Boolean)
+    .join(' | ');
+  return replyCue ? `${body}\nPlease confirm availability & dispatch (${replyCue}).` : body;
 }
 
 function buildPoHtmlMessage(po, items, shopInfo = null, firmInfo = null, ownerEmail = null) {
@@ -660,7 +679,7 @@ async function dispatchPurchaseOrder({ shopId, firmId = null, poId, channel, toO
     if (!full) return null;
     const shopRes = await client.query(
       `SELECT s.id, s.name, s.phone, s.email, s.address, s.city, s.state, s.pincode,
-              o.email AS owner_email, o.full_name AS owner_name
+              o.email AS owner_email, o.phone AS owner_phone, o.full_name AS owner_name
        FROM shops s
        LEFT JOIN owners o ON o.id = s.owner_id
        WHERE s.id = $1
@@ -672,10 +691,12 @@ async function dispatchPurchaseOrder({ shopId, firmId = null, poId, channel, toO
     let resolvedOwnerEmail =
       (isValidEmail(shopRow?.email) ? shopRow.email.trim() : null) ||
       (isValidEmail(shopRow?.owner_email) ? shopRow.owner_email.trim() : null);
+    let resolvedOwnerPhone =
+      String(shopRow?.phone || '').trim() || String(shopRow?.owner_phone || '').trim() || null;
 
     if (!resolvedOwnerEmail) {
       const ownerUserRes = await client.query(
-        `SELECT u.email
+        `SELECT u.email, u.phone
          FROM users u
          JOIN roles r ON r.id = u.role_id
          WHERE u.shop_id = $1 AND UPPER(r.name) = 'OWNER' AND u.email IS NOT NULL AND TRIM(u.email) <> ''
@@ -686,6 +707,9 @@ async function dispatchPurchaseOrder({ shopId, firmId = null, poId, channel, toO
       if (isValidEmail(ownerUserRes.rows[0]?.email)) {
         resolvedOwnerEmail = ownerUserRes.rows[0].email.trim();
       }
+      if (!resolvedOwnerPhone && ownerUserRes.rows[0]?.phone) {
+        resolvedOwnerPhone = String(ownerUserRes.rows[0].phone).trim() || null;
+      }
     }
 
     return {
@@ -694,11 +718,13 @@ async function dispatchPurchaseOrder({ shopId, firmId = null, poId, channel, toO
       firm: firmRow,
       shopName: firmRow?.legal_name || firmRow?.trade_name || shopRow?.name || 'CyclePro Showroom',
       ownerEmail: resolvedOwnerEmail,
+      ownerPhone: resolvedOwnerPhone,
     };
   });
   if (!loaded) throw makeError('Purchase order not found', 404);
 
-  const messageText = buildPoTextMessage(loaded.po, loaded.items, loaded.shopName, loaded.firm, loaded.ownerEmail);
+  const messageText = buildPoTextMessage(loaded.po, loaded.items, loaded.shopName, loaded.firm, loaded.ownerEmail, loaded.ownerPhone);
+  const waMessageText = buildPoWhatsAppMessage(loaded.po, loaded.items, loaded.shop, loaded.firm, loaded.ownerEmail, loaded.ownerPhone);
   const messageHtml = buildPoHtmlMessage(loaded.po, loaded.items, loaded.shop, loaded.firm, loaded.ownerEmail);
   const subject = `Purchase Order ${loaded.po.po_no} - ${loaded.shopName}`;
   let dispatchResult = {};
@@ -710,16 +736,93 @@ async function dispatchPurchaseOrder({ shopId, firmId = null, poId, channel, toO
     if (!norm) {
       throw makeError('Valid 10-digit supplier mobile number is required for WhatsApp dispatch', 400, 'INVALID_MOBILE');
     }
-    const waUrl = `https://wa.me/${norm.waPhone}?text=${encodeURIComponent(messageText)}`;
+    const waUrl = `https://wa.me/${norm.waPhone}?text=${encodeURIComponent(waMessageText)}`;
+    const cloudPhoneNumberId = String(process.env.WHATSAPP_CLOUD_PHONE_NUMBER_ID || '').trim();
+    const cloudAccessToken = String(process.env.WHATSAPP_CLOUD_ACCESS_TOKEN || '').trim();
+    const relayUrl = String(process.env.WHATSAPP_RELAY_URL || '').trim();
+    const relayToken = String(process.env.WHATSAPP_RELAY_TOKEN || '').trim();
+
+    let sentMode = 'WA_LINK';
+    let sentStatus = 'READY_TO_SEND';
+    let providerNote = note || null;
+
+    if (cloudPhoneNumberId && cloudAccessToken && typeof fetch === 'function') {
+      try {
+        const metaResp = await fetch(`https://graph.facebook.com/v20.0/${cloudPhoneNumberId}/messages`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${cloudAccessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            messaging_product: 'whatsapp',
+            to: norm.waPhone,
+            type: 'text',
+            text: { body: waMessageText },
+          }),
+        });
+        if (metaResp.ok) {
+          sentMode = 'META_CLOUD';
+          sentStatus = 'SENT';
+        } else {
+          sentStatus = 'CLOUD_FAILED_FALLBACK';
+          providerNote = `Meta Cloud HTTP ${metaResp.status}`;
+        }
+      } catch (err) {
+        sentStatus = 'CLOUD_FAILED_FALLBACK';
+        providerNote = String(err.message || 'Meta Cloud unavailable').slice(0, 180);
+      }
+    } else if (relayUrl && typeof fetch === 'function') {
+      try {
+        const relayResp = await fetch(relayUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(relayToken ? { Authorization: `Bearer ${relayToken}` } : {}),
+          },
+          body: JSON.stringify({
+            to: norm.waPhone,
+            message: waMessageText,
+            po_no: loaded.po.po_no,
+            shop_name: loaded.shopName,
+            owner_email: loaded.ownerEmail || null,
+            owner_phone: loaded.ownerPhone || null,
+          }),
+        });
+        if (relayResp.ok) {
+          sentMode = 'RELAY';
+          sentStatus = 'SENT';
+        } else {
+          sentStatus = 'RELAY_FAILED_FALLBACK';
+          providerNote = `Relay HTTP ${relayResp.status}`;
+        }
+      } catch (err) {
+        sentStatus = 'RELAY_FAILED_FALLBACK';
+        providerNote = String(err.message || 'Relay unavailable').slice(0, 180);
+      }
+    }
+
     logEntry = {
       channel: 'WHATSAPP',
       to: norm.display,
-      mode: 'WA_LINK',
-      status: 'READY_TO_SEND',
-      note: note || null,
+      owner_email: loaded.ownerEmail || null,
+      owner_phone: loaded.ownerPhone || null,
+      message: waMessageText,
+      mode: sentMode,
+      status: sentStatus,
+      note: providerNote,
       at: new Date().toISOString(),
     };
-    dispatchResult = { ok: true, mode: 'WA_LINK', wa_url: waUrl, message: messageText, to: norm.waPhone };
+    dispatchResult = {
+      ok: true,
+      mode: sentMode,
+      status: sentStatus,
+      wa_url: waUrl,
+      message: waMessageText,
+      to: norm.waPhone,
+      owner_email: loaded.ownerEmail || null,
+      owner_phone: loaded.ownerPhone || null,
+    };
   } else {
     const email = String(toOverride || loaded.po.supplier_email || '').trim();
     if (!isValidEmail(email)) {
@@ -1727,13 +1830,103 @@ async function receivePurchaseOrder({ shopId, firmId = null, userId, role, poId,
   };
 }
 
+async function cancelPurchaseOrder({ shopId, firmId = null, poId, reason = '' }) {
+  const cleanReason = String(reason || '').trim().slice(0, 500) || null;
+  return withShopRls(shopId, async (client) => {
+    const lockRes = await client.query(
+      `SELECT id, status, po_no
+       FROM purchase_orders
+       WHERE shop_id = $1 AND id = $2
+         AND ($3::uuid IS NULL OR firm_id IS NULL OR firm_id = $3::uuid)
+       FOR UPDATE`,
+      [shopId, poId, firmId || null]
+    );
+    const locked = lockRes.rows[0];
+    if (!locked) throw makeError('Purchase order not found', 404);
+    if (locked.status === 'RECEIVED') {
+      throw makeError('RECEIVED PO cannot be cancelled — stock and ledger history must be preserved', 409, 'PO_RECEIVED');
+    }
+    if (locked.status === 'CANCELLED') {
+      const full = await fetchPoWithItems(client, shopId, firmId, poId);
+      return { ok: true, already_cancelled: true, purchase_order: { ...full.po, items: full.items } };
+    }
+    const itemsChk = await client.query(
+      `SELECT COALESCE(SUM(received_qty), 0)::int AS rec_total
+       FROM purchase_order_items
+       WHERE shop_id = $1 AND po_id = $2`,
+      [shopId, poId]
+    );
+    if (locked.status === 'PARTIAL' || Number(itemsChk.rows[0]?.rec_total || 0) > 0) {
+      throw makeError('PO with received stock cannot be cancelled', 409, 'PO_HAS_RECEIPTS');
+    }
+
+    const cancelLog = {
+      channel: 'SYSTEM',
+      action: 'CANCELLED',
+      status: 'CANCELLED',
+      reason: cleanReason,
+      at: new Date().toISOString(),
+    };
+    await client.query(
+      `UPDATE purchase_orders
+       SET status = 'CANCELLED',
+           dispatch_logs = COALESCE(dispatch_logs, '[]'::jsonb) || $3::jsonb,
+           notes = CASE
+             WHEN $4::text IS NULL THEN notes
+             WHEN notes IS NULL OR TRIM(notes) = '' THEN 'Cancelled: ' || $4::text
+             ELSE notes || E'\nCancelled: ' || $4::text
+           END,
+           updated_at = NOW()
+       WHERE shop_id = $1 AND id = $2`,
+      [shopId, poId, JSON.stringify([cancelLog]), cleanReason]
+    );
+    const full = await fetchPoWithItems(client, shopId, firmId, poId);
+    return { ok: true, already_cancelled: false, purchase_order: { ...full.po, items: full.items } };
+  });
+}
+
+async function deleteDraftPurchaseOrder({ shopId, firmId = null, poId }) {
+  return withShopRls(shopId, async (client) => {
+    const lockRes = await client.query(
+      `SELECT id, status, po_no
+       FROM purchase_orders
+       WHERE shop_id = $1 AND id = $2
+         AND ($3::uuid IS NULL OR firm_id IS NULL OR firm_id = $3::uuid)
+       FOR UPDATE`,
+      [shopId, poId, firmId || null]
+    );
+    const locked = lockRes.rows[0];
+    if (!locked) throw makeError('Purchase order not found', 404);
+    if (locked.status === 'RECEIVED') {
+      throw makeError('RECEIVED PO cannot be deleted — stock and ledger history must be preserved', 409, 'PO_RECEIVED');
+    }
+    if (locked.status !== 'DRAFT') {
+      throw makeError(`Only DRAFT purchase orders can be deleted (current status: ${locked.status}). Use Cancel PO instead.`, 409, 'PO_NOT_DRAFT');
+    }
+    const itemsChk = await client.query(
+      `SELECT COALESCE(SUM(received_qty + damaged_qty), 0)::int AS proc_total
+       FROM purchase_order_items
+       WHERE shop_id = $1 AND po_id = $2`,
+      [shopId, poId]
+    );
+    if (Number(itemsChk.rows[0]?.proc_total || 0) > 0) {
+      throw makeError('DRAFT PO with GRN activity cannot be deleted', 409, 'PO_HAS_RECEIPTS');
+    }
+    await client.query(`DELETE FROM purchase_orders WHERE shop_id = $1 AND id = $2`, [shopId, poId]);
+    return { ok: true, deleted_id: poId, po_no: locked.po_no };
+  });
+}
+
 module.exports = {
   listPurchaseOrders,
   createPurchaseOrder,
   updatePurchaseOrder,
+  cancelPurchaseOrder,
+  deleteDraftPurchaseOrder,
   dispatchPurchaseOrder,
   receivePurchaseOrder,
   buildPoTextMessage,
+  buildPoWhatsAppMessage,
   buildPoHtmlMessage,
   resolvePoSenderInfo,
 };

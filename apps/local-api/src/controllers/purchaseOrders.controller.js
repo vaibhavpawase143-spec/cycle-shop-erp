@@ -94,10 +94,47 @@ async function receiveOrder(req, res) {
   }
 }
 
+async function cancelOrder(req, res) {
+  try {
+    const poId = String(req.params.id || '').trim();
+    if (!UUID_REGEX.test(poId)) {
+      return res.status(400).json({ error: 'Invalid purchase order id' });
+    }
+    const result = await service.cancelPurchaseOrder({
+      shopId: req.user.shop_id,
+      firmId: req.user.firm_id || null,
+      poId,
+      reason: req.body?.reason || '',
+    });
+    return res.json(result);
+  } catch (err) {
+    return handleErr(res, err, 'Failed to cancel purchase order');
+  }
+}
+
+async function deleteOrder(req, res) {
+  try {
+    const poId = String(req.params.id || '').trim();
+    if (!UUID_REGEX.test(poId)) {
+      return res.status(400).json({ error: 'Invalid purchase order id' });
+    }
+    const result = await service.deleteDraftPurchaseOrder({
+      shopId: req.user.shop_id,
+      firmId: req.user.firm_id || null,
+      poId,
+    });
+    return res.json(result);
+  } catch (err) {
+    return handleErr(res, err, 'Failed to delete draft purchase order');
+  }
+}
+
 module.exports = {
   listOrders,
   createOrder,
   updateOrder,
+  cancelOrder,
+  deleteOrder,
   dispatchOrder,
   receiveOrder,
 };

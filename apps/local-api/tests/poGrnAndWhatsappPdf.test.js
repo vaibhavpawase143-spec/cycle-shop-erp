@@ -1025,3 +1025,239 @@ test('PO Email: clean HTML table + plain-text fallback (no asterisks) + shop own
   assert.ok(mailRes.json.html.includes('shopowner-mail@cyclepro.test'));
   assert.equal(mailRes.json.dispatch_logs[0].reply_to, 'shopowner-mail@cyclepro.test');
 });
+
+test('PO WhatsApp: clean message (no asterisks), owner contact, WA_LINK/RELAY/META_CLOUD & firm isolation', async () => {
+  const { buildPoWhatsAppMessage } = require('../src/services/purchaseOrders.service');
+
+  const poSample = {
+    po_no: 'PO-WA-2026-01',
+    status: 'SENT',
+    gst_mode: 'REGULAR',
+    supplier_name: 'Hero *Distributors*',
+    supplier_phone: '9822112233',
+    supplier_email: 'hero@dist.test',
+    subtotal: 10000,
+    gst_total: 500,
+    total_amount: 10500,
+    notes: 'Urgent *dispatch*',
+  };
+  const itemsSample = [
+    { item_name: 'Pedal Pair', sku: 'PED-2', item_scope: 'SPARE_PARTS', unit_code: 'PR', ordered_qty: 2, unit_rate: 500, gst_rate: 18 },
+  ];
+  const firmSample = { legal_name: 'Pawar Cycle Works', gstin: '27ABCDE1234F1Z5', address: 'MG Road, Pune' };
+  const shopSample = { name: 'Pawar Shop', phone: '9811002233', email: 'owner@pawar.test' };
+
+  const waMsg = buildPoWhatsAppMessage(poSample, itemsSample, shopSample, firmSample, shopSample.email, shopSample.phone);
+  assert.ok(!waMsg.includes('*'), 'WhatsApp message must not contain stray/malformed asterisks');
+  assert.ok(waMsg.includes('Purchase Order: PO-WA-2026-01'));
+  assert.ok(waMsg.includes('Pawar Cycle Works'));
+  assert.ok(waMsg.includes('27ABCDE1234F1Z5'));
+  assert.ok(waMsg.includes('MG Road, Pune'));
+  assert.ok(waMsg.includes('Contact Phone: 9811002233'));
+  assert.ok(waMsg.includes('Reply-To: owner@pawar.test'));
+  assert.ok(waMsg.includes('2 PR (4 PC)'));
+  assert.ok(waMsg.includes('Total Amount: Rs.10500.00'));
+
+  const s = await seedShop('WA');
+  await pool.query(`UPDATE shops SET email = 'wa-owner@cyclepro.test', phone = '9898001122' WHERE id = $1`, [s.shopId]);
+  const supId = (
+    await pool.query(
+      `INSERT INTO suppliers (id, shop_id, firm_id, name, supplier_name, phone, email, state, supply_scope)
+       VALUES ($1,$2,$3,'WA Sup','WA Sup','+91 98234 56789','wa@sup.test','Maharashtra','CYCLE') RETURNING id`,
+      [crypto.randomUUID(), s.shopId, s.firmAId]
+    )
+  ).rows[0].id;
+  const poRes = await apiReq('/api/purchases/orders', {
+    method: 'POST',
+    token: s.ownerToken,
+    firmId: s.firmAId,
+    body: {
+      supplier_id: supId,
+      scope: 'CYCLE',
+      items: [{ item_scope: 'CYCLE', item_name: 'Roadster 26T', unit_code: 'PC', ordered_qty: 1, unit_rate: 6000, gst_rate: 5 }],
+    },
+  });
+  assert.equal(poRes.status, 201);
+  const poId = poRes.json.purchase_order.id;
+
+  // Firm B isolation: 404
+  const firmBToken = jwt.sign(
+    { user_id: s.ownerUserId, owner_id: s.ownerId, shop_id: s.shopId, firm_id: s.firmBId, role: 'OWNER' },
+    JWT_SECRET,
+    { expiresIn: '1h' }
+  );
+  const crossFirm = await apiReq(`/api/purchases/orders/${poId}/dispatch`, {
+    method: 'POST',
+    token: firmBToken,
+    firmId: s.firmBId,
+    body: { channel: 'WHATSAPP' },
+  });
+  assert.equal(crossFirm.status, 404);
+
+  const origFetch = global.fetch;
+  const origEnv = {
+    cloudId: process.env.WHATSAPP_CLOUD_PHONE_NUMBER_ID,
+    cloudTok: process.env.WHATSAPP_CLOUD_ACCESS_TOKEN,
+    relayUrl: process.env.WHATSAPP_RELAY_URL,
+    relayTok: process.env.WHATSAPP_RELAY_TOKEN,
+  };
+  try {
+    // 1) WA_LINK fallback (no Cloud/Relay env)
+    delete process.env.WHATSAPP_CLOUD_PHONE_NUMBER_ID;
+    delete process.env.WHATSAPP_CLOUD_ACCESS_TOKEN;
+    delete process.env.WHATSAPP_RELAY_URL;
+    delete process.env.WHATSAPP_RELAY_TOKEN;
+
+    const waFallback = await apiReq(`/api/purchases/orders/${poId}/dispatch`, {
+      method: 'POST',
+      token: s.ownerToken,
+      firmId: s.firmAId,
+      body: { channel: 'WHATSAPP' },
+    });
+    assert.equal(waFallback.status, 200);
+    assert.equal(waFallback.json.mode, 'WA_LINK');
+    assert.equal(waFallback.json.to, '919823456789');
+    assert.equal(waFallback.json.owner_email, 'wa-owner@cyclepro.test');
+    assert.equal(waFallback.json.owner_phone, '9898001122');
+    assert.ok(waFallback.json.wa_url.startsWith('https://wa.me/919823456789?text='));
+    assert.ok(!waFallback.json.message.includes('*'));
+    const log1 = waFallback.json.dispatch_logs[waFallback.json.dispatch_logs.length - 1];
+    assert.equal(log1.mode, 'WA_LINK');
+    assert.equal(log1.owner_email, 'wa-owner@cyclepro.test');
+    assert.equal(log1.owner_phone, '9898001122');
+    assert.ok(log1.message.includes('Roadster 26T'));
+
+    // 2) RELAY path (mocked fetch)
+    process.env.WHATSAPP_RELAY_URL = 'https://relay.example.test/send';
+    process.env.WHATSAPP_RELAY_TOKEN = 'test-relay-token';
+    let relayPayload = null;
+    global.fetch = async (url, opts) => {
+      if (String(url).startsWith('https://relay.example.test/')) {
+        relayPayload = JSON.parse(opts.body);
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      }
+      return origFetch(url, opts);
+    };
+    const waRelay = await apiReq(`/api/purchases/orders/${poId}/dispatch`, {
+      method: 'POST',
+      token: s.ownerToken,
+      firmId: s.firmAId,
+      body: { channel: 'WHATSAPP' },
+    });
+    assert.equal(waRelay.status, 200);
+    assert.equal(waRelay.json.mode, 'RELAY');
+    assert.equal(relayPayload.to, '919823456789');
+    assert.equal(relayPayload.owner_email, 'wa-owner@cyclepro.test');
+    assert.equal(relayPayload.owner_phone, '9898001122');
+
+    // 3) META_CLOUD path (mocked fetch)
+    process.env.WHATSAPP_CLOUD_PHONE_NUMBER_ID = '123456789';
+    process.env.WHATSAPP_CLOUD_ACCESS_TOKEN = 'test-cloud-token';
+    let metaPayload = null;
+    global.fetch = async (url, opts) => {
+      if (String(url).startsWith('https://graph.facebook.com/')) {
+        metaPayload = JSON.parse(opts.body);
+        return { ok: true, status: 200, json: async () => ({ messages: [{ id: 'wamid.1' }] }) };
+      }
+      return origFetch(url, opts);
+    };
+    const waMeta = await apiReq(`/api/purchases/orders/${poId}/dispatch`, {
+      method: 'POST',
+      token: s.ownerToken,
+      firmId: s.firmAId,
+      body: { channel: 'WHATSAPP' },
+    });
+    assert.equal(waMeta.status, 200);
+    assert.equal(waMeta.json.mode, 'META_CLOUD');
+    assert.equal(metaPayload.messaging_product, 'whatsapp');
+    assert.equal(metaPayload.to, '919823456789');
+    assert.ok(!metaPayload.text.body.includes('*'));
+  } finally {
+    global.fetch = origFetch;
+    if (origEnv.cloudId === undefined) delete process.env.WHATSAPP_CLOUD_PHONE_NUMBER_ID; else process.env.WHATSAPP_CLOUD_PHONE_NUMBER_ID = origEnv.cloudId;
+    if (origEnv.cloudTok === undefined) delete process.env.WHATSAPP_CLOUD_ACCESS_TOKEN; else process.env.WHATSAPP_CLOUD_ACCESS_TOKEN = origEnv.cloudTok;
+    if (origEnv.relayUrl === undefined) delete process.env.WHATSAPP_RELAY_URL; else process.env.WHATSAPP_RELAY_URL = origEnv.relayUrl;
+    if (origEnv.relayTok === undefined) delete process.env.WHATSAPP_RELAY_TOKEN; else process.env.WHATSAPP_RELAY_TOKEN = origEnv.relayTok;
+  }
+});
+
+test('PO Cancel & Draft Delete: RBAC 403, cross-shop/firm 404, RECEIVED 409, SENT delete 409', async () => {
+  const s1 = await seedShop('CNL1');
+  const s2 = await seedShop('CNL2');
+  const firmBToken = jwt.sign(
+    { user_id: s1.ownerUserId, owner_id: s1.ownerId, shop_id: s1.shopId, firm_id: s1.firmBId, role: 'OWNER' },
+    JWT_SECRET,
+    { expiresIn: '1h' }
+  );
+
+  const supId = (
+    await pool.query(
+      `INSERT INTO suppliers (id, shop_id, firm_id, name, supplier_name, phone, state, supply_scope)
+       VALUES ($1,$2,$3,'Cancel Sup','Cancel Sup','9811223344','Maharashtra','CYCLE') RETURNING id`,
+      [crypto.randomUUID(), s1.shopId, s1.firmAId]
+    )
+  ).rows[0].id;
+
+  const makePo = async (status = 'DRAFT') => {
+    const r = await apiReq('/api/purchases/orders', {
+      method: 'POST',
+      token: s1.ownerToken,
+      firmId: s1.firmAId,
+      body: {
+        supplier_id: supId,
+        scope: 'CYCLE',
+        status,
+        items: [{ item_scope: 'CYCLE', item_name: 'Test Cycle', unit_code: 'PC', ordered_qty: 1, unit_rate: 5000, gst_rate: 5 }],
+      },
+    });
+    assert.equal(r.status, 201);
+    return r.json.purchase_order;
+  };
+
+  const draftPo = await makePo('DRAFT');
+  const sentPo = await makePo('SENT');
+  const recPo = await makePo('SENT');
+
+  // Force recPo status to RECEIVED for guard verification
+  await pool.query(`UPDATE purchase_orders SET status = 'RECEIVED' WHERE id = $1`, [recPo.id]);
+
+  // Invalid UUID -> 400
+  assert.equal((await apiReq('/api/purchases/orders/not-uuid/cancel', { method: 'POST', token: s1.ownerToken })).status, 400);
+  assert.equal((await apiReq('/api/purchases/orders/not-uuid', { method: 'DELETE', token: s1.ownerToken })).status, 400);
+
+  // EMPLOYEE RBAC -> 403
+  assert.equal((await apiReq(`/api/purchases/orders/${draftPo.id}/cancel`, { method: 'POST', token: s1.staffToken, body: { reason: 'nope' } })).status, 403);
+  assert.equal((await apiReq(`/api/purchases/orders/${draftPo.id}`, { method: 'DELETE', token: s1.staffToken })).status, 403);
+
+  // Cross-shop / cross-firm -> 404
+  assert.equal((await apiReq(`/api/purchases/orders/${draftPo.id}/cancel`, { method: 'POST', token: s2.ownerToken, body: { reason: 'x' } })).status, 404);
+  assert.equal((await apiReq(`/api/purchases/orders/${draftPo.id}`, { method: 'DELETE', token: s2.ownerToken })).status, 404);
+  assert.equal((await apiReq(`/api/purchases/orders/${draftPo.id}/cancel`, { method: 'POST', token: firmBToken, firmId: s1.firmBId, body: { reason: 'x' } })).status, 404);
+  assert.equal((await apiReq(`/api/purchases/orders/${draftPo.id}`, { method: 'DELETE', token: firmBToken, firmId: s1.firmBId })).status, 404);
+
+  // RECEIVED PO -> 409 on both cancel and delete
+  const cnlRec = await apiReq(`/api/purchases/orders/${recPo.id}/cancel`, { method: 'POST', token: s1.ownerToken, firmId: s1.firmAId, body: { reason: 'try' } });
+  assert.equal(cnlRec.status, 409);
+  const delRec = await apiReq(`/api/purchases/orders/${recPo.id}`, { method: 'DELETE', token: s1.ownerToken, firmId: s1.firmAId });
+  assert.equal(delRec.status, 409);
+
+  // SENT PO -> delete rejected (409), cancel succeeds (200) with reason logged
+  assert.equal((await apiReq(`/api/purchases/orders/${sentPo.id}`, { method: 'DELETE', token: s1.ownerToken, firmId: s1.firmAId })).status, 409);
+  const cnlSent = await apiReq(`/api/purchases/orders/${sentPo.id}/cancel`, {
+    method: 'POST',
+    token: s1.ownerToken,
+    firmId: s1.firmAId,
+    body: { reason: 'Supplier out of stock' },
+  });
+  assert.equal(cnlSent.status, 200);
+  assert.equal(cnlSent.json.purchase_order.status, 'CANCELLED');
+  assert.ok(cnlSent.json.purchase_order.notes.includes('Supplier out of stock'));
+  assert.ok(cnlSent.json.purchase_order.dispatch_logs.some((l) => l.action === 'CANCELLED' && l.reason === 'Supplier out of stock'));
+
+  // DRAFT PO -> delete succeeds (200) and row is gone
+  const delDraft = await apiReq(`/api/purchases/orders/${draftPo.id}`, { method: 'DELETE', token: s1.ownerToken, firmId: s1.firmAId });
+  assert.equal(delDraft.status, 200);
+  assert.equal(delDraft.json.deleted_id, draftPo.id);
+  const left = (await pool.query(`SELECT COUNT(*)::int AS cnt FROM purchase_orders WHERE id = $1`, [draftPo.id])).rows[0].cnt;
+  assert.equal(left, 0);
+});

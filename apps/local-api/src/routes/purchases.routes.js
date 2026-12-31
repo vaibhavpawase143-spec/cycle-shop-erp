@@ -31,6 +31,8 @@ router.post('/returns', requireOwner, createPurchaseReturn);
 router.get('/orders', requireOwner, poController.listOrders);
 router.post('/orders', requireOwner, poController.createOrder);
 router.patch('/orders/:id', requireOwner, poController.updateOrder);
+router.post('/orders/:id/cancel', requireOwner, poController.cancelOrder);
+router.delete('/orders/:id', requireOwner, poController.deleteOrder);
 router.post('/orders/:id/dispatch', requireOwner, poController.dispatchOrder);
 router.post('/orders/:id/receive', requireOwner, poController.receiveOrder);
 
