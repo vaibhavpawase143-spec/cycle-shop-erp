@@ -754,7 +754,25 @@ function PurchasesContent({ activeFirm }) {
               }));
             }
             emitDataUpdated('masters');
-            loadAll();
+            apiClient
+              .get('/purchases/meta')
+              .then(({ data }) => {
+                if (data && Array.isArray(data.variants)) {
+                  setMeta((prev) => {
+                    const merged = new Map();
+                    for (const v of data.variants) {
+                      if (v?.id) merged.set(v.id, v);
+                    }
+                    if (createdVariant?.id && !merged.has(createdVariant.id)) {
+                      merged.set(createdVariant.id, createdVariant);
+                    }
+                    return { ...data, variants: Array.from(merged.values()) };
+                  });
+                }
+              })
+              .catch(() => {
+                // Keep optimistic variant merged locally
+              });
           }}
           onGrnPosted={() => {
             loadSparePartsCatalog();
