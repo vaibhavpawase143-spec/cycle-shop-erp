@@ -927,3 +927,101 @@ test('Supplier email optional + meta auto-fill + all 4 Purchase tabs under firm 
   assert.equal(retB.status, 200);
   assert.equal(retB.json.returns.length, 0);
 });
+
+test('PO Email: clean HTML table + plain-text fallback (no asterisks) + shop owner replyTo/from routing', async () => {
+  const { buildPoTextMessage, buildPoHtmlMessage, resolvePoSenderInfo } = require('../src/services/purchaseOrders.service');
+
+  const poSample = {
+    po_no: 'PO-2026-0099',
+    status: 'SENT',
+    gst_mode: 'REGULAR',
+    supplier_name: 'Apex Bikes <Demo>',
+    supplier_phone: '9822001122',
+    supplier_email: 'sales@apex.test',
+    supplier_state: 'Maharashtra',
+    subtotal: 1200,
+    gst_total: 216,
+    total_amount: 1416,
+    notes: 'Deliver before 5 PM & share LR',
+  };
+  const itemsSample = [
+    { item_name: 'Pedal Pair', sku: 'PED-PR-9', hsn_code: '87149990', item_scope: 'SPARE_PARTS', unit_code: 'PR', ordered_qty: 10, unit_rate: 120, gst_rate: 18 },
+  ];
+  const firmSample = { legal_name: 'Pawar Cycle Works', gstin: '27ABCDE1234F1Z5', address: 'MG Road, Pune' };
+  const shopSample = { name: 'Pawar Shop', phone: '9811002233', email: 'owner@pawarcycle.test' };
+
+  const text = buildPoTextMessage(poSample, itemsSample, shopSample.name, firmSample, shopSample.email);
+  assert.ok(!text.includes('*'), 'Plain-text email must not contain raw markdown asterisks');
+  assert.ok(text.includes('Purchase Order: PO-2026-0099'));
+  assert.ok(text.includes('Pawar Cycle Works'));
+  assert.ok(text.includes('Reply-To: owner@pawarcycle.test'));
+  assert.ok(text.includes('10 PR (20 PC)'));
+  assert.ok(text.includes('Total Amount: Rs.1416.00'));
+
+  const html = buildPoHtmlMessage(poSample, itemsSample, shopSample, firmSample, shopSample.email);
+  assert.ok(html.includes('<table'));
+  assert.ok(html.includes('Pawar Cycle Works'));
+  assert.ok(html.includes('27ABCDE1234F1Z5'));
+  assert.ok(html.includes('PO-2026-0099'));
+  assert.ok(html.includes('Apex Bikes &lt;Demo&gt;'), 'Must escape HTML in supplier name');
+  assert.ok(html.includes('Deliver before 5 PM &amp; share LR'));
+  assert.ok(html.includes('10 PR (20 PC)'));
+  assert.ok(html.includes('Rs.1416.00'));
+  assert.ok(html.includes('owner@pawarcycle.test'));
+
+  // DMARC/SPF-safe default: replyTo is owner, from stays configured SMTP sender with firm display name
+  const safeSender = resolvePoSenderInfo({
+    shop: shopSample,
+    firm: firmSample,
+    ownerEmail: 'owner@pawarcycle.test',
+    smtpFrom: 'noreply@anvisoftwaresolutions.in',
+    allowOwnerFrom: false,
+  });
+  assert.equal(safeSender.from, '"Pawar Cycle Works" <noreply@anvisoftwaresolutions.in>');
+  assert.equal(safeSender.replyTo, '"Pawar Cycle Works" <owner@pawarcycle.test>');
+
+  // Explicit opt-in allows owner email as From
+  const directSender = resolvePoSenderInfo({
+    shop: shopSample,
+    firm: firmSample,
+    ownerEmail: 'owner@pawarcycle.test',
+    smtpFrom: 'noreply@anvisoftwaresolutions.in',
+    allowOwnerFrom: true,
+  });
+  assert.equal(directSender.from, '"Pawar Cycle Works" <owner@pawarcycle.test>');
+  assert.equal(directSender.replyTo, '"Pawar Cycle Works" <owner@pawarcycle.test>');
+
+  // End-to-end dispatch endpoint returns clean text, HTML, and owner reply_to
+  const s = await seedShop('MAIL');
+  await pool.query(`UPDATE shops SET email = 'shopowner-mail@cyclepro.test' WHERE id = $1`, [s.shopId]);
+  const supId = (
+    await pool.query(
+      `INSERT INTO suppliers (id, shop_id, firm_id, name, supplier_name, phone, email, state, supply_scope)
+       VALUES ($1,$2,$3,'Mail Sup','Mail Sup','9812345678','vendor@mail.test','Maharashtra','CYCLE') RETURNING id`,
+      [crypto.randomUUID(), s.shopId, s.firmAId]
+    )
+  ).rows[0].id;
+  const poRes = await apiReq('/api/purchases/orders', {
+    method: 'POST',
+    token: s.ownerToken,
+    firmId: s.firmAId,
+    body: {
+      supplier_id: supId,
+      scope: 'CYCLE',
+      items: [{ item_scope: 'CYCLE', item_name: 'City Bike', unit_code: 'PC', ordered_qty: 2, unit_rate: 5000, gst_rate: 5 }],
+    },
+  });
+  assert.equal(poRes.status, 201);
+  const mailRes = await apiReq(`/api/purchases/orders/${poRes.json.purchase_order.id}/dispatch`, {
+    method: 'POST',
+    token: s.ownerToken,
+    firmId: s.firmAId,
+    body: { channel: 'EMAIL' },
+  });
+  assert.equal(mailRes.status, 200);
+  assert.ok(mailRes.json.reply_to.includes('shopowner-mail@cyclepro.test'));
+  assert.ok(!mailRes.json.message.includes('*'));
+  assert.ok(mailRes.json.html.includes('<table'));
+  assert.ok(mailRes.json.html.includes('shopowner-mail@cyclepro.test'));
+  assert.equal(mailRes.json.dispatch_logs[0].reply_to, 'shopowner-mail@cyclepro.test');
+});
