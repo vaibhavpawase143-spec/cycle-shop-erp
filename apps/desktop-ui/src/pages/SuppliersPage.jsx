@@ -68,6 +68,7 @@ function SuppliersContent() {
     state: 'Maharashtra',
     city: '',
     phone: '',
+    email: '',
     credit_days: '45',
     opening_balance: '',
   });
@@ -121,6 +122,7 @@ function SuppliersContent() {
         state: sup.state || '',
         city: sup.city || '',
         phone: sup.phone || '',
+        email: sup.email || '',
         credit_days: sup.credit_days ?? 45,
         bank_name: sup.bank_name || '',
         account_no: sup.account_no || '',
@@ -187,6 +189,7 @@ function SuppliersContent() {
         state: 'Maharashtra',
         city: '',
         phone: '',
+        email: '',
         credit_days: 45,
         opening_balance: 0,
       });
@@ -551,6 +554,18 @@ function SuppliersContent() {
                       />
                     </div>
                     <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        {tr("Email")} <span className="text-slate-400">(optional)</span>
+                      </label>
+                      <input
+                        type="email"
+                        value={profileForm.email || ''}
+                        onChange={(e) => setProfileForm({ ...profileForm, email: e.target.value })}
+                        placeholder="supplier@example.com"
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                      />
+                    </div>
+                    <div>
                       <label className="block text-xs font-medium text-slate-700 mb-1">{tr("UPI ID")}</label>
                       <input
                         type="text"
@@ -828,6 +843,30 @@ function SuppliersContent() {
                       type="text"
                       value={newSup.city}
                       onChange={(e) => setNewSup({ ...newSup, city: e.target.value })}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Phone")}</label>
+                    <input
+                      type="text"
+                      value={newSup.phone}
+                      onChange={(e) => setNewSup({ ...newSup, phone: e.target.value })}
+                      placeholder="+91 98XXXXXXXX"
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      {tr("Email")} <span className="text-slate-400">(optional)</span>
+                    </label>
+                    <input
+                      type="email"
+                      value={newSup.email}
+                      onChange={(e) => setNewSup({ ...newSup, email: e.target.value })}
+                      placeholder="supplier@example.com"
                       className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                     />
                   </div>
