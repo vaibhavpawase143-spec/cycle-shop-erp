@@ -2862,9 +2862,9 @@ function PosBillingContent({ activeShop, profile }) {
                               <span className="inline-block rounded bg-blue-50 px-1.5 py-0.5 font-mono font-bold text-[#0F3D91]">
                                 {row.frame_number}
                               </span>
-                              {row.battery_no && (
+                              {(row.battery_no || row.motor_no) && (
                                 <span className="block text-[10px] text-slate-500 font-mono mt-0.5">
-                                  Bat: {row.battery_no}
+                                  {[row.battery_no ? `Bat: ${row.battery_no}` : '', row.motor_no ? `Mot: ${row.motor_no}` : ''].filter(Boolean).join(' · ')}
                                 </span>
                               )}
                             </div>

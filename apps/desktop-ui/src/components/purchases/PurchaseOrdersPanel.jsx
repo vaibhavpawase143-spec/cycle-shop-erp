@@ -18,6 +18,21 @@ import {
 import apiClient from '../../api/client';
 
 const UNIT_OPTIONS = ['PC', 'PR', 'ST', 'UNIT'];
+const ADD_CUSTOM_VARIANT_VALUE = '__ADD_CUSTOM__';
+const COMMON_CYCLE_SIZES = ['12T', '14T', '16T', '20T', '24T', '26T', '27.5T', '29T', '700C'];
+
+function emptyCustomVariantForm() {
+  return {
+    brand_name: '',
+    model_name: '',
+    size: '26T',
+    color: 'Black',
+    cycle_type: 'NORMAL',
+    hsn_code: '87120010',
+    gst_rate: '5',
+    sku_code: '',
+  };
+}
 
 class GrnModalErrorBoundary extends Component {
   constructor(props) {
@@ -122,10 +137,32 @@ export default function PurchaseOrdersPanel({
   variants = [],
   activeFirm = null,
   onGrnPosted,
+  onVariantCreated,
 }) {
   const safeSuppliers = Array.isArray(suppliers) ? suppliers : [];
   const safeCatalog = Array.isArray(spareCatalog) ? spareCatalog : [];
-  const safeVariants = Array.isArray(variants) ? variants : [];
+  const [extraVariants, setExtraVariants] = useState([]);
+  const safeVariants = useMemo(() => {
+    const map = new Map();
+    for (const v of Array.isArray(variants) ? variants : []) {
+      if (v?.id) map.set(v.id, v);
+    }
+    for (const v of extraVariants) {
+      if (v?.id && !map.has(v.id)) map.set(v.id, v);
+    }
+    return Array.from(map.values());
+  }, [variants, extraVariants]);
+
+  // Quick Add Custom Cycle Variant modal (usable from Create/Edit PO or GRN modal)
+  const [customVarTarget, setCustomVarTarget] = useState(null); // { mode: 'po' | 'grn', lineIdx: number } | null
+  const [customVarForm, setCustomVarForm] = useState(emptyCustomVariantForm());
+  const [customVarHsnEdited, setCustomVarHsnEdited] = useState(false);
+  const [customVarSaving, setCustomVarSaving] = useState(false);
+  const [customVarError, setCustomVarError] = useState('');
+
+  useEffect(() => {
+    setExtraVariants([]);
+  }, [activeFirm?.id]);
 
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -265,6 +302,93 @@ export default function PurchaseOrdersPanel({
       ...prev,
       items: prev.items.map((it, i) => (i === idx ? { ...it, ...patch } : it)),
     }));
+  }
+
+  function openCustomVariantModal(mode, lineIdx) {
+    setCustomVarForm(emptyCustomVariantForm());
+    setCustomVarHsnEdited(false);
+    setCustomVarError('');
+    setCustomVarTarget({ mode, lineIdx });
+  }
+
+  async function handleSaveCustomVariant(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    const modelName = String(customVarForm.model_name || '').trim();
+    const size = String(customVarForm.size || '').trim();
+    const color = String(customVarForm.color || '').trim();
+    if (!modelName || !size || !color) {
+      setCustomVarError('Model Name, Size, and Color are required.');
+      return;
+    }
+    const isElectric = customVarForm.cycle_type === 'E_CYCLE';
+    const hsnCode = String(customVarForm.hsn_code || '').trim() || (isElectric ? '87116010' : '87120010');
+    const gstRate = customVarForm.gst_rate === '' ? 5 : Number(customVarForm.gst_rate);
+    if (!Number.isFinite(gstRate) || gstRate < 0 || gstRate > 100) {
+      setCustomVarError('GST % must be between 0 and 100.');
+      return;
+    }
+
+    setCustomVarSaving(true);
+    setCustomVarError('');
+    try {
+      const { data } = await apiClient.post('/masters/variants', {
+        brand_name: String(customVarForm.brand_name || '').trim() || undefined,
+        model_name: modelName,
+        category_name: isElectric ? 'E-Cycle' : 'Cycles',
+        is_electric: isElectric,
+        size,
+        color,
+        hsn_code: hsnCode,
+        gst_rate: gstRate,
+        sku_code: String(customVarForm.sku_code || '').trim() || undefined,
+      });
+      const rawCreated = data?.variant;
+      if (!rawCreated?.id) throw new Error('Variant creation did not return an ID');
+      const enriched = {
+        ...rawCreated,
+        brand_name: rawCreated.brand_name || String(customVarForm.brand_name || '').trim() || 'General',
+        model_name: rawCreated.model_name || modelName,
+        sku_code: rawCreated.sku_code || rawCreated.sku || '',
+        size: rawCreated.size || rawCreated.wheel_size || size,
+        color: rawCreated.color || color,
+        hsn_code: rawCreated.hsn_code || hsnCode,
+        gst_rate: rawCreated.gst_rate ?? gstRate,
+        is_electric: Boolean(rawCreated.is_electric ?? isElectric),
+      };
+      setExtraVariants((prev) => [...prev.filter((v) => v.id !== enriched.id), enriched]);
+
+      if (customVarTarget?.mode === 'po') {
+        updatePoItem(customVarTarget.lineIdx, {
+          variant_id: enriched.id,
+          sku: enriched.sku_code || '',
+          item_name: formatVariantLabel(enriched),
+          hsn_code: enriched.hsn_code,
+          gst_rate: String(enriched.gst_rate ?? 5),
+          selling_price: String(enriched.default_selling_price || enriched.mrp || ''),
+        });
+      } else if (customVarTarget?.mode === 'grn') {
+        updateReceiveLine(customVarTarget.lineIdx, {
+          variant_id: enriched.id,
+          sku: enriched.sku_code || '',
+          hsn_code: enriched.hsn_code,
+          gst_rate: String(enriched.gst_rate ?? 5),
+          selling_price: String(enriched.default_selling_price || enriched.mrp || ''),
+          mrp: String(enriched.mrp || ''),
+        });
+      }
+
+      if (onVariantCreated) onVariantCreated(enriched);
+      setNotice({
+        type: 'success',
+        text: `Custom variant "${formatVariantLabel(enriched)}" saved to Masters and selected.`,
+      });
+      setCustomVarTarget(null);
+    } catch (err) {
+      setCustomVarError(err.response?.data?.error || err.message || 'Failed to create custom variant.');
+    } finally {
+      setCustomVarSaving(false);
+    }
   }
 
   async function handleSavePo(e) {
@@ -441,16 +565,22 @@ export default function PurchaseOrdersPanel({
     receivePo && grnNeedsSpareScope && !['SPARE_PARTS', 'BOTH'].includes(grnSupplierScope)
   );
 
-  const frameCounts = useMemo(() => {
-    const counts = new Map();
+  const { frameCounts, batteryCounts, motorCounts } = useMemo(() => {
+    const fCounts = new Map();
+    const bCounts = new Map();
+    const mCounts = new Map();
     for (const l of receiveLines) {
       if (l.item_scope !== 'CYCLE') continue;
       for (const u of Array.isArray(l.units) ? l.units : []) {
         const fn = String(u?.frame_number || '').trim().toUpperCase();
-        if (fn) counts.set(fn, (counts.get(fn) || 0) + 1);
+        const bn = String(u?.battery_no || '').trim().toUpperCase();
+        const mn = String(u?.motor_no || '').trim().toUpperCase();
+        if (fn) fCounts.set(fn, (fCounts.get(fn) || 0) + 1);
+        if (bn) bCounts.set(bn, (bCounts.get(bn) || 0) + 1);
+        if (mn) mCounts.set(mn, (mCounts.get(mn) || 0) + 1);
       }
     }
-    return counts;
+    return { frameCounts: fCounts, batteryCounts: bCounts, motorCounts: mCounts };
   }, [receiveLines]);
 
   const lineValidationErrors = useMemo(() => {
@@ -471,6 +601,8 @@ export default function PurchaseOrdersPanel({
       }
       if (l.item_scope === 'CYCLE' && rec > 0) {
         if (!l.variant_id) errs.push('Select a Cycle Variant');
+        const matchedV = safeVariants.find((v) => v.id === l.variant_id);
+        const isElectric = Boolean(matchedV?.is_electric);
         const units = Array.isArray(l.units) ? l.units : [];
         if (units.length !== rec) {
           errs.push(`Enter ${rec} Frame / Chassis No.`);
@@ -482,11 +614,27 @@ export default function PurchaseOrdersPanel({
             return fn && (frameCounts.get(fn) || 0) > 1;
           });
           if (dupes.length > 0) errs.push('Duplicate Frame / Chassis No. in GRN');
+          if (isElectric) {
+            const missingBat = units.filter((u) => !String(u?.battery_no || '').trim()).length;
+            const missingMot = units.filter((u) => !String(u?.motor_no || '').trim()).length;
+            if (missingBat > 0) errs.push(`${missingBat} Battery No. missing (E-Cycle)`);
+            if (missingMot > 0) errs.push(`${missingMot} Motor No. missing (E-Cycle)`);
+          }
+          const dupBats = units.filter((u) => {
+            const bn = String(u?.battery_no || '').trim().toUpperCase();
+            return bn && (batteryCounts.get(bn) || 0) > 1;
+          });
+          if (dupBats.length > 0) errs.push('Duplicate Battery No. in GRN');
+          const dupMots = units.filter((u) => {
+            const mn = String(u?.motor_no || '').trim().toUpperCase();
+            return mn && (motorCounts.get(mn) || 0) > 1;
+          });
+          if (dupMots.length > 0) errs.push('Duplicate Motor No. in GRN');
         }
       }
       return errs;
     });
-  }, [receiveLines, frameCounts]);
+  }, [receiveLines, frameCounts, batteryCounts, motorCounts, safeVariants]);
 
   const hasGrnErrors =
     lineValidationErrors.some((e) => e.length > 0) ||
@@ -740,10 +888,23 @@ export default function PurchaseOrdersPanel({
 
                   {it.item_scope === 'CYCLE' ? (
                     <div className="col-span-2 md:col-span-4">
-                      <label className="block text-[10px] font-semibold text-slate-500">Cycle Variant / Model *</label>
+                      <div className="flex items-center justify-between gap-2 mb-0.5">
+                        <label className="block text-[10px] font-semibold text-slate-500">Cycle Variant / Model *</label>
+                        <button
+                          type="button"
+                          onClick={() => openCustomVariantModal('po', idx)}
+                          className="text-[10px] font-semibold text-[#0F3D91] hover:underline cursor-pointer"
+                        >
+                          + Add Custom Variant
+                        </button>
+                      </div>
                       <select
                         value={it.variant_id || ''}
                         onChange={(e) => {
+                          if (e.target.value === ADD_CUSTOM_VARIANT_VALUE) {
+                            openCustomVariantModal('po', idx);
+                            return;
+                          }
                           const v = safeVariants.find((item) => item.id === e.target.value);
                           if (v) {
                             updatePoItem(idx, {
@@ -761,6 +922,7 @@ export default function PurchaseOrdersPanel({
                         className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs mb-1"
                       >
                         <option value="">-- Select Cycle Variant --</option>
+                        <option value={ADD_CUSTOM_VARIANT_VALUE}>+ Add Custom Variant...</option>
                         {safeVariants.map((v) => (
                           <option key={v.id} value={v.id}>
                             {formatVariantLabel(v)}{v.is_electric ? ' (E-Cycle)' : ''}
@@ -1145,10 +1307,23 @@ export default function PurchaseOrdersPanel({
                               {l.item_scope === 'CYCLE' && (
                                 <div className="mt-1.5 space-y-2 rounded-lg border border-blue-100 bg-blue-50/40 p-2">
                                   <div>
-                                    <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">Cycle Variant / Model *</label>
+                                    <div className="flex items-center justify-between gap-2 mb-0.5">
+                                      <label className="block text-[10px] font-semibold text-slate-600">Cycle Variant / Model *</label>
+                                      <button
+                                        type="button"
+                                        onClick={() => openCustomVariantModal('grn', idx)}
+                                        className="text-[10px] font-semibold text-[#0F3D91] hover:underline cursor-pointer"
+                                      >
+                                        + Add Custom Variant
+                                      </button>
+                                    </div>
                                     <select
                                       value={l.variant_id || ''}
                                       onChange={(e) => {
+                                        if (e.target.value === ADD_CUSTOM_VARIANT_VALUE) {
+                                          openCustomVariantModal('grn', idx);
+                                          return;
+                                        }
                                         const v = safeVariants.find((item) => item.id === e.target.value);
                                         updateReceiveLine(
                                           idx,
@@ -1166,6 +1341,7 @@ export default function PurchaseOrdersPanel({
                                       className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-[11px]"
                                     >
                                       <option value="">-- Select Cycle Variant --</option>
+                                      <option value={ADD_CUSTOM_VARIANT_VALUE}>+ Add Custom Variant...</option>
                                       {safeVariants.map((v) => (
                                         <option key={v.id} value={v.id}>
                                           {formatVariantLabel(v)}{v.is_electric ? ' (E-Cycle)' : ''}
@@ -1238,11 +1414,17 @@ export default function PurchaseOrdersPanel({
                                   {Number(l.received_qty || 0) > 0 && (
                                     <div className="space-y-1.5 pt-1 border-t border-blue-100">
                                       <div className="text-[10px] font-semibold text-slate-700">
-                                        Cycle Units — Frame / Chassis No. required per unit ({(l.units || []).length})
+                                        {isElectric
+                                          ? `E-Cycle Units — Unique Frame, Battery & Motor No. required (${(l.units || []).length})`
+                                          : `Cycle Units — Frame / Chassis No. required per unit (${(l.units || []).length})`}
                                       </div>
                                       {(Array.isArray(l.units) ? l.units : []).map((u, uIdx) => {
                                         const upperFn = String(u.frame_number || '').trim().toUpperCase();
+                                        const upperBn = String(u.battery_no || '').trim().toUpperCase();
+                                        const upperMn = String(u.motor_no || '').trim().toUpperCase();
                                         const isDup = upperFn && (frameCounts.get(upperFn) || 0) > 1;
+                                        const isBatDup = upperBn && (batteryCounts.get(upperBn) || 0) > 1;
+                                        const isMotDup = upperMn && (motorCounts.get(upperMn) || 0) > 1;
                                         return (
                                           <div key={uIdx} className="grid grid-cols-1 sm:grid-cols-4 gap-1.5 items-center">
                                             <input
@@ -1253,22 +1435,24 @@ export default function PurchaseOrdersPanel({
                                               className={`rounded border px-1.5 py-1 text-[11px] font-mono bg-white ${isDup ? 'border-red-500 ring-1 ring-red-300' : 'border-slate-300'}`}
                                             />
                                             <input
+                                              required={isElectric}
                                               value={u.battery_no}
-                                              onChange={(e) => updateReceiveUnit(idx, uIdx, 'battery_no', e.target.value)}
-                                              placeholder={isElectric ? 'Battery No. (E-Cycle)' : 'Battery No. (opt)'}
-                                              className="rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px]"
+                                              onChange={(e) => updateReceiveUnit(idx, uIdx, 'battery_no', e.target.value.toUpperCase())}
+                                              placeholder={isElectric ? 'Battery No. *' : 'Battery No. (opt)'}
+                                              className={`rounded border px-1.5 py-1 text-[11px] font-mono bg-white ${isBatDup || (isElectric && !upperBn) ? 'border-red-400' : 'border-slate-300'}`}
                                             />
                                             <input
+                                              required={isElectric}
                                               value={u.motor_no}
-                                              onChange={(e) => updateReceiveUnit(idx, uIdx, 'motor_no', e.target.value)}
-                                              placeholder={isElectric ? 'Motor No. (E-Cycle)' : 'Motor No. (opt)'}
-                                              className="rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px]"
+                                              onChange={(e) => updateReceiveUnit(idx, uIdx, 'motor_no', e.target.value.toUpperCase())}
+                                              placeholder={isElectric ? 'Motor No. *' : 'Motor No. (opt)'}
+                                              className={`rounded border px-1.5 py-1 text-[11px] font-mono bg-white ${isMotDup || (isElectric && !upperMn) ? 'border-red-400' : 'border-slate-300'}`}
                                             />
                                             <input
                                               value={u.charger_no}
-                                              onChange={(e) => updateReceiveUnit(idx, uIdx, 'charger_no', e.target.value)}
-                                              placeholder={isElectric ? 'Charger No. (E-Cycle)' : 'Charger No. (opt)'}
-                                              className="rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px]"
+                                              onChange={(e) => updateReceiveUnit(idx, uIdx, 'charger_no', e.target.value.toUpperCase())}
+                                              placeholder="Charger No. (opt)"
+                                              className="rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-mono"
                                             />
                                           </div>
                                         );
@@ -1507,6 +1691,168 @@ export default function PurchaseOrdersPanel({
             </form>
           </div>
         </GrnModalErrorBoundary>
+      )}
+
+      {customVarTarget && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/60 p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !customVarSaving) setCustomVarTarget(null);
+          }}
+        >
+          <form
+            onSubmit={handleSaveCustomVariant}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && !customVarSaving) setCustomVarTarget(null);
+            }}
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-lg w-full overflow-hidden"
+          >
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+              <div className="flex items-center gap-2">
+                <Bike className="w-4 h-4 text-[#0F3D91]" />
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">Add Custom Cycle Variant</h3>
+                  <p className="text-[10px] text-slate-500">
+                    Saves directly to Masters and auto-selects on this {customVarTarget.mode === 'grn' ? 'GRN' : 'PO'} line.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={customVarSaving}
+                onClick={() => setCustomVarTarget(null)}
+                className="p-1 text-slate-500 hover:text-slate-900 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3">
+              {customVarError && (
+                <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs text-red-700">
+                  {customVarError}
+                </div>
+              )}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">Brand</label>
+                  <input
+                    value={customVarForm.brand_name}
+                    onChange={(e) => setCustomVarForm((f) => ({ ...f, brand_name: e.target.value }))}
+                    placeholder="e.g. Hero, Firefox (optional)"
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">Model Name *</label>
+                  <input
+                    required
+                    autoFocus
+                    value={customVarForm.model_name}
+                    onChange={(e) => setCustomVarForm((f) => ({ ...f, model_name: e.target.value }))}
+                    placeholder="e.g. Ranger Pro"
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">Size *</label>
+                  <input
+                    required
+                    list="po-common-cycle-sizes"
+                    value={customVarForm.size}
+                    onChange={(e) => setCustomVarForm((f) => ({ ...f, size: e.target.value }))}
+                    placeholder="e.g. 26T / 27.5T / 29T"
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                  />
+                  <datalist id="po-common-cycle-sizes">
+                    {COMMON_CYCLE_SIZES.map((sz) => (
+                      <option key={sz} value={sz} />
+                    ))}
+                  </datalist>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">Color *</label>
+                  <input
+                    required
+                    value={customVarForm.color}
+                    onChange={(e) => setCustomVarForm((f) => ({ ...f, color: e.target.value }))}
+                    placeholder="e.g. Matte Black"
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">Cycle Type</label>
+                  <select
+                    value={customVarForm.cycle_type}
+                    onChange={(e) => {
+                      const nextType = e.target.value;
+                      setCustomVarForm((f) => ({
+                        ...f,
+                        cycle_type: nextType,
+                        hsn_code: customVarHsnEdited ? f.hsn_code : nextType === 'E_CYCLE' ? '87116010' : '87120010',
+                      }));
+                    }}
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
+                  >
+                    <option value="NORMAL">NORMAL</option>
+                    <option value="E_CYCLE">E_CYCLE</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">HSN Code</label>
+                  <input
+                    value={customVarForm.hsn_code}
+                    onChange={(e) => {
+                      setCustomVarHsnEdited(true);
+                      setCustomVarForm((f) => ({ ...f, hsn_code: e.target.value }));
+                    }}
+                    placeholder="87120010"
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">GST %</label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="0.01"
+                    value={customVarForm.gst_rate}
+                    onChange={(e) => setCustomVarForm((f) => ({ ...f, gst_rate: e.target.value }))}
+                    placeholder="5"
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">SKU (optional)</label>
+                  <input
+                    value={customVarForm.sku_code}
+                    onChange={(e) => setCustomVarForm((f) => ({ ...f, sku_code: e.target.value }))}
+                    placeholder="Auto-generated if blank"
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono"
+                  />
+                </div>
+              </div>
+            </div>
+            <div className="px-4 py-3 border-t border-slate-200 flex items-center justify-end gap-2 bg-slate-50">
+              <button
+                type="button"
+                disabled={customVarSaving}
+                onClick={() => setCustomVarTarget(null)}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={customVarSaving}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F3D91] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#0c3176] disabled:opacity-50 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                {customVarSaving ? 'Saving...' : 'Save & Select Variant'}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
     </div>
   );

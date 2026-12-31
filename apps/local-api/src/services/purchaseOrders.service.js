@@ -829,10 +829,67 @@ async function receivePurchaseOrder({ shopId, firmId = null, userId, role, poId,
     });
   }
 
-  // Pre-check cycle variants and duplicate frames in DB before touching spare-parts stock
+  // Pre-check cycle variants, E-Cycle required serials, and duplicate frame/battery/motor serials in DB
   if (cycleGrnLines.length > 0) {
     await withShopRls(shopId, async (client) => {
       await validateVariantIdsForShop(client, shopId, cycleGrnLines);
+
+      const variantIds = [...new Set(cycleGrnLines.map((cl) => cl.variant_id))];
+      const vMetaRes = await client.query(
+        `SELECT v.id, COALESCE(m.is_electric, m.is_e_cycle, FALSE) AS is_electric, m.hsn_code
+         FROM cycle_variants v
+         JOIN cycle_models m ON m.id = v.model_id
+         WHERE v.shop_id = $1 AND v.id = ANY($2::uuid[])`,
+        [shopId, variantIds]
+      );
+      const vMetaMap = new Map(vMetaRes.rows.map((r) => [String(r.id), r]));
+
+      const seenBatteries = new Set();
+      const seenMotors = new Set();
+      for (let idx = 0; idx < cycleGrnLines.length; idx += 1) {
+        const cl = cycleGrnLines[idx];
+        const vMeta = vMetaMap.get(String(cl.variant_id));
+        const isElectric = Boolean(vMeta?.is_electric);
+        cl.is_electric = isElectric;
+        if (!cl.hsn_code || (isElectric && cl.hsn_code === '87120010')) {
+          cl.hsn_code = vMeta?.hsn_code || (isElectric ? '87116010' : '87120010');
+        }
+
+        for (let uIdx = 0; uIdx < cl.units.length; uIdx += 1) {
+          const u = cl.units[uIdx];
+          const bat = String(u.battery_no || '').trim().toUpperCase();
+          const mot = String(u.motor_no || '').trim().toUpperCase();
+          if (isElectric && !bat) {
+            throw makeError(
+              `E-Cycle line (${cl.item_name}) unit ${uIdx + 1}: Battery No. is required`,
+              400,
+              'ECYCLE_SERIALS_REQUIRED'
+            );
+          }
+          if (isElectric && !mot) {
+            throw makeError(
+              `E-Cycle line (${cl.item_name}) unit ${uIdx + 1}: Motor No. is required`,
+              400,
+              'ECYCLE_SERIALS_REQUIRED'
+            );
+          }
+          if (bat) {
+            if (seenBatteries.has(bat)) {
+              throw makeError(`Duplicate Battery No. in GRN payload: ${bat}`, 409, 'DUPLICATE_BATTERY_NO');
+            }
+            seenBatteries.add(bat);
+            u.battery_no = bat;
+          }
+          if (mot) {
+            if (seenMotors.has(mot)) {
+              throw makeError(`Duplicate Motor No. in GRN payload: ${mot}`, 409, 'DUPLICATE_MOTOR_NO');
+            }
+            seenMotors.add(mot);
+            u.motor_no = mot;
+          }
+        }
+      }
+
       const allFrames = [...seenFrames];
       const dupRes = await client.query(
         `SELECT UPPER(frame_number) AS frame_number
@@ -846,6 +903,40 @@ async function receivePurchaseOrder({ shopId, firmId = null, userId, role, poId,
           409,
           'DUPLICATE_FRAME'
         );
+      }
+
+      if (seenBatteries.size > 0) {
+        const dupBatRes = await client.query(
+          `SELECT UPPER(COALESCE(NULLIF(battery_no, ''), battery_serial)) AS battery_no
+           FROM cycle_units
+           WHERE shop_id = $1
+             AND (UPPER(COALESCE(battery_no, '')) = ANY($2::text[]) OR UPPER(COALESCE(battery_serial, '')) = ANY($2::text[]))`,
+          [shopId, [...seenBatteries]]
+        );
+        if (dupBatRes.rows.length > 0) {
+          throw makeError(
+            `Battery No. already exists in stock: ${dupBatRes.rows.map((r) => r.battery_no).join(', ')}`,
+            409,
+            'DUPLICATE_BATTERY_NO'
+          );
+        }
+      }
+
+      if (seenMotors.size > 0) {
+        const dupMotRes = await client.query(
+          `SELECT UPPER(COALESCE(NULLIF(motor_no, ''), motor_serial)) AS motor_no
+           FROM cycle_units
+           WHERE shop_id = $1
+             AND (UPPER(COALESCE(motor_no, '')) = ANY($2::text[]) OR UPPER(COALESCE(motor_serial, '')) = ANY($2::text[]))`,
+          [shopId, [...seenMotors]]
+        );
+        if (dupMotRes.rows.length > 0) {
+          throw makeError(
+            `Motor No. already exists in stock: ${dupMotRes.rows.map((r) => r.motor_no).join(', ')}`,
+            409,
+            'DUPLICATE_MOTOR_NO'
+          );
+        }
       }
     });
   }
@@ -1074,7 +1165,7 @@ async function receivePurchaseOrder({ shopId, firmId = null, userId, role, poId,
         );
         cyclePurchase = pRes.rows[0];
 
-        // Double-check frame uniqueness inside locked transaction
+        // Double-check frame / battery / motor uniqueness inside locked transaction
         const allFrames = preparedLines.flatMap((cl) => cl.units.map((u) => u.frame_number));
         const dupChk = await client.query(
           `SELECT UPPER(frame_number) AS frame_number
@@ -1088,6 +1179,40 @@ async function receivePurchaseOrder({ shopId, firmId = null, userId, role, poId,
             409,
             'DUPLICATE_FRAME'
           );
+        }
+        const allBatteries = preparedLines.flatMap((cl) => cl.units.map((u) => u.battery_no).filter(Boolean));
+        if (allBatteries.length > 0) {
+          const dupBatChk = await client.query(
+            `SELECT UPPER(COALESCE(NULLIF(battery_no, ''), battery_serial)) AS battery_no
+             FROM cycle_units
+             WHERE shop_id = $1
+               AND (UPPER(COALESCE(battery_no, '')) = ANY($2::text[]) OR UPPER(COALESCE(battery_serial, '')) = ANY($2::text[]))`,
+            [shopId, allBatteries]
+          );
+          if (dupBatChk.rows.length > 0) {
+            throw makeError(
+              `Battery No. already exists in stock: ${dupBatChk.rows.map((r) => r.battery_no).join(', ')}`,
+              409,
+              'DUPLICATE_BATTERY_NO'
+            );
+          }
+        }
+        const allMotors = preparedLines.flatMap((cl) => cl.units.map((u) => u.motor_no).filter(Boolean));
+        if (allMotors.length > 0) {
+          const dupMotChk = await client.query(
+            `SELECT UPPER(COALESCE(NULLIF(motor_no, ''), motor_serial)) AS motor_no
+             FROM cycle_units
+             WHERE shop_id = $1
+               AND (UPPER(COALESCE(motor_no, '')) = ANY($2::text[]) OR UPPER(COALESCE(motor_serial, '')) = ANY($2::text[]))`,
+            [shopId, allMotors]
+          );
+          if (dupMotChk.rows.length > 0) {
+            throw makeError(
+              `Motor No. already exists in stock: ${dupMotChk.rows.map((r) => r.motor_no).join(', ')}`,
+              409,
+              'DUPLICATE_MOTOR_NO'
+            );
+          }
         }
 
         for (const cl of preparedLines) {

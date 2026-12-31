@@ -467,6 +467,90 @@ test('Cycle PO -> Edit totals -> GRN validation -> AVAILABLE cycle_units & trans
   // Still zero stock after rejected GRNs
   assert.equal(Number((await pool.query(`SELECT COUNT(*)::int AS cnt FROM cycle_units WHERE shop_id = $1`, [s1.shopId])).rows[0].cnt), 0);
 
+  // E-Cycle missing battery_no / motor_no -> 400 ECYCLE_SERIALS_REQUIRED
+  const missingBat = await apiReq(`/api/purchases/orders/${po.id}/receive`, {
+    method: 'POST',
+    token: s1.ownerToken,
+    firmId: s1.firmAId,
+    body: {
+      idempotency_key: `cyc-nobat-${Date.now()}`,
+      invoice_number: 'CYC-INV-NOBAT',
+      items: [
+        {
+          po_item_id: po.items[0].id,
+          variant_id: variantId,
+          received_qty: 2,
+          damaged_qty: 0,
+          unit_rate: 8500,
+          gst_rate: 5,
+          units: [
+            { frame_number: 'FRM-NB-1', motor_no: 'MOT-NB-1' },
+            { frame_number: 'FRM-NB-2', battery_no: 'BAT-NB-2', motor_no: 'MOT-NB-2' },
+          ],
+        },
+      ],
+    },
+  });
+  assert.equal(missingBat.status, 400);
+  assert.equal(missingBat.json.code, 'ECYCLE_SERIALS_REQUIRED');
+
+  // E-Cycle duplicate battery_no in payload -> 409 DUPLICATE_BATTERY_NO
+  const dupBat = await apiReq(`/api/purchases/orders/${po.id}/receive`, {
+    method: 'POST',
+    token: s1.ownerToken,
+    firmId: s1.firmAId,
+    body: {
+      idempotency_key: `cyc-dupbat-${Date.now()}`,
+      invoice_number: 'CYC-INV-DUPBAT',
+      items: [
+        {
+          po_item_id: po.items[0].id,
+          variant_id: variantId,
+          received_qty: 2,
+          damaged_qty: 0,
+          unit_rate: 8500,
+          gst_rate: 5,
+          units: [
+            { frame_number: 'FRM-DB-1', battery_no: 'BAT-DUP-1', motor_no: 'MOT-DB-1' },
+            { frame_number: 'FRM-DB-2', battery_no: 'bat-dup-1', motor_no: 'MOT-DB-2' },
+          ],
+        },
+      ],
+    },
+  });
+  assert.equal(dupBat.status, 409);
+  assert.equal(dupBat.json.code, 'DUPLICATE_BATTERY_NO');
+
+  // E-Cycle duplicate motor_no in payload -> 409 DUPLICATE_MOTOR_NO
+  const dupMot = await apiReq(`/api/purchases/orders/${po.id}/receive`, {
+    method: 'POST',
+    token: s1.ownerToken,
+    firmId: s1.firmAId,
+    body: {
+      idempotency_key: `cyc-dupmot-${Date.now()}`,
+      invoice_number: 'CYC-INV-DUPMOT',
+      items: [
+        {
+          po_item_id: po.items[0].id,
+          variant_id: variantId,
+          received_qty: 2,
+          damaged_qty: 0,
+          unit_rate: 8500,
+          gst_rate: 5,
+          units: [
+            { frame_number: 'FRM-DM-1', battery_no: 'BAT-DM-1', motor_no: 'MOT-DUP-1' },
+            { frame_number: 'FRM-DM-2', battery_no: 'BAT-DM-2', motor_no: 'mot-dup-1' },
+          ],
+        },
+      ],
+    },
+  });
+  assert.equal(dupMot.status, 409);
+  assert.equal(dupMot.json.code, 'DUPLICATE_MOTOR_NO');
+
+  // Still zero stock after E-Cycle rejected GRNs
+  assert.equal(Number((await pool.query(`SELECT COUNT(*)::int AS cnt FROM cycle_units WHERE shop_id = $1`, [s1.shopId])).rows[0].cnt), 0);
+
   // Confirm valid Cycle GRN with E-Cycle serials + landing costs + transport/LR/POD
   const f1 = `FRM-PO-${Date.now()}-1`;
   const f2 = `FRM-PO-${Date.now()}-2`;
@@ -551,6 +635,38 @@ test('Cycle PO -> Edit totals -> GRN validation -> AVAILABLE cycle_units & trans
   const tdRes = await apiReq('/api/purchases/transport', { token: s1.ownerToken, firmId: s1.firmAId });
   assert.equal(tdRes.status, 200);
   assert.ok(tdRes.json.transport.some((t) => t.gr_rr_gcn_no === 'LR-998877' && t.transporter_name === 'VRL Logistics'));
+
+  // Verify invoice PDF renders E-Cycle Battery & Motor serials
+  const { buildClassicBoxedHtml, buildInvoicePdfBuffer } = require('../src/utils/invoicePdfGenerator');
+  const eCycleInvSample = {
+    invoice_no: 'ECY-26-27-0001',
+    invoice_date: '2026-12-31',
+    invoice_type: 'RETAIL',
+    billing_mode: 'GST',
+    payment_status: 'PAID',
+    subtotal: 28095.24,
+    grand_total: 29500,
+    paid_amount: 29500,
+    balance_amount: 0,
+    items: [
+      {
+        brand_name: 'Hero',
+        model_name: 'E-Sprint Pro',
+        hsn_code: '87116010',
+        frame_number: f1,
+        qty: 1,
+        selling_price: 29500,
+        gst_rate: 5,
+        e_cycle_serials_json: { battery_no: 'BAT-101', motor_no: 'MOT-101', charger_no: 'CHG-101' },
+      },
+    ],
+  };
+  const eHtml = buildClassicBoxedHtml(eCycleInvSample, { legal_name: 'Firm A', state: 'Maharashtra', state_code: '27' });
+  assert.ok(eHtml.includes('Bat: BAT-101'));
+  assert.ok(eHtml.includes('Mot: MOT-101'));
+  const ePdf = buildInvoicePdfBuffer(eCycleInvSample, { legal_name: 'Firm A', state: 'Maharashtra', state_code: '27' }).toString('utf8');
+  assert.ok(ePdf.includes('B:BAT-101'));
+  assert.ok(ePdf.includes('M:MOT-101'));
 
   // Idempotent replay returns 200 and does NOT duplicate cycle_units or purchases
   const replay = await apiReq(`/api/purchases/orders/${po.id}/receive`, {

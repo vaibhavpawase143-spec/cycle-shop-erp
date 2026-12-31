@@ -746,6 +746,16 @@ function PurchasesContent({ activeFirm }) {
           spareCatalog={spareCatalog || []}
           variants={meta.variants || []}
           activeFirm={activeFirm || meta.active_firm}
+          onVariantCreated={(createdVariant) => {
+            if (createdVariant?.id) {
+              setMeta((prev) => ({
+                ...prev,
+                variants: [...(Array.isArray(prev.variants) ? prev.variants : []).filter((v) => v.id !== createdVariant.id), createdVariant],
+              }));
+            }
+            emitDataUpdated('masters');
+            loadAll();
+          }}
           onGrnPosted={() => {
             loadSparePartsCatalog();
             loadAll();
