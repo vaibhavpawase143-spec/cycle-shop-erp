@@ -790,3 +790,140 @@ test('NORMAL Cycle PO GRN allows blank frame_number and auto-generates CP-QR fal
   assert.equal(unitsDb[1].is_auto_serial, true);
   assert.equal(unitsDb[0].status, 'AVAILABLE');
 });
+
+test('Supplier email optional + meta auto-fill + all 4 Purchase tabs under firm isolation', async () => {
+  const s = await seedShop('TABS');
+  const firmBToken = jwt.sign(
+    { user_id: s.ownerUserId, owner_id: s.ownerId, shop_id: s.shopId, firm_id: s.firmBId, role: 'OWNER' },
+    JWT_SECRET,
+    { expiresIn: '1h' }
+  );
+
+  // Create supplier WITHOUT email (must succeed) and supplier WITH email
+  const supNoEmailRes = await apiReq('/api/purchases/suppliers', {
+    method: 'POST',
+    token: s.ownerToken,
+    firmId: s.firmAId,
+    body: { name: 'No Email Sup', phone: '9876500001', state: 'Maharashtra', supply_scope: 'CYCLE' },
+  });
+  assert.equal(supNoEmailRes.status, 201);
+  assert.equal(supNoEmailRes.json.supplier.email, null);
+
+  const supEmailRes = await apiReq('/api/purchases/suppliers', {
+    method: 'POST',
+    token: s.ownerToken,
+    firmId: s.firmAId,
+    body: { name: 'With Email Sup', phone: '9876500002', email: 'orders@withemail.test', state: 'Maharashtra', supply_scope: 'CYCLE' },
+  });
+  assert.equal(supEmailRes.status, 201);
+  assert.equal(supEmailRes.json.supplier.email, 'orders@withemail.test');
+
+  // Verify /api/purchases/meta exposes both phone/mobile and email for PO auto-fill
+  const metaRes = await apiReq('/api/purchases/meta', { token: s.ownerToken, firmId: s.firmAId });
+  assert.equal(metaRes.status, 200);
+  const mNoEmail = metaRes.json.suppliers.find((x) => x.id === supNoEmailRes.json.supplier.id);
+  const mWithEmail = metaRes.json.suppliers.find((x) => x.id === supEmailRes.json.supplier.id);
+  assert.equal(mNoEmail.email, null);
+  assert.equal(mNoEmail.phone, '9876500001');
+  assert.equal(mWithEmail.email, 'orders@withemail.test');
+
+  // Create variant & purchase with short-received (invoiced 2, received 1) + transport
+  const varRes = await apiReq('/api/masters/variants', {
+    method: 'POST',
+    token: s.ownerToken,
+    firmId: s.firmAId,
+    body: {
+      model_name: 'TabCheck Bike',
+      brand_name: 'Hero',
+      category_name: 'Cycles',
+      size: '26T',
+      color: 'Black',
+      mrp: 12000,
+      default_selling_price: 10500,
+    },
+  });
+  assert.equal(varRes.status, 201);
+  const variantId = varRes.json.variant.id;
+
+  const purRes = await apiReq('/api/purchases', {
+    method: 'POST',
+    token: s.ownerToken,
+    firmId: s.firmAId,
+    body: {
+      supplier_id: supEmailRes.json.supplier.id,
+      invoice_number: `TAB-INV-${Date.now()}`,
+      invoice_date: '2026-12-31',
+      credit_days: 30,
+      items: [
+        {
+          variant_id: variantId,
+          invoiced_qty: 2,
+          received_qty: 1,
+          unit_price: 7000,
+          gst_rate: 5,
+          units: [{ frame_number: `TAB-FRM-${Date.now()}` }],
+        },
+      ],
+      transport: {
+        transporter_name: 'BlueDart Test',
+        gr_rr_gcn_no: 'LR-TAB-001',
+        vehicle_no: 'MH14XY9999',
+        freight_amount: 250,
+      },
+    },
+  });
+  assert.equal(purRes.status, 201);
+  const unitId = purRes.json.cycle_units[0].id;
+  const transportId = purRes.json.transport.id;
+
+  // 1) Purchase Register: Firm A sees it, Firm B does not
+  const regA = await apiReq('/api/purchases', { token: s.ownerToken, firmId: s.firmAId });
+  const regB = await apiReq('/api/purchases', { token: firmBToken, firmId: s.firmBId });
+  assert.equal(regA.status, 200);
+  assert.equal(regA.json.purchases.length, 1);
+  assert.equal(regB.status, 200);
+  assert.equal(regB.json.purchases.length, 0);
+
+  // 2) Short Received: Firm A sees 1 short row, Firm B sees 0
+  const shortA = await apiReq('/api/purchases/short-received', { token: s.ownerToken, firmId: s.firmAId });
+  const shortB = await apiReq('/api/purchases/short-received', { token: firmBToken, firmId: s.firmBId });
+  assert.equal(shortA.status, 200);
+  assert.equal(shortA.json.short_received.length, 1);
+  assert.equal(Number(shortA.json.short_received[0].short_qty), 1);
+  assert.equal(shortB.status, 200);
+  assert.equal(shortB.json.short_received.length, 0);
+
+  // 3) Transport & POD: Firm A sees row & marks POD RECEIVED, Firm B sees 0
+  const tdA = await apiReq('/api/purchases/transport', { token: s.ownerToken, firmId: s.firmAId });
+  const tdB = await apiReq('/api/purchases/transport', { token: firmBToken, firmId: s.firmBId });
+  assert.equal(tdA.status, 200);
+  assert.equal(tdA.json.transport.length, 1);
+  assert.equal(tdB.status, 200);
+  assert.equal(tdB.json.transport.length, 0);
+
+  const podRes = await apiReq(`/api/purchases/transport/${transportId}/pod`, {
+    method: 'PATCH',
+    token: s.ownerToken,
+    firmId: s.firmAId,
+    body: { pod_date: '2026-12-31' },
+  });
+  assert.equal(podRes.status, 200);
+  assert.equal(podRes.json.transport.pod_status, 'RECEIVED');
+
+  // 4) Purchase Returns: Firm A creates & lists return, Firm B sees 0
+  const retCreate = await apiReq('/api/purchases/returns', {
+    method: 'POST',
+    token: s.ownerToken,
+    firmId: s.firmAId,
+    body: { cycle_unit_id: unitId, reason: 'Paint scratch on transit', return_amount: 7350, credit_note_no: 'CN-TAB-01' },
+  });
+  assert.equal(retCreate.status, 201);
+
+  const retA = await apiReq('/api/purchases/returns', { token: s.ownerToken, firmId: s.firmAId });
+  const retB = await apiReq('/api/purchases/returns', { token: firmBToken, firmId: s.firmBId });
+  assert.equal(retA.status, 200);
+  assert.equal(retA.json.returns.length, 1);
+  assert.equal(retA.json.returns[0].credit_note_no, 'CN-TAB-01');
+  assert.equal(retB.status, 200);
+  assert.equal(retB.json.returns.length, 0);
+});
