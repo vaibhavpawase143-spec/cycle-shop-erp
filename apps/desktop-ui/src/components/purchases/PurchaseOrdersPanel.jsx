@@ -565,13 +565,14 @@ export default function PurchaseOrdersPanel({
           already_damaged: Number(it.damaged_qty || 0),
           received_qty: String(remaining),
           damaged_qty: '0',
-          unit_rate: String(it.unit_rate ?? 0),
+          unit_rate: it.unit_rate !== undefined && it.unit_rate !== null && Number(it.unit_rate) > 0 ? String(it.unit_rate) : '',
           gst_rate: String(it.gst_rate ?? (it.item_scope === 'CYCLE' ? 5 : 18)),
           selling_price: defaultSell,
-          mrp: matchedVariant?.mrp ? String(matchedVariant.mrp) : '',
-          transport_cost_per_unit: '0',
-          fitting_cost_per_unit: '0',
-          accessories_cost_per_unit: '0',
+          selling_price_cleared: false,
+          mrp: matchedVariant?.mrp && Number(matchedVariant.mrp) > 0 ? String(matchedVariant.mrp) : '',
+          transport_cost_per_unit: '',
+          fitting_cost_per_unit: '',
+          accessories_cost_per_unit: '',
           units: it.item_scope === 'CYCLE' || po.scope === 'CYCLE' ? resizeUnits([], remaining) : [],
         };
       })
@@ -657,10 +658,12 @@ export default function PurchaseOrdersPanel({
         const isElectric = Boolean(matchedV?.is_electric);
         const units = Array.isArray(l.units) ? l.units : [];
         if (units.length !== rec) {
-          errs.push(`Enter ${rec} Frame / Chassis No.`);
+          if (isElectric) errs.push(`Enter ${rec} Frame / Chassis No.`);
         } else {
-          const missing = units.filter((u) => !String(u?.frame_number || '').trim()).length;
-          if (missing > 0) errs.push(`${missing} Frame / Chassis No. missing`);
+          if (isElectric) {
+            const missing = units.filter((u) => !String(u?.frame_number || '').trim()).length;
+            if (missing > 0) errs.push(`${missing} Frame / Chassis No. missing (E-Cycle)`);
+          }
           const dupes = units.filter((u) => {
             const fn = String(u?.frame_number || '').trim().toUpperCase();
             return fn && (frameCounts.get(fn) || 0) > 1;
@@ -1384,8 +1387,11 @@ export default function PurchaseOrdersPanel({
                                                 variant_id: v.id,
                                                 sku: v.sku_code || l.sku,
                                                 hsn_code: v.hsn_code || (v.is_electric ? '87116010' : '87120010'),
-                                                selling_price: l.selling_price || String(v.default_selling_price || v.mrp || ''),
-                                                mrp: l.mrp || String(v.mrp || ''),
+                                                selling_price:
+                                                  l.selling_price_cleared || l.selling_price !== ''
+                                                    ? l.selling_price
+                                                    : String(v.default_selling_price || v.mrp || ''),
+                                                mrp: l.mrp !== '' ? l.mrp : v.mrp && Number(v.mrp) > 0 ? String(v.mrp) : '',
                                               }
                                             : { variant_id: '' }
                                         );
@@ -1410,7 +1416,13 @@ export default function PurchaseOrdersPanel({
                                         min="0"
                                         step="0.01"
                                         value={l.selling_price}
-                                        onChange={(e) => updateReceiveLine(idx, { selling_price: e.target.value })}
+                                        onChange={(e) =>
+                                          updateReceiveLine(idx, {
+                                            selling_price: e.target.value,
+                                            selling_price_cleared: e.target.value === '',
+                                          })
+                                        }
+                                        placeholder="0"
                                         className="w-full rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px]"
                                       />
                                     </div>
@@ -1468,7 +1480,7 @@ export default function PurchaseOrdersPanel({
                                       <div className="text-[10px] font-semibold text-slate-700">
                                         {isElectric
                                           ? `E-Cycle Units — Unique Frame, Battery & Motor No. required (${(l.units || []).length})`
-                                          : `Cycle Units — Frame / Chassis No. required per unit (${(l.units || []).length})`}
+                                          : `Cycle Units — Frame / Chassis No. optional (auto-generated if blank) (${(l.units || []).length})`}
                                       </div>
                                       {(Array.isArray(l.units) ? l.units : []).map((u, uIdx) => {
                                         const upperFn = String(u.frame_number || '').trim().toUpperCase();
@@ -1480,10 +1492,10 @@ export default function PurchaseOrdersPanel({
                                         return (
                                           <div key={uIdx} className="grid grid-cols-1 sm:grid-cols-4 gap-1.5 items-center">
                                             <input
-                                              required
+                                              required={isElectric}
                                               value={u.frame_number}
                                               onChange={(e) => updateReceiveUnit(idx, uIdx, 'frame_number', e.target.value.toUpperCase())}
-                                              placeholder={`Frame / Chassis #${uIdx + 1} *`}
+                                              placeholder={isElectric ? `Frame / Chassis #${uIdx + 1} *` : `Frame / Chassis #${uIdx + 1} (opt)`}
                                               className={`rounded border px-1.5 py-1 text-[11px] font-mono bg-white ${isDup ? 'border-red-500 ring-1 ring-red-300' : 'border-slate-300'}`}
                                             />
                                             <input
