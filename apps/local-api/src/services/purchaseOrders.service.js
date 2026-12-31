@@ -96,27 +96,187 @@ async function recomputeAndPersistPoTotals(client, shopId, poId, gstMode) {
   return { subtotal, gstTotal, totalAmount };
 }
 
-function buildPoTextMessage(po, items, shopName) {
+function escapeHtml(val) {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function isValidEmail(val) {
+  const s = String(val || '').trim();
+  return Boolean(s && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s));
+}
+
+function resolvePoSenderInfo({ shop = null, firm = null, ownerEmail = null, smtpFrom = '', smtpUser = '', allowOwnerFrom = false }) {
+  const displayName = String(firm?.legal_name || firm?.trade_name || shop?.name || 'CyclePro Showroom').trim();
+  const safeDisplayName = displayName.replace(/["<>]/g, '').trim() || 'CyclePro Showroom';
+  const cleanOwnerEmail = isValidEmail(ownerEmail) ? String(ownerEmail).trim() : null;
+  const configuredSender = String(smtpFrom || smtpUser || '').trim();
+  const hasAngleAddr = /<[^>]+>/.test(configuredSender);
+
+  let fromHeader = configuredSender || cleanOwnerEmail || null;
+  if (allowOwnerFrom && cleanOwnerEmail) {
+    fromHeader = `"${safeDisplayName}" <${cleanOwnerEmail}>`;
+  } else if (configuredSender) {
+    fromHeader = hasAngleAddr ? configuredSender : `"${safeDisplayName}" <${configuredSender}>`;
+  }
+
+  const replyToHeader = cleanOwnerEmail ? `"${safeDisplayName}" <${cleanOwnerEmail}>` : null;
+
+  return {
+    displayName: safeDisplayName,
+    ownerEmail: cleanOwnerEmail,
+    from: fromHeader,
+    replyTo: replyToHeader,
+  };
+}
+
+function buildPoTextMessage(po, items, shopName, firmInfo = null, ownerEmail = null) {
+  const senderName = firmInfo?.legal_name || firmInfo?.trade_name || shopName || 'CyclePro Showroom';
   const lines = [
-    `*Purchase Order: ${po.po_no}*`,
-    `From: ${shopName || 'CyclePro Showroom'}`,
-    `Supplier: ${po.supplier_name || 'Supplier'}`,
-    `Status: ${po.status} | GST Mode: ${po.gst_mode}`,
-    '',
-    'Items:',
+    `Purchase Order: ${po.po_no}`,
+    `From: ${senderName}`,
   ];
-  items.forEach((it, idx) => {
-    const unitLabel = it.unit_code === 'PR' ? `PR (${it.ordered_qty * 2} PC)` : it.unit_code;
+  if (firmInfo?.gstin) lines.push(`GSTIN: ${firmInfo.gstin}`);
+  if (firmInfo?.address) lines.push(`Address: ${firmInfo.address}`);
+  if (ownerEmail) lines.push(`Reply-To: ${ownerEmail}`);
+  lines.push(`Supplier: ${po.supplier_name || 'Supplier'}`);
+  if (po.supplier_phone) lines.push(`Supplier Phone: ${po.supplier_phone}`);
+  if (po.supplier_email) lines.push(`Supplier Email: ${po.supplier_email}`);
+  lines.push(`Status: ${po.status} | GST Mode: ${po.gst_mode}`);
+  lines.push('');
+  lines.push('Items:');
+  (Array.isArray(items) ? items : []).forEach((it, idx) => {
+    const unitLabel = it.unit_code === 'PR' ? `PR (${Number(it.ordered_qty || 0) * 2} PC)` : it.unit_code;
+    const rate = Number(it.unit_rate || 0);
+    const gst = po.gst_mode === 'REGULAR' ? Number(it.gst_rate || 0) : 0;
+    const lineSub = round2(Number(it.ordered_qty || 0) * rate);
+    const lineTotal = round2(lineSub + (lineSub * gst) / 100);
     lines.push(
-      `${idx + 1}. ${it.item_name}${it.sku ? ` [${it.sku}]` : ''} - ${it.ordered_qty} ${unitLabel} @ Rs.${Number(it.unit_rate || 0).toFixed(2)} (GST ${Number(it.gst_rate || 0)}%)`
+      `${idx + 1}. ${it.item_name}${it.sku ? ` [${it.sku}]` : ''} (${it.item_scope || 'ITEM'}) - ${it.ordered_qty} ${unitLabel} @ Rs.${rate.toFixed(2)} (GST ${gst}%) = Rs.${lineTotal.toFixed(2)}`
     );
   });
   lines.push('');
   lines.push(`Subtotal: Rs.${Number(po.subtotal || 0).toFixed(2)}`);
   lines.push(`GST Total: Rs.${Number(po.gst_total || 0).toFixed(2)}`);
-  lines.push(`*Total: Rs.${Number(po.total_amount || 0).toFixed(2)}*`);
+  lines.push(`Total Amount: Rs.${Number(po.total_amount || 0).toFixed(2)}`);
   if (po.notes) lines.push(`Notes: ${po.notes}`);
   return lines.join('\n');
+}
+
+function buildPoHtmlMessage(po, items, shopInfo = null, firmInfo = null, ownerEmail = null) {
+  const senderName = firmInfo?.legal_name || firmInfo?.trade_name || shopInfo?.name || 'CyclePro Showroom';
+  const senderAddr = firmInfo?.address || [shopInfo?.address, shopInfo?.city, shopInfo?.state, shopInfo?.pincode].filter(Boolean).join(', ');
+  const senderGstin = firmInfo?.gstin || '';
+  const senderPhone = shopInfo?.phone || '';
+  const useGst = String(po.gst_mode || 'REGULAR').toUpperCase() === 'REGULAR';
+
+  const rowsHtml = (Array.isArray(items) ? items : [])
+    .map((it, idx) => {
+      const qty = Number(it.ordered_qty || 0);
+      const rate = Number(it.unit_rate || 0);
+      const gst = useGst ? Number(it.gst_rate || 0) : 0;
+      const lineSub = round2(qty * rate);
+      const lineGst = round2((lineSub * gst) / 100);
+      const lineTot = round2(lineSub + lineGst);
+      const unitLabel = it.unit_code === 'PR' ? `PR (${qty * 2} PC)` : it.unit_code || 'PC';
+      return `<tr style="border-bottom:1px solid #e2e8f0;background:${idx % 2 === 1 ? '#f8fafc' : '#ffffff'};">
+        <td style="padding:8px 10px;text-align:center;color:#475569;">${idx + 1}</td>
+        <td style="padding:8px 10px;color:#0f172a;">
+          <strong>${escapeHtml(it.item_name || 'Item')}</strong>
+          ${it.sku ? `<div style="font-size:11px;color:#64748b;font-family:monospace;">SKU: ${escapeHtml(it.sku)}</div>` : ''}
+        </td>
+        <td style="padding:8px 10px;text-align:center;color:#334155;font-family:monospace;font-size:12px;">${escapeHtml(it.hsn_code || '-')}</td>
+        <td style="padding:8px 10px;text-align:center;font-size:11px;color:#334155;">${escapeHtml(it.item_scope || 'ITEM')}</td>
+        <td style="padding:8px 10px;text-align:center;color:#0f172a;">${escapeHtml(qty)} ${escapeHtml(unitLabel)}</td>
+        <td style="padding:8px 10px;text-align:right;color:#0f172a;">Rs.${rate.toFixed(2)}</td>
+        <td style="padding:8px 10px;text-align:center;color:#334155;">${gst.toFixed(1)}%</td>
+        <td style="padding:8px 10px;text-align:right;font-weight:700;color:#0f172a;">Rs.${lineTot.toFixed(2)}</td>
+      </tr>`;
+    })
+    .join('');
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8" /><title>Purchase Order ${escapeHtml(po.po_no)}</title></head>
+<body style="margin:0;padding:16px;background:#f1f5f9;font-family:Arial,Helvetica,sans-serif;color:#0f172a;">
+  <div style="max-width:740px;margin:0 auto;background:#ffffff;border:1px solid #cbd5e1;border-radius:10px;overflow:hidden;">
+    <div style="background:#0F3D91;color:#ffffff;padding:18px 22px;">
+      <table style="width:100%;border-collapse:collapse;">
+        <tr>
+          <td style="vertical-align:top;">
+            <div style="font-size:18px;font-weight:700;">${escapeHtml(senderName)}</div>
+            ${senderAddr ? `<div style="font-size:12px;color:#dbeafe;margin-top:4px;">${escapeHtml(senderAddr)}</div>` : ''}
+            <div style="font-size:12px;color:#dbeafe;margin-top:2px;">
+              ${[senderGstin ? `GSTIN: ${escapeHtml(senderGstin)}` : '', senderPhone ? `Ph: ${escapeHtml(senderPhone)}` : '', ownerEmail ? `Email: ${escapeHtml(ownerEmail)}` : ''].filter(Boolean).join(' &nbsp;|&nbsp; ')}
+            </div>
+          </td>
+          <td style="text-align:right;vertical-align:top;white-space:nowrap;">
+            <div style="font-size:11px;letter-spacing:1px;text-transform:uppercase;color:#bfdbfe;">Purchase Order</div>
+            <div style="font-size:18px;font-weight:700;margin-top:2px;font-family:monospace;">${escapeHtml(po.po_no)}</div>
+            <div style="font-size:11px;margin-top:4px;">
+              <span style="background:#ffffff;color:#0F3D91;padding:2px 8px;border-radius:999px;font-weight:700;">${escapeHtml(po.status || 'DRAFT')}</span>
+              <span style="margin-left:6px;color:#dbeafe;">GST: ${escapeHtml(po.gst_mode || 'REGULAR')}</span>
+            </div>
+          </td>
+        </tr>
+      </table>
+    </div>
+
+    <div style="padding:18px 22px;">
+      <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:12px 14px;margin-bottom:16px;">
+        <div style="font-size:11px;text-transform:uppercase;color:#64748b;font-weight:700;margin-bottom:4px;">Supplier Details</div>
+        <div style="font-size:14px;font-weight:700;color:#0f172a;">${escapeHtml(po.supplier_name || 'Supplier')}</div>
+        <div style="font-size:12px;color:#475569;margin-top:2px;">
+          ${[po.supplier_phone ? `Phone: ${escapeHtml(po.supplier_phone)}` : '', po.supplier_email ? `Email: ${escapeHtml(po.supplier_email)}` : '', po.supplier_state ? `State: ${escapeHtml(po.supplier_state)}` : ''].filter(Boolean).join(' &nbsp;|&nbsp; ') || '-'}
+        </div>
+      </div>
+
+      <table style="width:100%;border-collapse:collapse;border:1px solid #cbd5e1;font-size:12px;">
+        <thead>
+          <tr style="background:#eff6ff;border-bottom:2px solid #cbd5e1;color:#1e3a8a;">
+            <th style="padding:8px 10px;text-align:center;width:36px;">#</th>
+            <th style="padding:8px 10px;text-align:left;">Item / SKU</th>
+            <th style="padding:8px 10px;text-align:center;">HSN</th>
+            <th style="padding:8px 10px;text-align:center;">Type</th>
+            <th style="padding:8px 10px;text-align:center;">Qty / Unit</th>
+            <th style="padding:8px 10px;text-align:right;">Rate</th>
+            <th style="padding:8px 10px;text-align:center;">GST</th>
+            <th style="padding:8px 10px;text-align:right;">Amount</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rowsHtml || `<tr><td colspan="8" style="padding:12px;text-align:center;color:#64748b;">No line items</td></tr>`}
+        </tbody>
+      </table>
+
+      <table style="width:280px;margin:14px 0 0 auto;border-collapse:collapse;font-size:13px;">
+        <tr>
+          <td style="padding:4px 8px;color:#475569;">Subtotal</td>
+          <td style="padding:4px 8px;text-align:right;color:#0f172a;">Rs.${Number(po.subtotal || 0).toFixed(2)}</td>
+        </tr>
+        <tr>
+          <td style="padding:4px 8px;color:#475569;">GST Total</td>
+          <td style="padding:4px 8px;text-align:right;color:#0f172a;">Rs.${Number(po.gst_total || 0).toFixed(2)}</td>
+        </tr>
+        <tr style="border-top:2px solid #0F3D91;background:#eff6ff;">
+          <td style="padding:8px;font-weight:700;color:#0F3D91;">Grand Total</td>
+          <td style="padding:8px;text-align:right;font-weight:700;color:#0F3D91;">Rs.${Number(po.total_amount || 0).toFixed(2)}</td>
+        </tr>
+      </table>
+
+      ${po.notes ? `<div style="margin-top:16px;padding:10px 12px;border-left:3px solid #0F3D91;background:#f8fafc;font-size:12px;color:#334155;"><strong>Notes:</strong> ${escapeHtml(po.notes)}</div>` : ''}
+
+      <div style="margin-top:18px;padding-top:12px;border-top:1px solid #e2e8f0;font-size:11px;color:#64748b;">
+        Please confirm availability and expected dispatch date${ownerEmail ? ` by replying to <a href="mailto:${escapeHtml(ownerEmail)}" style="color:#0F3D91;">${escapeHtml(ownerEmail)}</a>` : ''}.
+      </div>
+    </div>
+  </div>
+</body>
+</html>`;
 }
 
 async function fetchPoWithItems(client, shopId, firmId, poId) {
@@ -498,12 +658,48 @@ async function dispatchPurchaseOrder({ shopId, firmId = null, poId, channel, toO
   const loaded = await withShopRls(shopId, async (client) => {
     const full = await fetchPoWithItems(client, shopId, firmId, poId);
     if (!full) return null;
-    const shopRes = await client.query(`SELECT name FROM shops WHERE id = $1 LIMIT 1`, [shopId]);
-    return { ...full, shopName: shopRes.rows[0]?.name || 'CyclePro Showroom' };
+    const shopRes = await client.query(
+      `SELECT s.id, s.name, s.phone, s.email, s.address, s.city, s.state, s.pincode,
+              o.email AS owner_email, o.full_name AS owner_name
+       FROM shops s
+       LEFT JOIN owners o ON o.id = s.owner_id
+       WHERE s.id = $1
+       LIMIT 1`,
+      [shopId]
+    );
+    const shopRow = shopRes.rows[0] || null;
+    const firmRow = await resolveActiveFirm(client, shopId, full.po.firm_id || firmId);
+    let resolvedOwnerEmail =
+      (isValidEmail(shopRow?.email) ? shopRow.email.trim() : null) ||
+      (isValidEmail(shopRow?.owner_email) ? shopRow.owner_email.trim() : null);
+
+    if (!resolvedOwnerEmail) {
+      const ownerUserRes = await client.query(
+        `SELECT u.email
+         FROM users u
+         JOIN roles r ON r.id = u.role_id
+         WHERE u.shop_id = $1 AND UPPER(r.name) = 'OWNER' AND u.email IS NOT NULL AND TRIM(u.email) <> ''
+         ORDER BY u.created_at ASC
+         LIMIT 1`,
+        [shopId]
+      );
+      if (isValidEmail(ownerUserRes.rows[0]?.email)) {
+        resolvedOwnerEmail = ownerUserRes.rows[0].email.trim();
+      }
+    }
+
+    return {
+      ...full,
+      shop: shopRow,
+      firm: firmRow,
+      shopName: firmRow?.legal_name || firmRow?.trade_name || shopRow?.name || 'CyclePro Showroom',
+      ownerEmail: resolvedOwnerEmail,
+    };
   });
   if (!loaded) throw makeError('Purchase order not found', 404);
 
-  const messageText = buildPoTextMessage(loaded.po, loaded.items, loaded.shopName);
+  const messageText = buildPoTextMessage(loaded.po, loaded.items, loaded.shopName, loaded.firm, loaded.ownerEmail);
+  const messageHtml = buildPoHtmlMessage(loaded.po, loaded.items, loaded.shop, loaded.firm, loaded.ownerEmail);
   const subject = `Purchase Order ${loaded.po.po_no} - ${loaded.shopName}`;
   let dispatchResult = {};
   let logEntry = null;
@@ -526,13 +722,21 @@ async function dispatchPurchaseOrder({ shopId, firmId = null, poId, channel, toO
     dispatchResult = { ok: true, mode: 'WA_LINK', wa_url: waUrl, message: messageText, to: norm.waPhone };
   } else {
     const email = String(toOverride || loaded.po.supplier_email || '').trim();
-    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    if (!isValidEmail(email)) {
       throw makeError('Valid supplier email address is required for Email dispatch', 400, 'INVALID_EMAIL');
     }
     const smtpUser = String(process.env.SMTP_USER || '').trim();
     const smtpPass = String(process.env.SMTP_PASS || '').trim();
     const smtpHost = String(process.env.SMTP_HOST || '').trim() || 'smtp.gmail.com';
     const smtpPort = Number(process.env.SMTP_PORT || 465);
+    const senderInfo = resolvePoSenderInfo({
+      shop: loaded.shop,
+      firm: loaded.firm,
+      ownerEmail: loaded.ownerEmail,
+      smtpFrom: process.env.SMTP_FROM || '',
+      smtpUser,
+      allowOwnerFrom: String(process.env.SMTP_ALLOW_OWNER_FROM || '').trim().toLowerCase() === 'true',
+    });
 
     if (smtpUser && smtpPass) {
       try {
@@ -545,29 +749,77 @@ async function dispatchPurchaseOrder({ shopId, firmId = null, poId, channel, toO
           socketTimeout: 12000,
         });
         await transporter.sendMail({
-          from: process.env.SMTP_FROM || smtpUser,
+          from: senderInfo.from,
+          ...(senderInfo.replyTo ? { replyTo: senderInfo.replyTo } : {}),
           to: email,
           subject,
           text: messageText,
+          html: messageHtml,
         });
-        logEntry = { channel: 'EMAIL', to: email, mode: 'SMTP', status: 'SENT', note: note || null, at: new Date().toISOString() };
-        dispatchResult = { ok: true, mode: 'SMTP', to: email, subject, message: messageText };
+        logEntry = {
+          channel: 'EMAIL',
+          to: email,
+          reply_to: senderInfo.ownerEmail || null,
+          mode: 'SMTP',
+          status: 'SENT',
+          note: note || null,
+          at: new Date().toISOString(),
+        };
+        dispatchResult = {
+          ok: true,
+          mode: 'SMTP',
+          to: email,
+          from: senderInfo.from,
+          reply_to: senderInfo.replyTo,
+          subject,
+          message: messageText,
+          html: messageHtml,
+        };
       } catch (mailErr) {
         const mailtoUrl = `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(messageText)}`;
         logEntry = {
           channel: 'EMAIL',
           to: email,
+          reply_to: senderInfo.ownerEmail || null,
           mode: 'MAILTO_FALLBACK',
           status: 'SMTP_FAILED_FALLBACK',
           note: String(mailErr.message || 'SMTP unavailable').slice(0, 180),
           at: new Date().toISOString(),
         };
-        dispatchResult = { ok: true, mode: 'MAILTO_FALLBACK', mailto_url: mailtoUrl, to: email, subject, message: messageText };
+        dispatchResult = {
+          ok: true,
+          mode: 'MAILTO_FALLBACK',
+          mailto_url: mailtoUrl,
+          to: email,
+          from: senderInfo.from,
+          reply_to: senderInfo.replyTo,
+          subject,
+          message: messageText,
+          html: messageHtml,
+        };
       }
     } else {
       const mailtoUrl = `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(messageText)}`;
-      logEntry = { channel: 'EMAIL', to: email, mode: 'MAILTO_FALLBACK', status: 'READY_TO_SEND', note: note || null, at: new Date().toISOString() };
-      dispatchResult = { ok: true, mode: 'MAILTO_FALLBACK', mailto_url: mailtoUrl, to: email, subject, message: messageText };
+      logEntry = {
+        channel: 'EMAIL',
+        to: email,
+        reply_to: senderInfo.ownerEmail || null,
+        mode: 'MAILTO_FALLBACK',
+        status: 'READY_TO_SEND',
+        note: note || null,
+        at: new Date().toISOString(),
+      };
+      dispatchResult = {
+        ok: true,
+        mode: 'MAILTO_FALLBACK',
+        mailto_url: mailtoUrl,
+        to: email,
+        from: senderInfo.from,
+        reply_to: senderInfo.replyTo,
+        subject,
+        message: messageText,
+        html: messageHtml,
+      };
     }
   }
 
@@ -1481,4 +1733,7 @@ module.exports = {
   updatePurchaseOrder,
   dispatchPurchaseOrder,
   receivePurchaseOrder,
+  buildPoTextMessage,
+  buildPoHtmlMessage,
+  resolvePoSenderInfo,
 };
