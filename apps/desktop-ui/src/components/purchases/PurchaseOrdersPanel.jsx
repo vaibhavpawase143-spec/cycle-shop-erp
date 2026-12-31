@@ -657,23 +657,27 @@ export default function PurchaseOrdersPanel({
 
   async function handleDispatch(po, channel) {
     setNotice({ type: '', text: '' });
-    let popup = null;
-    if (channel === 'WHATSAPP') {
-      popup = window.open('about:blank', '_blank', 'noopener,noreferrer');
-    }
     try {
       const { data } = await apiClient.post(`/purchases/orders/${po.id}/dispatch`, { channel });
       if (channel === 'WHATSAPP') {
         if (data.mode === 'META_CLOUD' || data.mode === 'RELAY') {
-          if (popup) popup.close();
           setNotice({
             type: 'success',
             text: `PO ${po.po_no} sent via WhatsApp (${data.mode}) to +${data.to}.`,
           });
-        } else if (data.wa_url) {
-          if (popup) popup.location.href = data.wa_url;
-          else window.open(data.wa_url, '_blank', 'noopener,noreferrer');
-          setNotice({ type: 'success', text: `PO ${po.po_no} ready on WhatsApp and logged as SENT.` });
+        } else if (data.wa_url && /^https?:\/\//i.test(String(data.wa_url))) {
+          const opened = window.open(data.wa_url, '_blank', 'noopener,noreferrer');
+          setNotice({
+            type: 'success',
+            text: opened
+              ? `PO ${po.po_no} ready on WhatsApp and logged as SENT.`
+              : `PO ${po.po_no} is ready to send on WhatsApp (popup blocked — allow popups or use Copy PO Text).`,
+          });
+        } else {
+          setNotice({
+            type: 'success',
+            text: `PO ${po.po_no} logged as ${data.status || 'READY_TO_SEND'}. No WhatsApp link returned; use Copy PO Text to share manually.`,
+          });
         }
       } else if (channel === 'EMAIL') {
         if (data.mode === 'SMTP') {
@@ -685,7 +689,6 @@ export default function PurchaseOrdersPanel({
       }
       await loadOrders();
     } catch (err) {
-      if (popup) popup.close();
       setNotice({ type: 'error', text: err.response?.data?.error || `Failed to dispatch PO via ${channel}` });
     }
   }
