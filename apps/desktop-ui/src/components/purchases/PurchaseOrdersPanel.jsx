@@ -1,7 +1,9 @@
-import { useEffect, useState } from 'react';
+import { Component, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   ClipboardCopy,
+  Lock,
   Mail,
   MessageCircle,
   PackageCheck,
@@ -12,6 +14,40 @@ import {
 import apiClient from '../../api/client';
 
 const UNIT_OPTIONS = ['PC', 'PR', 'ST', 'UNIT'];
+
+class GrnModalErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+  static getDerivedStateFromError(error) {
+    return { hasError: true, message: error?.message || 'Unexpected GRN modal error.' };
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="bg-white rounded-2xl border border-red-200 shadow-2xl max-w-md w-full p-5 space-y-3 text-center">
+            <AlertTriangle className="w-6 h-6 text-red-600 mx-auto" />
+            <h3 className="text-sm font-bold text-slate-900">GRN Review Error</h3>
+            <p className="text-xs text-slate-600">{this.state.message}</p>
+            <button
+              type="button"
+              onClick={() => {
+                this.setState({ hasError: false, message: '' });
+                if (this.props.onClose) this.props.onClose();
+              }}
+              className="rounded-lg bg-[#0F3D91] px-4 py-1.5 text-xs font-semibold text-white cursor-pointer"
+            >
+              Close Modal
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 function makeIdempKey(prefix = 'po-grn') {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -36,6 +72,9 @@ function emptyPoItem(scope = 'SPARE_PARTS') {
 }
 
 export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [], activeFirm = null, onGrnPosted }) {
+  const safeSuppliers = Array.isArray(suppliers) ? suppliers : [];
+  const safeCatalog = Array.isArray(spareCatalog) ? spareCatalog : [];
+
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState({ type: '', text: '' });
@@ -43,13 +82,14 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
   // Create PO form
   const [showForm, setShowForm] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [enableBothForPo, setEnableBothForPo] = useState(true);
   const [poForm, setPoForm] = useState({
-    supplier_id: suppliers[0]?.id || '',
+    supplier_id: safeSuppliers[0]?.id || '',
     scope: 'SPARE_PARTS',
     status: 'DRAFT',
     gst_mode: 'REGULAR',
-    supplier_phone: suppliers[0]?.phone || '',
-    supplier_email: suppliers[0]?.email || '',
+    supplier_phone: safeSuppliers[0]?.phone || '',
+    supplier_email: safeSuppliers[0]?.email || '',
     notes: '',
     items: [emptyPoItem('SPARE_PARTS')],
   });
@@ -60,13 +100,14 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
   const [receiveInvNo, setReceiveInvNo] = useState('');
   const [receiveNotes, setReceiveNotes] = useState('');
   const [receiveKey, setReceiveKey] = useState('');
+  const [enableBothForGrn, setEnableBothForGrn] = useState(true);
   const [receiving, setReceiving] = useState(false);
 
   async function loadOrders() {
     setLoading(true);
     try {
       const { data } = await apiClient.get('/purchases/orders');
-      setOrders(data.purchase_orders || []);
+      setOrders(Array.isArray(data?.purchase_orders) ? data.purchase_orders : []);
     } catch (err) {
       setNotice({ type: 'error', text: err.response?.data?.error || 'Failed to load purchase orders' });
     } finally {
@@ -78,8 +119,20 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
     loadOrders();
   }, [activeFirm?.id]);
 
+  const selectedPoSupplier = useMemo(
+    () => safeSuppliers.find((s) => s.id === poForm.supplier_id) || null,
+    [safeSuppliers, poForm.supplier_id]
+  );
+  const poNeedsSpareScope =
+    poForm.scope !== 'CYCLE' || poForm.items.some((it) => it.item_scope === 'SPARE_PARTS');
+  const poSupplierNeedsUpgrade = Boolean(
+    selectedPoSupplier &&
+      poNeedsSpareScope &&
+      !['SPARE_PARTS', 'BOTH'].includes(String(selectedPoSupplier.supply_scope || 'CYCLE').toUpperCase())
+  );
+
   function handleSupplierChange(supplierId) {
-    const sup = suppliers.find((s) => s.id === supplierId);
+    const sup = safeSuppliers.find((s) => s.id === supplierId);
     setPoForm((prev) => ({
       ...prev,
       supplier_id: supplierId,
@@ -102,6 +155,7 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
     try {
       const payload = {
         ...poForm,
+        enable_supplier_both: poSupplierNeedsUpgrade ? enableBothForPo : false,
         items: poForm.items.map((it) => ({
           ...it,
           ordered_qty: Number(it.ordered_qty),
@@ -113,11 +167,12 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
       const { data } = await apiClient.post('/purchases/orders', payload);
       setNotice({
         type: 'success',
-        text: `PO ${data.purchase_order.po_no} saved (${data.purchase_order.status}). No stock changed until GRN validation.`,
+        text: `PO ${data?.purchase_order?.po_no || ''} saved (${data?.purchase_order?.status || 'DRAFT'}). No stock changed until GRN validation.`,
       });
       setShowForm(false);
       setPoForm((prev) => ({ ...prev, notes: '', items: [emptyPoItem(prev.scope)] }));
       await loadOrders();
+      if (poSupplierNeedsUpgrade && enableBothForPo && onGrnPosted) onGrnPosted();
     } catch (err) {
       setNotice({ type: 'error', text: err.response?.data?.error || 'Failed to save PO' });
     } finally {
@@ -155,7 +210,7 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
   async function handleCopyPoText(po) {
     const lines = [
       `PO: ${po.po_no} | Supplier: ${po.supplier_name}`,
-      ...(po.items || []).map(
+      ...(Array.isArray(po.items) ? po.items : []).map(
         (it, i) =>
           `${i + 1}. ${it.item_name}${it.sku ? ` [${it.sku}]` : ''} - ${it.ordered_qty} ${it.unit_code}${it.unit_code === 'PR' ? ` (${it.ordered_qty * 2} PC)` : ''} @ Rs.${it.unit_rate} (GST ${it.gst_rate}%)`
       ),
@@ -170,22 +225,27 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
   }
 
   function openReceiveModal(po) {
+    const items = Array.isArray(po?.items) ? po.items : [];
     setReceivePo(po);
-    setReceiveInvNo(`${po.po_no}-INV`);
+    setReceiveInvNo(`${po?.po_no || 'PO'}-INV`);
     setReceiveNotes('');
     setReceiveKey(makeIdempKey('po-grn'));
+    setEnableBothForGrn(true);
     setReceiveLines(
-      (po.items || []).map((it) => {
-        const remaining = Math.max(0, Number(it.ordered_qty) - Number(it.received_qty || 0) - Number(it.damaged_qty || 0));
+      items.map((it) => {
+        const ordered = Number(it.ordered_qty || 0);
+        const already = Number(it.received_qty || 0) + Number(it.damaged_qty || 0);
+        const remaining = Math.max(0, ordered - already);
         return {
           po_item_id: it.id,
-          item_name: it.item_name,
-          item_scope: it.item_scope,
+          item_name: it.item_name || 'Item',
+          item_scope: it.item_scope || 'SPARE_PARTS',
           spare_part_id: it.spare_part_id || '',
           sku: it.sku || '',
           unit_code: it.unit_code || 'PC',
-          ordered_qty: Number(it.ordered_qty),
+          ordered_qty: ordered,
           already_received: Number(it.received_qty || 0),
+          already_damaged: Number(it.damaged_qty || 0),
           received_qty: String(remaining),
           damaged_qty: '0',
           unit_rate: String(it.unit_rate ?? 0),
@@ -196,9 +256,40 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
     );
   }
 
+  const grnSupplierScope = String(receivePo?.supplier_supply_scope || 'CYCLE').toUpperCase();
+  const grnNeedsSpareScope = receiveLines.some(
+    (l) => l.item_scope === 'SPARE_PARTS' && Number(l.received_qty || 0) > 0
+  );
+  const grnSupplierNeedsUpgrade = Boolean(
+    receivePo && grnNeedsSpareScope && !['SPARE_PARTS', 'BOTH'].includes(grnSupplierScope)
+  );
+
+  const lineValidationErrors = useMemo(() => {
+    return receiveLines.map((l) => {
+      const errs = [];
+      const rec = Number(l.received_qty);
+      const dmg = Number(l.damaged_qty);
+      const rate = Number(l.unit_rate);
+      const gst = Number(l.gst_rate);
+      if (!Number.isInteger(rec) || rec < 0) errs.push('Received qty must be integer >= 0');
+      if (!Number.isInteger(dmg) || dmg < 0) errs.push('Damaged qty must be integer >= 0');
+      if (!Number.isFinite(rate) || rate < 0) errs.push('Rate must be >= 0');
+      if (!Number.isFinite(gst) || gst < 0 || gst > 100) errs.push('GST % must be 0-100');
+      if (l.item_scope === 'SPARE_PARTS' && rec > 0 && !l.spare_part_id && !String(l.sku || '').trim()) {
+        errs.push('Select a Spare Part or enter SKU');
+      }
+      return errs;
+    });
+  }, [receiveLines]);
+
+  const hasGrnErrors =
+    lineValidationErrors.some((e) => e.length > 0) ||
+    (grnSupplierNeedsUpgrade && !enableBothForGrn) ||
+    receiveLines.length === 0;
+
   async function handleConfirmGrn(e) {
     e.preventDefault();
-    if (!receivePo) return;
+    if (!receivePo || hasGrnErrors) return;
     setReceiving(true);
     setNotice({ type: '', text: '' });
     try {
@@ -206,10 +297,11 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
         idempotency_key: receiveKey,
         invoice_number: receiveInvNo,
         notes: receiveNotes,
+        enable_supplier_both: grnSupplierNeedsUpgrade ? enableBothForGrn : false,
         items: receiveLines.map((l) => ({
           po_item_id: l.po_item_id,
           spare_part_id: l.spare_part_id || null,
-          sku: l.sku,
+          sku: String(l.sku || '').trim() || null,
           unit_code: l.unit_code,
           received_qty: Number(l.received_qty || 0),
           damaged_qty: Number(l.damaged_qty || 0),
@@ -255,8 +347,8 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
         <button
           type="button"
           onClick={() => {
-            if (!showForm && !poForm.supplier_id && suppliers[0]) {
-              handleSupplierChange(suppliers[0].id);
+            if (!showForm && !poForm.supplier_id && safeSuppliers[0]) {
+              handleSupplierChange(safeSuppliers[0].id);
             }
             setShowForm((v) => !v);
           }}
@@ -291,7 +383,7 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
                 className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
               >
                 <option value="">Select Supplier</option>
-                {suppliers.map((s) => (
+                {safeSuppliers.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.supplier_name || s.name} ({s.supply_scope || 'CYCLE'})
                   </option>
@@ -343,6 +435,25 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
             </div>
           </div>
 
+          {poSupplierNeedsUpgrade && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+              <span className="flex items-center gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                <span>
+                  <strong>{selectedPoSupplier?.supplier_name || selectedPoSupplier?.name}</strong> is currently <strong>CYCLE-only</strong>. Enable <strong>BOTH</strong> scope to allow Spare Parts PO & GRN stock-in.
+                </span>
+              </span>
+              <label className="inline-flex items-center gap-1.5 font-semibold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={enableBothForPo}
+                  onChange={(e) => setEnableBothForPo(e.target.checked)}
+                />
+                Enable BOTH scope on save
+              </label>
+            </div>
+          )}
+
           <div className="space-y-2">
             {poForm.items.map((it, idx) => (
               <div key={idx} className="grid grid-cols-2 md:grid-cols-12 gap-2 items-end border border-slate-200 rounded-lg p-2.5 bg-slate-50/50">
@@ -364,7 +475,7 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
                     value={it.sku}
                     onChange={(e) => {
                       const val = e.target.value;
-                      const match = spareCatalog.find((p) => String(p.sku || '').toLowerCase() === val.toLowerCase());
+                      const match = safeCatalog.find((p) => String(p.sku || '').toLowerCase() === val.toLowerCase());
                       updatePoItem(
                         idx,
                         match
@@ -378,7 +489,7 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
                               gst_rate: String(match.gst_rate ?? 18),
                               hsn_code: match.hsn_code || '87149990',
                             }
-                          : { sku: val }
+                          : { sku: val, spare_part_id: '' }
                       );
                     }}
                     placeholder="SKU"
@@ -456,8 +567,8 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
               </div>
             ))}
             <datalist id="po-spare-skus">
-              {spareCatalog.map((sp) => (
-                <option key={sp.id} value={sp.sku}>{sp.name}</option>
+              {safeCatalog.map((sp) => (
+                <option key={sp.id} value={sp.sku}>{`${sp.name} (${sp.unit_code || 'PC'}, Stock: ${sp.stock_qty ?? 0})`}</option>
               ))}
             </datalist>
             <button
@@ -482,8 +593,8 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
               </span>
               <button
                 type="submit"
-                disabled={saving}
-                className="rounded-lg bg-[#0F3D91] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#0c3176] disabled:opacity-60 cursor-pointer"
+                disabled={saving || (poSupplierNeedsUpgrade && !enableBothForPo)}
+                className="rounded-lg bg-[#0F3D91] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#0c3176] disabled:opacity-50 cursor-pointer"
               >
                 {saving ? 'Saving...' : `Save PO (${poForm.status})`}
               </button>
@@ -520,9 +631,9 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
                   <td className="px-3 py-2 font-mono font-semibold text-slate-900">{po.po_no}</td>
                   <td className="px-3 py-2">
                     <div className="font-semibold text-slate-800">{po.supplier_name}</div>
-                    <div className="text-[10px] text-slate-500">{po.supplier_phone || '-'} · {po.supplier_email || '-'}</div>
+                    <div className="text-[10px] text-slate-500">{po.supplier_phone || '-'} · {po.supplier_email || '-'} · {po.supplier_supply_scope || 'CYCLE'}</div>
                   </td>
-                  <td className="px-3 py-2 text-slate-700">{(po.items || []).length} line(s)</td>
+                  <td className="px-3 py-2 text-slate-700">{(Array.isArray(po.items) ? po.items : []).length} line(s)</td>
                   <td className="px-3 py-2 font-semibold text-slate-900">₹{Number(po.total_amount || 0).toFixed(2)}</td>
                   <td className="px-3 py-2">
                     <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
@@ -582,136 +693,229 @@ export default function PurchaseOrdersPanel({ suppliers = [], spareCatalog = [],
       </div>
 
       {receivePo && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-          <form onSubmit={handleConfirmGrn} className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden">
-            <div className="px-5 py-3 border-b border-slate-200 flex items-center justify-between bg-slate-50">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">Receive / Validate PO {receivePo.po_no} → GRN Stock-In</h3>
-                <p className="text-[11px] text-slate-500">
-                  Review short/excess/damaged quantities before confirming. Note: <strong>1 PR = 2 PC</strong> base stock conversion.
-                </p>
-              </div>
-              <button type="button" onClick={() => setReceivePo(null)} className="p-1 text-slate-500 hover:text-slate-900 cursor-pointer">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-4 overflow-y-auto space-y-3 flex-1">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <GrnModalErrorBoundary onClose={() => setReceivePo(null)}>
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+            <form onSubmit={handleConfirmGrn} className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-5xl w-full max-h-[90vh] flex flex-col overflow-hidden">
+              <div className="px-5 py-3 border-b border-slate-200 flex items-center justify-between bg-slate-50">
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">Supplier Invoice No.</label>
-                  <input value={receiveInvNo} onChange={(e) => setReceiveInvNo(e.target.value)} className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs" />
+                  <h3 className="text-sm font-bold text-slate-900">Receive / Validate PO {receivePo.po_no} → GRN Stock-In</h3>
+                  <p className="text-[11px] text-slate-500">
+                    Review short/excess/damaged quantities before confirming. Note: <strong>1 PR = 2 PC</strong> base stock conversion.
+                  </p>
                 </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">Idempotency Key</label>
-                  <input value={receiveKey} readOnly className="w-full rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-mono text-slate-600" />
+                <button type="button" onClick={() => setReceivePo(null)} className="p-1 text-slate-500 hover:text-slate-900 cursor-pointer">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="p-4 overflow-y-auto space-y-3 flex-1">
+                {/* Locked supplier banner — zero supplier re-selection */}
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-2 text-xs">
+                  <span className="flex items-center gap-1.5 text-slate-800">
+                    <Lock className="w-3.5 h-3.5 text-[#0F3D91] shrink-0" />
+                    <span>
+                      Supplier (locked from PO): <strong>{receivePo.supplier_name || 'Supplier'}</strong>
+                      <span className="ml-2 rounded bg-white border border-blue-200 px-1.5 py-0.5 text-[10px] font-bold text-[#0F3D91]">
+                        {grnSupplierScope}
+                      </span>
+                    </span>
+                  </span>
+                  <span className="text-[11px] text-slate-600">
+                    {receivePo.supplier_phone || '-'} · {receivePo.supplier_email || '-'}
+                  </span>
                 </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">Validation Notes</label>
-                  <input value={receiveNotes} onChange={(e) => setReceiveNotes(e.target.value)} placeholder="Short/damaged remarks" className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs" />
+
+                {grnSupplierNeedsUpgrade && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                    <span className="flex items-center gap-1.5">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                      <span>This supplier is <strong>CYCLE-only</strong>. Enable <strong>BOTH</strong> scope to complete this SPARE_PARTS GRN.</span>
+                    </span>
+                    <label className="inline-flex items-center gap-1.5 font-semibold cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={enableBothForGrn}
+                        onChange={(e) => setEnableBothForGrn(e.target.checked)}
+                      />
+                      Auto-enable BOTH scope on confirm
+                    </label>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">Supplier Invoice No.</label>
+                    <input value={receiveInvNo} onChange={(e) => setReceiveInvNo(e.target.value)} className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">Idempotency Key</label>
+                    <input value={receiveKey} readOnly className="w-full rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-mono text-slate-600" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">Validation Notes</label>
+                    <input value={receiveNotes} onChange={(e) => setReceiveNotes(e.target.value)} placeholder="Short/damaged remarks" className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs" />
+                  </div>
+                </div>
+
+                <datalist id="grn-spare-picker">
+                  {safeCatalog.map((sp) => (
+                    <option key={sp.id} value={sp.sku}>{`${sp.name} (${sp.unit_code || 'PC'}, Stock: ${sp.stock_qty ?? 0})`}</option>
+                  ))}
+                </datalist>
+
+                <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                      <tr>
+                        <th className="px-2 py-2 text-left">Item / Searchable Spare Part Picker</th>
+                        <th className="px-2 py-2 text-center">Unit</th>
+                        <th className="px-2 py-2 text-center">Ordered</th>
+                        <th className="px-2 py-2 text-center">Received</th>
+                        <th className="px-2 py-2 text-center">Damaged</th>
+                        <th className="px-2 py-2 text-center">Short</th>
+                        <th className="px-2 py-2 text-center">Rate ₹</th>
+                        <th className="px-2 py-2 text-center">GST %</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {receiveLines.map((l, idx) => {
+                        const shortQty = l.ordered_qty - l.already_received - l.already_damaged - Number(l.received_qty || 0) - Number(l.damaged_qty || 0);
+                        const errs = lineValidationErrors[idx] || [];
+                        const linkedPart = safeCatalog.find((p) => p.id === l.spare_part_id) || null;
+                        return (
+                          <tr key={l.po_item_id || idx} className={errs.length > 0 ? 'bg-red-50/40' : ''}>
+                            <td className="px-2 py-2 min-w-[230px]">
+                              <div className="font-semibold text-slate-800">{l.item_name}</div>
+                              {l.item_scope === 'SPARE_PARTS' && (
+                                <div className="mt-1 space-y-1">
+                                  <select
+                                    value={l.spare_part_id || ''}
+                                    onChange={(e) => {
+                                      const part = safeCatalog.find((p) => p.id === e.target.value);
+                                      setReceiveLines((prev) =>
+                                        prev.map((r, i) =>
+                                          i === idx
+                                            ? part
+                                              ? { ...r, spare_part_id: part.id, sku: part.sku || r.sku, unit_code: part.unit_code || r.unit_code }
+                                              : { ...r, spare_part_id: '' }
+                                            : r
+                                        )
+                                      );
+                                    }}
+                                    className="w-full rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px]"
+                                  >
+                                    <option value="">-- Match existing part (or type SKU below) --</option>
+                                    {safeCatalog.map((sp) => (
+                                      <option key={sp.id} value={sp.id}>
+                                        {sp.sku} — {sp.name} ({sp.unit_code || 'PC'}, Stock: {sp.stock_qty ?? 0})
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <div className="flex items-center gap-1.5">
+                                    <input
+                                      list="grn-spare-picker"
+                                      value={l.sku}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        const match = safeCatalog.find((p) => String(p.sku || '').toLowerCase() === val.toLowerCase());
+                                        setReceiveLines((prev) =>
+                                          prev.map((r, i) =>
+                                            i === idx
+                                              ? { ...r, sku: val, spare_part_id: match ? match.id : '' }
+                                              : r
+                                          )
+                                        );
+                                      }}
+                                      placeholder="Search or enter SKU..."
+                                      className="w-36 rounded border border-slate-300 px-1.5 py-0.5 text-[10px] font-mono"
+                                    />
+                                    <span className={`text-[9px] font-semibold ${linkedPart ? 'text-emerald-700' : String(l.sku || '').trim() ? 'text-blue-700' : 'text-red-600'}`}>
+                                      {linkedPart ? 'Linked' : String(l.sku || '').trim() ? 'New SKU' : 'SKU required'}
+                                    </span>
+                                  </div>
+                                </div>
+                              )}
+                              {errs.length > 0 && (
+                                <p className="mt-1 text-[10px] font-semibold text-red-600">{errs.join(' · ')}</p>
+                              )}
+                            </td>
+                            <td className="px-2 py-2 text-center font-semibold">
+                              {l.unit_code}
+                              {l.unit_code === 'PR' && <div className="text-[9px] text-amber-700">={Number(l.received_qty || 0) * 2} PC</div>}
+                            </td>
+                            <td className="px-2 py-2 text-center">{l.ordered_qty}</td>
+                            <td className="px-2 py-2 text-center">
+                              <input
+                                type="number"
+                                min="0"
+                                value={l.received_qty}
+                                onChange={(e) =>
+                                  setReceiveLines((prev) => prev.map((r, i) => (i === idx ? { ...r, received_qty: e.target.value } : r)))
+                                }
+                                className="w-16 rounded border border-slate-300 px-1.5 py-1 text-xs text-center"
+                              />
+                            </td>
+                            <td className="px-2 py-2 text-center">
+                              <input
+                                type="number"
+                                min="0"
+                                value={l.damaged_qty}
+                                onChange={(e) =>
+                                  setReceiveLines((prev) => prev.map((r, i) => (i === idx ? { ...r, damaged_qty: e.target.value } : r)))
+                                }
+                                className="w-16 rounded border border-slate-300 px-1.5 py-1 text-xs text-center"
+                              />
+                            </td>
+                            <td className={`px-2 py-2 text-center font-bold ${shortQty > 0 ? 'text-amber-700' : shortQty < 0 ? 'text-blue-700' : 'text-emerald-700'}`}>
+                              {shortQty > 0 ? `${shortQty} short` : shortQty < 0 ? `+${Math.abs(shortQty)} excess` : 'Exact'}
+                            </td>
+                            <td className="px-2 py-2 text-center">
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                value={l.unit_rate}
+                                onChange={(e) =>
+                                  setReceiveLines((prev) => prev.map((r, i) => (i === idx ? { ...r, unit_rate: e.target.value } : r)))
+                                }
+                                className="w-20 rounded border border-slate-300 px-1.5 py-1 text-xs text-center"
+                              />
+                            </td>
+                            <td className="px-2 py-2 text-center">
+                              <input
+                                type="number"
+                                min="0"
+                                max="100"
+                                value={l.gst_rate}
+                                onChange={(e) =>
+                                  setReceiveLines((prev) => prev.map((r, i) => (i === idx ? { ...r, gst_rate: e.target.value } : r)))
+                                }
+                                className="w-14 rounded border border-slate-300 px-1.5 py-1 text-xs text-center"
+                              />
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
               </div>
-              <div className="overflow-x-auto border border-slate-200 rounded-lg">
-                <table className="w-full text-xs">
-                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                    <tr>
-                      <th className="px-2 py-2 text-left">Item / SKU</th>
-                      <th className="px-2 py-2 text-center">Unit</th>
-                      <th className="px-2 py-2 text-center">Ordered</th>
-                      <th className="px-2 py-2 text-center">Received</th>
-                      <th className="px-2 py-2 text-center">Damaged</th>
-                      <th className="px-2 py-2 text-center">Short</th>
-                      <th className="px-2 py-2 text-center">Rate ₹</th>
-                      <th className="px-2 py-2 text-center">GST %</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {receiveLines.map((l, idx) => {
-                      const shortQty = l.ordered_qty - l.already_received - Number(l.received_qty || 0) - Number(l.damaged_qty || 0);
-                      return (
-                        <tr key={l.po_item_id}>
-                          <td className="px-2 py-2">
-                            <div className="font-semibold text-slate-800">{l.item_name}</div>
-                            <input
-                              value={l.sku}
-                              onChange={(e) =>
-                                setReceiveLines((prev) => prev.map((r, i) => (i === idx ? { ...r, sku: e.target.value } : r)))
-                              }
-                              placeholder="SKU mapping"
-                              className="mt-1 w-32 rounded border border-slate-300 px-1.5 py-0.5 text-[10px]"
-                            />
-                          </td>
-                          <td className="px-2 py-2 text-center font-semibold">
-                            {l.unit_code}
-                            {l.unit_code === 'PR' && <div className="text-[9px] text-amber-700">={Number(l.received_qty || 0) * 2} PC</div>}
-                          </td>
-                          <td className="px-2 py-2 text-center">{l.ordered_qty}</td>
-                          <td className="px-2 py-2 text-center">
-                            <input
-                              type="number"
-                              min="0"
-                              value={l.received_qty}
-                              onChange={(e) =>
-                                setReceiveLines((prev) => prev.map((r, i) => (i === idx ? { ...r, received_qty: e.target.value } : r)))
-                              }
-                              className="w-16 rounded border border-slate-300 px-1.5 py-1 text-xs text-center"
-                            />
-                          </td>
-                          <td className="px-2 py-2 text-center">
-                            <input
-                              type="number"
-                              min="0"
-                              value={l.damaged_qty}
-                              onChange={(e) =>
-                                setReceiveLines((prev) => prev.map((r, i) => (i === idx ? { ...r, damaged_qty: e.target.value } : r)))
-                              }
-                              className="w-16 rounded border border-slate-300 px-1.5 py-1 text-xs text-center"
-                            />
-                          </td>
-                          <td className={`px-2 py-2 text-center font-bold ${shortQty > 0 ? 'text-amber-700' : shortQty < 0 ? 'text-blue-700' : 'text-emerald-700'}`}>
-                            {shortQty > 0 ? `${shortQty} short` : shortQty < 0 ? `+${Math.abs(shortQty)} excess` : 'Exact'}
-                          </td>
-                          <td className="px-2 py-2 text-center">
-                            <input
-                              type="number"
-                              min="0"
-                              step="0.01"
-                              value={l.unit_rate}
-                              onChange={(e) =>
-                                setReceiveLines((prev) => prev.map((r, i) => (i === idx ? { ...r, unit_rate: e.target.value } : r)))
-                              }
-                              className="w-20 rounded border border-slate-300 px-1.5 py-1 text-xs text-center"
-                            />
-                          </td>
-                          <td className="px-2 py-2 text-center">
-                            <input
-                              type="number"
-                              min="0"
-                              max="100"
-                              value={l.gst_rate}
-                              onChange={(e) =>
-                                setReceiveLines((prev) => prev.map((r, i) => (i === idx ? { ...r, gst_rate: e.target.value } : r)))
-                              }
-                              className="w-14 rounded border border-slate-300 px-1.5 py-1 text-xs text-center"
-                            />
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+              <div className="px-5 py-3 border-t border-slate-200 flex items-center justify-between gap-2 bg-slate-50">
+                <span className="text-[11px] text-slate-600">
+                  {hasGrnErrors ? 'Fix highlighted line/scope items before confirming.' : 'All lines validated — ready to post stock-in.'}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button type="button" onClick={() => setReceivePo(null)} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 cursor-pointer">
+                    Cancel
+                  </button>
+                  <button type="submit" disabled={receiving || hasGrnErrors} className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    {receiving ? 'Posting GRN...' : 'Confirm GRN Stock-In'}
+                  </button>
+                </div>
               </div>
-            </div>
-            <div className="px-5 py-3 border-t border-slate-200 flex items-center justify-end gap-2 bg-slate-50">
-              <button type="button" onClick={() => setReceivePo(null)} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 cursor-pointer">
-                Cancel
-              </button>
-              <button type="submit" disabled={receiving} className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer">
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                {receiving ? 'Posting GRN...' : 'Confirm GRN Stock-In'}
-              </button>
-            </div>
-          </form>
-        </div>
+            </form>
+          </div>
+        </GrnModalErrorBoundary>
       )}
     </div>
   );

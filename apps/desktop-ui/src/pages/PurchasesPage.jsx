@@ -747,7 +747,7 @@ function PurchasesContent({ activeFirm }) {
           activeFirm={activeFirm || meta.active_firm}
           onGrnPosted={() => {
             loadSparePartsCatalog();
-            loadAllData?.();
+            loadAll();
             emitDataUpdated('stock');
             emitDataUpdated('spare-parts');
             emitDataUpdated('purchases');

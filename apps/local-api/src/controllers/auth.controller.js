@@ -1062,8 +1062,8 @@ async function startFreeTrial(req, res) {
     );
 
     await client.query(
-      `INSERT INTO suppliers (id, shop_id, supplier_name, name, phone, city, state, state_code, supplier_type, is_active)
-       VALUES ($1, $2, 'Bharat Cycle Distributors (Demo)', 'Bharat Cycle Distributors (Demo)', '9820011223', 'Mumbai', 'Maharashtra', '27', 'Distributor', TRUE)`,
+      `INSERT INTO suppliers (id, shop_id, supplier_name, name, phone, city, state, state_code, supplier_type, supply_scope, is_active)
+       VALUES ($1, $2, 'Bharat Cycle Distributors (Demo)', 'Bharat Cycle Distributors (Demo)', '9820011223', 'Mumbai', 'Maharashtra', '27', 'Distributor', 'BOTH', TRUE)`,
       [crypto.randomUUID(), shopId]
     );
 

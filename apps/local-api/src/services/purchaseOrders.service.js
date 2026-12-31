@@ -159,12 +159,30 @@ async function createPurchaseOrder({ shopId, firmId = null, userId, payload }) {
 
   return withShopRls(shopId, async (client) => {
     const supRes = await client.query(
-      `SELECT id, COALESCE(supplier_name, name) AS supplier_name, phone, email
+      `SELECT id, COALESCE(supplier_name, name) AS supplier_name, COALESCE(supply_scope, 'CYCLE') AS supply_scope, phone, email
        FROM suppliers WHERE id = $1 AND shop_id = $2 LIMIT 1`,
       [supplierId, shopId]
     );
     if (supRes.rows.length === 0) throw makeError('Supplier not found', 404);
     const supplier = supRes.rows[0];
+    const currentScope = String(supplier.supply_scope || 'CYCLE').toUpperCase();
+    const needsSpareScope = scope !== 'CYCLE' || normalizedItems.some((it) => it.item_scope === 'SPARE_PARTS');
+    const enableBoth = Boolean(payload?.enable_supplier_both);
+
+    if (needsSpareScope && !['SPARE_PARTS', 'BOTH'].includes(currentScope)) {
+      if (enableBoth) {
+        await client.query(
+          `UPDATE suppliers SET supply_scope = 'BOTH', updated_at = NOW() WHERE id = $1 AND shop_id = $2`,
+          [supplierId, shopId]
+        );
+      } else {
+        throw makeError(
+          `Supplier "${supplier.supplier_name}" is currently set to CYCLE-only. Enable BOTH scope on this supplier before creating a SPARE_PARTS PO.`,
+          400,
+          'SUPPLIER_SCOPE_MISMATCH'
+        );
+      }
+    }
 
     const phone = String(payload?.supplier_phone || supplier.phone || '').trim() || null;
     const email = String(payload?.supplier_email || supplier.email || '').trim() || null;
@@ -352,6 +370,9 @@ async function receivePurchaseOrder({ shopId, firmId = null, userId, role, poId,
     }
     if (!VALID_UNITS.has(unitCode)) throw makeError(`Line ${i + 1}: invalid unit_code`, 400);
     if (!Number.isFinite(unitRate) || unitRate < 0) throw makeError(`Line ${i + 1}: invalid unit_rate`, 400);
+    if (!Number.isFinite(gstRate) || gstRate < 0 || gstRate > 100) {
+      throw makeError(`Line ${i + 1}: gst_rate must be between 0 and 100`, 400);
+    }
 
     let sparePartId = line.spare_part_id || poItem.spare_part_id || null;
 
@@ -421,6 +442,27 @@ async function receivePurchaseOrder({ shopId, firmId = null, userId, role, poId,
 
   let grnResult = null;
   if (spareGrnItems.length > 0) {
+    const supScope = String(loaded.po.supplier_supply_scope || 'CYCLE').toUpperCase();
+    const isDemoSupplier = String(loaded.po.supplier_name || '').toLowerCase().includes('(demo)');
+    const allowUpgradeScope = Boolean(payload?.enable_supplier_both) || (isDemoSupplier && supScope === 'CYCLE');
+
+    if (!['SPARE_PARTS', 'BOTH'].includes(supScope)) {
+      if (allowUpgradeScope) {
+        await withShopRls(shopId, async (client) => {
+          await client.query(
+            `UPDATE suppliers SET supply_scope = 'BOTH', updated_at = NOW() WHERE id = $1 AND shop_id = $2`,
+            [loaded.po.supplier_id, shopId]
+          );
+        });
+      } else {
+        throw makeError(
+          `Supplier "${loaded.po.supplier_name}" is CYCLE-only. Check "Enable BOTH scope for this supplier" to post this SPARE_PARTS GRN.`,
+          400,
+          'SUPPLIER_SCOPE_MISMATCH'
+        );
+      }
+    }
+
     grnResult = await sparePartsGrnService.createGrn({
       shopId,
       firmId: loaded.po.firm_id || firmId || null,

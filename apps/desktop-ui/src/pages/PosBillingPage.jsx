@@ -165,6 +165,7 @@ function PosBillingContent({ activeShop, profile }) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [createdInvoice, setCreatedInvoice] = useState(null);
+  const [waStatusNotice, setWaStatusNotice] = useState(null);
   const [createdEstimate, setCreatedEstimate] = useState(null);
   const [estimatePreviewData, setEstimatePreviewData] = useState(null);
   const [estimateAutoPrint, setEstimateAutoPrint] = useState(false);
@@ -874,11 +875,13 @@ function PosBillingContent({ activeShop, profile }) {
         title: 'Spare Parts Bill Saved',
         message: `Invoice ${data?.invoice?.invoice_no || ''} created.`,
       });
+      let savedInvoice = data?.invoice || null;
       if (data?.invoice?.id) {
         try {
           const fullRes = await apiClient.get(`/sales/invoices/${data.invoice.id}`);
           if (fullRes?.data?.invoice) {
-            setCreatedInvoice(fullRes.data.invoice);
+            savedInvoice = fullRes.data.invoice;
+            setCreatedInvoice(savedInvoice);
             setPrintOpen(true);
           }
         } catch {
@@ -898,6 +901,7 @@ function PosBillingContent({ activeShop, profile }) {
       setShowCustomerAddress(false);
       setNewCustomer({ full_name: '', mobile: '', address: '', pincode: '', city: '', state: shopState, gstin: '' });
       setCustomerQuery('');
+      return savedInvoice;
       emitDataUpdated('sales');
       emitDataUpdated('stock');
       await Promise.all([searchSpareParts(spareSearch), loadBillingContext(invoiceType)]);
@@ -1072,10 +1076,9 @@ function PosBillingContent({ activeShop, profile }) {
   }, [grandTotal, paymentAutoSynced, isEditMode]);
 
   async function handleSaveInvoice(e) {
-    e.preventDefault();
+    if (e?.preventDefault) e.preventDefault();
     if (isSparePartsMode) {
-      await handleSaveSparePartsSale();
-      return;
+      return await handleSaveSparePartsSale();
     }
     const activeMobileDigits = String(
       selectedCustomer ? selectedCustomer.mobile : newCustomer.mobile || ''
@@ -1245,7 +1248,8 @@ function PosBillingContent({ activeShop, profile }) {
 
       const { data } = await apiClient.post('/sales/invoices', payload);
       const detailRes = await apiClient.get(`/sales/invoices/${data.invoice.id}`);
-      setCreatedInvoice(detailRes.data.invoice);
+      const savedInvoice = detailRes.data.invoice;
+      setCreatedInvoice(savedInvoice);
       setPrintOpen(true);
       setCart([createEmptyManualRow(billingMode)]);
       setPaymentAutoSynced(true);
@@ -1262,6 +1266,7 @@ function PosBillingContent({ activeShop, profile }) {
       setCustomerQuery('');
       emitDataUpdated('sales');
       loadBillingContext(invoiceType);
+      return savedInvoice;
     } catch (err) {
       setError(err.response?.data?.error || (language === 'mr' ? 'पावती जतन करता आली नाही' : 'Failed to save invoice'));
     } finally {
@@ -1553,11 +1558,21 @@ function PosBillingContent({ activeShop, profile }) {
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              onClick={() => shareInvoiceWhatsAppWithPdf({ invoice: createdInvoice, shopNameFallback: activeShop?.name })}
+              onClick={async () => {
+                const res = await shareInvoiceWhatsAppWithPdf({ invoice: createdInvoice, shopNameFallback: activeShop?.name });
+                setWaStatusNotice(res);
+              }}
               className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1 font-semibold text-white hover:bg-emerald-700 cursor-pointer"
             >
-              <MessageCircle className="w-3.5 h-3.5" /> Send Bill on WhatsApp (PDF + Text)
+              <MessageCircle className="w-3.5 h-3.5" /> Send Bill on WhatsApp (PDF)
             </button>
+            {waStatusNotice?.badge && (
+              <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                waStatusNotice.badge.includes('API') ? 'bg-emerald-200 text-emerald-900' : 'bg-amber-100 text-amber-800'
+              }`}>
+                {waStatusNotice.badge}
+              </span>
+            )}
             <a
               href={buildSmsInvoiceUrl(createdInvoice, activeShop?.name)}
               className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-3 py-1 font-semibold text-white hover:bg-sky-700 cursor-pointer"
@@ -3303,6 +3318,11 @@ function PosBillingContent({ activeShop, profile }) {
         isDraftPreview
         paperSizeOverride={paperSize}
         initialTemplateId={selectedTemplateId || null}
+        onSaveBeforeWhatsapp={async () => {
+          const saved = await handleSaveInvoice(null);
+          if (saved?.id) setDraftPreviewOpen(false);
+          return saved || null;
+        }}
         invoice={
           draftPreviewOpen
             ? {
