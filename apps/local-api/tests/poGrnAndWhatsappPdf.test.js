@@ -329,3 +329,252 @@ test('Track C: +91 normalization, invoice PDF download, WhatsApp fallback, and f
   const { getInvoicePdfFilename } = require('../src/utils/invoicePdfGenerator');
   assert.equal(getInvoicePdfFilename({ invoice_no: 'RET/26-27/0001' }), 'CyclePro_RET_26-27_0001.pdf');
 });
+
+test('Cycle PO -> Edit totals -> GRN validation -> AVAILABLE cycle_units & transport/POD & idempotency', async () => {
+  const s1 = await seedShop('CYC1');
+  const s2 = await seedShop('CYC2');
+
+  const supId = (
+    await pool.query(
+      `INSERT INTO suppliers (id, shop_id, firm_id, name, supplier_name, phone, state, supply_scope)
+       VALUES ($1,$2,$3,'Hero Cycle Corp','Hero Cycle Corp','9844556677','Maharashtra','CYCLE') RETURNING id`,
+      [crypto.randomUUID(), s1.shopId, s1.firmAId]
+    )
+  ).rows[0].id;
+
+  const varRes = await apiReq('/api/masters/variants', {
+    method: 'POST',
+    token: s1.ownerToken,
+    firmId: s1.firmAId,
+    body: {
+      model_name: 'E-Sprint Pro',
+      brand_name: 'Hero',
+      category_name: 'E-Cycle',
+      hsn_code: '87116010',
+      gst_rate: 5,
+      size: '27.5T',
+      color: 'Matte Blue',
+      mrp: 32000,
+      default_selling_price: 29500,
+      is_electric: true,
+    },
+  });
+  assert.equal(varRes.status, 201);
+  const variantId = varRes.json.variant.id;
+
+  // Create CYCLE PO using `rate` alias — totals must never be 0.00
+  const poCreate = await apiReq('/api/purchases/orders', {
+    method: 'POST',
+    token: s1.ownerToken,
+    firmId: s1.firmAId,
+    body: {
+      supplier_id: supId,
+      scope: 'CYCLE',
+      status: 'DRAFT',
+      gst_mode: 'REGULAR',
+      items: [
+        {
+          item_scope: 'CYCLE',
+          variant_id: variantId,
+          item_name: 'Hero E-Sprint Pro 27.5T Matte Blue',
+          unit_code: 'PC',
+          ordered_qty: 2,
+          rate: 8000,
+          gst_rate: 5,
+          selling_price: 29500,
+        },
+      ],
+    },
+  });
+  assert.equal(poCreate.status, 201);
+  const po = poCreate.json.purchase_order;
+  assert.equal(Number(po.subtotal), 16000);
+  assert.equal(Number(po.gst_total), 800);
+  assert.equal(Number(po.total_amount), 16800);
+  assert.equal(Number(po.items[0].unit_rate), 8000);
+
+  // Edit PO rate via PATCH and verify total recomputed
+  const poEdit = await apiReq(`/api/purchases/orders/${po.id}`, {
+    method: 'PATCH',
+    token: s1.ownerToken,
+    firmId: s1.firmAId,
+    body: {
+      items: [
+        {
+          id: po.items[0].id,
+          item_scope: 'CYCLE',
+          variant_id: variantId,
+          item_name: 'Hero E-Sprint Pro 27.5T Matte Blue',
+          unit_code: 'PC',
+          ordered_qty: 2,
+          unit_rate: 8500,
+          gst_rate: 5,
+          selling_price: 29500,
+        },
+      ],
+    },
+  });
+  assert.equal(poEdit.status, 200);
+  assert.equal(Number(poEdit.json.purchase_order.subtotal), 17000);
+  assert.equal(Number(poEdit.json.purchase_order.gst_total), 850);
+  assert.equal(Number(poEdit.json.purchase_order.total_amount), 17850);
+
+  // RBAC & cross-shop on PATCH
+  assert.equal((await apiReq(`/api/purchases/orders/${po.id}`, { method: 'PATCH', token: s1.staffToken, body: { notes: 'x' } })).status, 403);
+  assert.equal((await apiReq(`/api/purchases/orders/${po.id}`, { method: 'PATCH', token: s2.ownerToken, body: { notes: 'x' } })).status, 404);
+
+  // Zero stock before GRN
+  assert.equal(Number((await pool.query(`SELECT COUNT(*)::int AS cnt FROM cycle_units WHERE shop_id = $1`, [s1.shopId])).rows[0].cnt), 0);
+
+  // Missing frame numbers -> 400 FRAME_NUMBERS_REQUIRED
+  const badFrames = await apiReq(`/api/purchases/orders/${po.id}/receive`, {
+    method: 'POST',
+    token: s1.ownerToken,
+    firmId: s1.firmAId,
+    body: {
+      idempotency_key: `cyc-bad-${Date.now()}`,
+      invoice_number: 'CYC-INV-BAD',
+      items: [{ po_item_id: po.items[0].id, variant_id: variantId, received_qty: 2, damaged_qty: 0, unit_rate: 8500, gst_rate: 5, units: [] }],
+    },
+  });
+  assert.equal(badFrames.status, 400);
+  assert.equal(badFrames.json.code, 'FRAME_NUMBERS_REQUIRED');
+
+  // Duplicate frame numbers in payload -> 409 DUPLICATE_FRAME
+  const dupPayload = await apiReq(`/api/purchases/orders/${po.id}/receive`, {
+    method: 'POST',
+    token: s1.ownerToken,
+    firmId: s1.firmAId,
+    body: {
+      idempotency_key: `cyc-dup-${Date.now()}`,
+      invoice_number: 'CYC-INV-DUP',
+      items: [
+        {
+          po_item_id: po.items[0].id,
+          variant_id: variantId,
+          received_qty: 2,
+          damaged_qty: 0,
+          unit_rate: 8500,
+          gst_rate: 5,
+          units: [{ frame_number: 'FRM-DUP-1' }, { frame_number: 'frm-dup-1' }],
+        },
+      ],
+    },
+  });
+  assert.equal(dupPayload.status, 409);
+  assert.equal(dupPayload.json.code, 'DUPLICATE_FRAME');
+
+  // Still zero stock after rejected GRNs
+  assert.equal(Number((await pool.query(`SELECT COUNT(*)::int AS cnt FROM cycle_units WHERE shop_id = $1`, [s1.shopId])).rows[0].cnt), 0);
+
+  // Confirm valid Cycle GRN with E-Cycle serials + landing costs + transport/LR/POD
+  const f1 = `FRM-PO-${Date.now()}-1`;
+  const f2 = `FRM-PO-${Date.now()}-2`;
+  const grnKey = `cyc-grn-ok-${Date.now()}`;
+  const grnRes = await apiReq(`/api/purchases/orders/${po.id}/receive`, {
+    method: 'POST',
+    token: s1.ownerToken,
+    firmId: s1.firmAId,
+    body: {
+      idempotency_key: grnKey,
+      invoice_number: 'HERO-INV-2026-01',
+      notes: 'All checked OK',
+      items: [
+        {
+          po_item_id: po.items[0].id,
+          variant_id: variantId,
+          received_qty: 2,
+          damaged_qty: 0,
+          unit_rate: 8500,
+          gst_rate: 5,
+          selling_price: 29500,
+          mrp: 32000,
+          transport_cost_per_unit: 200,
+          fitting_cost_per_unit: 150,
+          accessories_cost_per_unit: 100,
+          units: [
+            { frame_number: f1, battery_no: 'BAT-101', motor_no: 'MOT-101', charger_no: 'CHG-101' },
+            { frame_number: f2, battery_no: 'BAT-102', motor_no: 'MOT-102', charger_no: 'CHG-102' },
+          ],
+        },
+      ],
+      transport: {
+        transporter_name: 'VRL Logistics',
+        gr_rr_gcn_no: 'LR-998877',
+        vehicle_no: 'MH12AB1234',
+        origin_city: 'Ludhiana',
+        destination_city: 'Pune',
+        freight_amount: 400,
+        freight_mode: 'TO_PAY',
+        pod_status: 'PENDING',
+      },
+    },
+  });
+  assert.equal(grnRes.status, 201);
+  assert.equal(grnRes.json.po.status, 'RECEIVED');
+  assert.equal(grnRes.json.cycle_units.length, 2);
+  assert.ok(grnRes.json.cycle_purchase?.id);
+  assert.equal(grnRes.json.transport?.gr_rr_gcn_no, 'LR-998877');
+
+  // Verify DB cycle_units rows are AVAILABLE with E-Cycle serials and landing_cost = 8500 + 425 + 200 + 150 + 100 = 9375
+  const unitsDb = (
+    await pool.query(
+      `SELECT frame_number, status, firm_id, variant_id, battery_no, motor_no, charger_no, selling_price, landing_cost
+       FROM cycle_units WHERE shop_id = $1 ORDER BY frame_number ASC`,
+      [s1.shopId]
+    )
+  ).rows;
+  assert.equal(unitsDb.length, 2);
+  assert.equal(unitsDb[0].frame_number, f1);
+  assert.equal(unitsDb[0].status, 'AVAILABLE');
+  assert.equal(unitsDb[0].firm_id, s1.firmAId);
+  assert.equal(unitsDb[0].variant_id, variantId);
+  assert.equal(unitsDb[0].battery_no, 'BAT-101');
+  assert.equal(unitsDb[0].motor_no, 'MOT-101');
+  assert.equal(unitsDb[0].charger_no, 'CHG-101');
+  assert.equal(Number(unitsDb[0].selling_price), 29500);
+  assert.equal(Number(unitsDb[0].landing_cost), 9375);
+
+  // Verify Stock & Frame No. API exposes the 2 AVAILABLE cycles under Firm A, NOT Firm B
+  const stockA = await apiReq('/api/stock/available', { token: s1.ownerToken, firmId: s1.firmAId });
+  assert.equal(stockA.status, 200);
+  const vRowA = stockA.json.variants.find((v) => v.variant_id === variantId);
+  assert.equal(Number(vRowA?.available_frames), 2);
+
+  const firmBToken = jwt.sign({ user_id: s1.ownerUserId, owner_id: s1.ownerId, shop_id: s1.shopId, firm_id: s1.firmBId, role: 'OWNER' }, JWT_SECRET, { expiresIn: '1h' });
+  const stockB = await apiReq('/api/stock/available', { token: firmBToken, firmId: s1.firmBId });
+  assert.equal(stockB.status, 200);
+  const vRowB = stockB.json.variants.find((v) => v.variant_id === variantId);
+  assert.equal(Number(vRowB?.available_frames || 0), 0);
+
+  // Verify Transport & POD register includes LR-998877
+  const tdRes = await apiReq('/api/purchases/transport', { token: s1.ownerToken, firmId: s1.firmAId });
+  assert.equal(tdRes.status, 200);
+  assert.ok(tdRes.json.transport.some((t) => t.gr_rr_gcn_no === 'LR-998877' && t.transporter_name === 'VRL Logistics'));
+
+  // Idempotent replay returns 200 and does NOT duplicate cycle_units or purchases
+  const replay = await apiReq(`/api/purchases/orders/${po.id}/receive`, {
+    method: 'POST',
+    token: s1.ownerToken,
+    firmId: s1.firmAId,
+    body: {
+      idempotency_key: grnKey,
+      invoice_number: 'HERO-INV-2026-01',
+      items: [
+        {
+          po_item_id: po.items[0].id,
+          variant_id: variantId,
+          received_qty: 2,
+          damaged_qty: 0,
+          unit_rate: 8500,
+          gst_rate: 5,
+          units: [{ frame_number: f1 }, { frame_number: f2 }],
+        },
+      ],
+    },
+  });
+  assert.equal(replay.status, 200);
+  assert.equal(replay.json.idempotent_replay, true);
+  assert.equal(Number((await pool.query(`SELECT COUNT(*)::int AS cnt FROM cycle_units WHERE shop_id = $1`, [s1.shopId])).rows[0].cnt), 2);
+  assert.equal(Number((await pool.query(`SELECT COUNT(*)::int AS cnt FROM purchases WHERE shop_id = $1`, [s1.shopId])).rows[0].cnt), 1);
+});

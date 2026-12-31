@@ -744,6 +744,7 @@ function PurchasesContent({ activeFirm }) {
         <PurchaseOrdersPanel
           suppliers={meta.suppliers || []}
           spareCatalog={spareCatalog || []}
+          variants={meta.variants || []}
           activeFirm={activeFirm || meta.active_firm}
           onGrnPosted={() => {
             loadSparePartsCatalog();

@@ -36,6 +36,24 @@ async function createOrder(req, res) {
   }
 }
 
+async function updateOrder(req, res) {
+  try {
+    const poId = String(req.params.id || '').trim();
+    if (!UUID_REGEX.test(poId)) {
+      return res.status(400).json({ error: 'Invalid purchase order id' });
+    }
+    const po = await service.updatePurchaseOrder({
+      shopId: req.user.shop_id,
+      firmId: req.user.firm_id || null,
+      poId,
+      payload: req.body || {},
+    });
+    return res.json({ purchase_order: po });
+  } catch (err) {
+    return handleErr(res, err, 'Failed to update purchase order');
+  }
+}
+
 async function dispatchOrder(req, res) {
   try {
     const poId = String(req.params.id || '').trim();
@@ -79,6 +97,7 @@ async function receiveOrder(req, res) {
 module.exports = {
   listOrders,
   createOrder,
+  updateOrder,
   dispatchOrder,
   receiveOrder,
 };

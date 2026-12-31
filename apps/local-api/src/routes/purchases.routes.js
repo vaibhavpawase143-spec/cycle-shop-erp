@@ -30,6 +30,7 @@ router.post('/returns', requireOwner, createPurchaseReturn);
 // Purchase Orders (PO -> GRN validation & stock-in)
 router.get('/orders', requireOwner, poController.listOrders);
 router.post('/orders', requireOwner, poController.createOrder);
+router.patch('/orders/:id', requireOwner, poController.updateOrder);
 router.post('/orders/:id/dispatch', requireOwner, poController.dispatchOrder);
 router.post('/orders/:id/receive', requireOwner, poController.receiveOrder);
 
