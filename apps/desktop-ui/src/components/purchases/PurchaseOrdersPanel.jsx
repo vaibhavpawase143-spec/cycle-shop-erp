@@ -695,27 +695,46 @@ export default function PurchaseOrdersPanel({
 
   async function handleCopyPoText(po) {
     const useGst = String(po.gst_mode || 'REGULAR').toUpperCase() === 'REGULAR';
+    const isPartial = String(po.status || '').toUpperCase() === 'PARTIAL';
+    const sep = '--------------------';
+    const dateStr = po.created_at ? new Date(po.created_at).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10);
     const lines = [
       `Purchase Order: ${po.po_no}`,
+      `Status: ${po.status || 'DRAFT'} | GST Mode: ${po.gst_mode || 'REGULAR'} | Date: ${dateStr}`,
+      sep,
       `From: ${activeFirm?.legal_name || po.firm_legal_name || 'CyclePro Showroom'}`,
-      `Supplier: ${po.supplier_name || 'Supplier'}`,
-      `Status: ${po.status || 'DRAFT'} | GST Mode: ${po.gst_mode || 'REGULAR'}`,
+      ...(activeFirm?.gstin ? [`GSTIN: ${activeFirm.gstin}`] : []),
       '',
+      `Supplier: ${po.supplier_name || 'Supplier'}`,
+      ...(po.supplier_phone ? [`Supplier Phone: ${po.supplier_phone}`] : []),
+      ...(po.supplier_email ? [`Supplier Email: ${po.supplier_email}`] : []),
+      sep,
       'Items:',
-      ...(Array.isArray(po.items) ? po.items : []).map((it, i) => {
-        const qty = Number(it.ordered_qty || 0);
+      ...(Array.isArray(po.items) ? po.items : []).flatMap((it, i) => {
+        const ordered = Number(it.ordered_qty || 0);
+        const received = Number(it.received_qty || 0);
+        const damaged = Number(it.damaged_qty || 0);
+        const pending = Math.max(0, ordered - received - damaged);
         const rate = Number(it.unit_rate || 0);
         const gst = useGst ? Number(it.gst_rate || 0) : 0;
-        const unitLabel = it.unit_code === 'PR' ? `PR (${qty * 2} PC)` : it.unit_code || 'PC';
-        const lineSub = qty * rate;
+        const unitLabel = it.unit_code === 'PR' ? `PR (${ordered * 2} PC)` : it.unit_code || 'PC';
+        const lineSub = ordered * rate;
         const lineTotal = lineSub + (lineSub * gst) / 100;
-        return `${i + 1}. ${it.item_name}${it.sku ? ` [${it.sku}]` : ''} - ${qty} ${unitLabel} @ Rs.${rate.toFixed(2)} (GST ${gst}%) = Rs.${lineTotal.toFixed(2)}`;
+        const row = [
+          `${i + 1}. ${it.item_name}${it.sku ? ` [${it.sku}]` : ''} (${it.item_scope || 'ITEM'}) - ${ordered} ${unitLabel} @ Rs.${rate.toFixed(2)} (GST ${gst}%) = Rs.${lineTotal.toFixed(2)}`,
+        ];
+        if (isPartial || (received > 0 && pending > 0) || (damaged > 0 && pending > 0)) {
+          row.push(`   Received: ${received} | Damaged: ${damaged} | Pending: ${pending}`);
+        }
+        return row;
       }),
-      '',
+      sep,
       `Subtotal: Rs.${Number(po.subtotal || 0).toFixed(2)}`,
       `GST Total: Rs.${Number(po.gst_total || 0).toFixed(2)}`,
       `Total Amount: Rs.${Number(po.total_amount || 0).toFixed(2)}`,
       ...(po.notes ? [`Notes: ${po.notes}`] : []),
+      '',
+      'Please confirm availability & dispatch.',
     ];
     try {
       await navigator.clipboard.writeText(lines.join('\n').replace(/\*/g, ''));
