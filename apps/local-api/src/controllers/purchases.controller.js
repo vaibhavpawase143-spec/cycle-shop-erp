@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const { withShopRls } = require('../middleware/authRls');
 const { generateSequentialFrames } = require('../utils/frameNumbers');
+const { UUID_REGEX } = require('../utils/schemaHelpers');
 const { resolveActiveFinancialYear } = require('../services/financialYears.service');
 
 function getIndianFy(dateStr) {
@@ -66,13 +67,14 @@ async function getPurchaseMeta(req, res) {
       );
       const availableUnitsRes = await client.query(
         `SELECT cu.id, cu.frame_number, cu.landing_cost, cu.purchase_id, cu.variant_id,
-                p.supplier_id, s.name AS supplier_name,
+                COALESCE(p.supplier_id, cu.supplier_id) AS supplier_id,
+                s.name AS supplier_name,
                 m.name AS model_name, COALESCE(v.size, v.wheel_size) AS size, v.color
          FROM cycle_units cu
          JOIN cycle_variants v ON v.id = cu.variant_id
          JOIN cycle_models m ON m.id = v.model_id
          LEFT JOIN purchases p ON p.id = cu.purchase_id
-         LEFT JOIN suppliers s ON s.id = p.supplier_id
+         LEFT JOIN suppliers s ON s.id = COALESCE(p.supplier_id, cu.supplier_id)
          WHERE cu.shop_id = $1 AND cu.status = 'AVAILABLE'
            AND ($2::uuid IS NULL OR cu.firm_id = $2::uuid)
          ORDER BY cu.created_at DESC`,
@@ -887,19 +889,32 @@ async function listTransport(req, res) {
 }
 
 async function markPodReceived(req, res) {
-  const { shop_id: shopId } = req.user;
+  const { shop_id: shopId, firm_id: tokenFirmId } = req.user;
   const { id } = req.params;
   const { pod_date } = req.body || {};
+
+  if (!UUID_REGEX.test(String(id || '').trim())) {
+    return res.status(400).json({ error: 'Invalid transport record id' });
+  }
+  const cleanPodDate = pod_date ? String(pod_date).trim() : null;
+  if (cleanPodDate && !/^\d{4}-\d{2}-\d{2}$/.test(cleanPodDate)) {
+    return res.status(400).json({ error: 'pod_date must be in YYYY-MM-DD format' });
+  }
 
   try {
     const updated = await withShopRls(shopId, async (client) => {
       const r = await client.query(
-        `UPDATE transport_details
+        `UPDATE transport_details td
          SET pod_status = 'RECEIVED',
-             pod_date = COALESCE($1::date, CURRENT_DATE)
-         WHERE id = $2 AND shop_id = $3
-         RETURNING *`,
-        [pod_date || null, id, shopId]
+             pod_date = COALESCE($1::date, CURRENT_DATE),
+             updated_at = NOW()
+         FROM purchases p
+         WHERE td.purchase_id = p.id
+           AND td.id = $2
+           AND td.shop_id = $3
+           AND ($4::uuid IS NULL OR p.firm_id = $4::uuid)
+         RETURNING td.*`,
+        [cleanPodDate, id, shopId, tokenFirmId || null]
       );
       if (r.rows.length === 0) return null;
       await enqueueSync(client, shopId, 'transport_details', id, 'UPDATE', r.rows[0]);
@@ -958,7 +973,10 @@ async function createPurchaseReturn(req, res) {
   }
 
   const returnId = crypto.randomUUID();
-  const retDate = return_date || new Date().toISOString().slice(0, 10);
+  const retDate = return_date ? String(return_date).trim() : new Date().toISOString().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(retDate)) {
+    return res.status(400).json({ error: 'return_date must be in YYYY-MM-DD format' });
+  }
 
   try {
     const retRecord = await withShopRls(shopId, async (client) => {
@@ -982,14 +1000,44 @@ async function createPurchaseReturn(req, res) {
         throw err;
       }
 
-      const resolvedSupplierId = supplier_id || unit.pur_supplier_id;
-      if (!resolvedSupplierId) {
-        const err = new Error('supplier_id is required for this cycle unit');
+      const firm = await resolveActiveFirm(client, shopId, tokenFirmId);
+      const explicitSupId = supplier_id ? String(supplier_id).trim() : null;
+      if (explicitSupId && !UUID_REGEX.test(explicitSupId)) {
+        const err = new Error('Invalid supplier_id');
         err.statusCode = 400;
         throw err;
       }
 
-      const firm = await resolveActiveFirm(client, shopId, tokenFirmId);
+      let resolvedSupplierId = explicitSupId || unit.pur_supplier_id || unit.supplier_id || null;
+      if (!resolvedSupplierId) {
+        const defaultSupRes = await client.query(
+          `SELECT id
+           FROM suppliers
+           WHERE shop_id = $1
+             AND is_active = TRUE
+             AND ($2::uuid IS NULL OR firm_id = $2::uuid OR firm_id IS NULL)
+           ORDER BY CASE WHEN firm_id = $2::uuid THEN 0 ELSE 1 END, created_at ASC
+           LIMIT 1`,
+          [shopId, firm?.id || unit.firm_id || null]
+        );
+        resolvedSupplierId = defaultSupRes.rows[0]?.id || null;
+      }
+
+      if (!resolvedSupplierId) {
+        const err = new Error('No supplier found for this cycle unit. Please select a supplier or create one first.');
+        err.statusCode = 400;
+        throw err;
+      }
+
+      const supChk = await client.query(
+        `SELECT id FROM suppliers WHERE id = $1 AND shop_id = $2 LIMIT 1`,
+        [resolvedSupplierId, shopId]
+      );
+      if (supChk.rows.length === 0) {
+        const err = new Error('Selected supplier not found for this shop');
+        err.statusCode = 404;
+        throw err;
+      }
       const countRes = await client.query(
         `SELECT COUNT(*)::int AS cnt FROM purchase_returns WHERE shop_id = $1`,
         [shopId]

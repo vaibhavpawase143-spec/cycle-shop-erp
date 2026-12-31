@@ -167,6 +167,7 @@ function PurchasesContent({ activeFirm }) {
   // Purchase Return Form
   const [returnForm, setReturnForm] = useState({
     cycle_unit_id: '',
+    supplier_id: '',
     reason: '',
     return_amount: '',
     credit_note_no: '',
@@ -680,7 +681,7 @@ function PurchasesContent({ activeFirm }) {
         'success',
         tr('Purchase Return {{number}} created.', { number: data.purchase_return.return_no })
       );
-      setReturnForm({ cycle_unit_id: '', reason: '', return_amount: '', credit_note_no: '' });
+      setReturnForm({ cycle_unit_id: '', supplier_id: '', reason: '', return_amount: '', credit_note_no: '' });
       await loadAll();
     } catch (err) {
       notify('error', err.response?.data?.error || tr("Failed to create purchase return"));
@@ -1732,6 +1733,7 @@ function PurchasesContent({ activeFirm }) {
                   setReturnForm({
                     ...returnForm,
                     cycle_unit_id: e.target.value,
+                    supplier_id: u?.supplier_id || meta.suppliers?.[0]?.id || '',
                     return_amount: u ? String(u.landing_cost) : '',
                   });
                 }}
@@ -1745,6 +1747,32 @@ function PurchasesContent({ activeFirm }) {
                 ))}
               </select>
             </div>
+            {(() => {
+              const selectedUnit = meta.available_units.find((item) => item.id === returnForm.cycle_unit_id);
+              if (selectedUnit && !selectedUnit.supplier_id) {
+                return (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      {tr("Supplier (for Direct Stock Return) *")}
+                    </label>
+                    <select
+                      required
+                      value={returnForm.supplier_id || ''}
+                      onChange={(e) => setReturnForm({ ...returnForm, supplier_id: e.target.value })}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
+                    >
+                      <option value="">{tr("Select Supplier")}</option>
+                      {meta.suppliers.map((sup) => (
+                        <option key={sup.id} value={sup.id}>
+                          {sup.name} ({sup.supply_scope || 'CYCLE'})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                );
+              }
+              return null;
+            })()}
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Return Amount (₹)")}</label>
               <input

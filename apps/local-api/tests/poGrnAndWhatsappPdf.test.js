@@ -1344,3 +1344,122 @@ test('CYCLE PO GRN short/damaged receipt populates GET /api/purchases/short-rece
   assert.equal(shortB.status, 200);
   assert.equal(shortB.json.short_received.length, 0);
 });
+
+test('Direct-stock Purchase Return resolves default supplier + Transport & POD validation/firm isolation', async () => {
+  const s = await seedShop('RET');
+  const firmBToken = jwt.sign(
+    { user_id: s.ownerUserId, owner_id: s.ownerId, shop_id: s.shopId, firm_id: s.firmBId, role: 'OWNER' },
+    JWT_SECRET,
+    { expiresIn: '1h' }
+  );
+
+  // Shop with no suppliers -> direct unit return fails cleanly with 400
+  const varRes = await apiReq('/api/masters/variants', {
+    method: 'POST',
+    token: s.ownerToken,
+    firmId: s.firmAId,
+    body: {
+      model_name: 'DirectRet Bike',
+      brand_name: 'Hero',
+      category_name: 'Cycles',
+      size: '26T',
+      color: 'Green',
+      mrp: 10000,
+      default_selling_price: 9000,
+    },
+  });
+  assert.equal(varRes.status, 201);
+  const variantId = varRes.json.variant.id;
+
+  const directUnitId = crypto.randomUUID();
+  await pool.query(
+    `INSERT INTO cycle_units (id, shop_id, firm_id, variant_id, frame_number, purchase_price, selling_price, mrp, status)
+     VALUES ($1,$2,$3,$4,$5,6000,9000,10000,'AVAILABLE')`,
+    [directUnitId, s.shopId, s.firmAId, variantId, `DIR-RET-${Date.now()}`]
+  );
+
+  const noSupRet = await apiReq('/api/purchases/returns', {
+    method: 'POST',
+    token: s.ownerToken,
+    firmId: s.firmAId,
+    body: { cycle_unit_id: directUnitId, reason: 'Defective frame', return_amount: 6000 },
+  });
+  assert.equal(noSupRet.status, 400);
+
+  // Add default supplier for Firm A -> direct return auto-resolves it and succeeds (201)
+  const supId = (
+    await pool.query(
+      `INSERT INTO suppliers (id, shop_id, firm_id, name, supplier_name, phone, state, supply_scope)
+       VALUES ($1,$2,$3,'Default Ret Sup','Default Ret Sup','9811998877','Maharashtra','CYCLE') RETURNING id`,
+      [crypto.randomUUID(), s.shopId, s.firmAId]
+    )
+  ).rows[0].id;
+
+  const okRet = await apiReq('/api/purchases/returns', {
+    method: 'POST',
+    token: s.ownerToken,
+    firmId: s.firmAId,
+    body: { cycle_unit_id: directUnitId, reason: 'Defective frame', return_amount: 6000, credit_note_no: 'CN-DIR-1' },
+  });
+  assert.equal(okRet.status, 201);
+  assert.equal(okRet.json.purchase_return.supplier_id, supId);
+
+  // Firm A sees the return, Firm B sees 0
+  const retA = await apiReq('/api/purchases/returns', { token: s.ownerToken, firmId: s.firmAId });
+  const retB = await apiReq('/api/purchases/returns', { token: firmBToken, firmId: s.firmBId });
+  assert.equal(retA.json.returns.length, 1);
+  assert.equal(retB.json.returns.length, 0);
+
+  // Transport & POD guards: bad UUID (400), bad date (400), Firm B cross-firm (404)
+  assert.equal((await apiReq('/api/purchases/transport/not-a-uuid/pod', { method: 'PATCH', token: s.ownerToken, firmId: s.firmAId })).status, 400);
+  const purRes = await apiReq('/api/purchases', {
+    method: 'POST',
+    token: s.ownerToken,
+    firmId: s.firmAId,
+    body: {
+      supplier_id: supId,
+      invoice_number: `TD-INV-${Date.now()}`,
+      invoice_date: '2026-12-31',
+      items: [{ variant_id: variantId, invoiced_qty: 1, received_qty: 1, unit_price: 6000, gst_rate: 5, units: [{ frame_number: `TD-FRM-${Date.now()}` }] }],
+      transport: { transporter_name: 'SafeXpress', gr_rr_gcn_no: 'LR-SX-1', freight_amount: 200 },
+    },
+  });
+  assert.equal(purRes.status, 201);
+  const tdId = purRes.json.transport.id;
+
+  assert.equal(
+    (await apiReq(`/api/purchases/transport/${tdId}/pod`, { method: 'PATCH', token: s.ownerToken, firmId: s.firmAId, body: { pod_date: '31-12-2026' } })).status,
+    400
+  );
+  assert.equal(
+    (await apiReq(`/api/purchases/transport/${tdId}/pod`, { method: 'PATCH', token: firmBToken, firmId: s.firmBId, body: { pod_date: '2026-12-31' } })).status,
+    404
+  );
+  const podOk = await apiReq(`/api/purchases/transport/${tdId}/pod`, { method: 'PATCH', token: s.ownerToken, firmId: s.firmAId, body: { pod_date: '2026-12-31' } });
+  assert.equal(podOk.status, 200);
+  assert.equal(podOk.json.transport.pod_status, 'RECEIVED');
+
+  // PO GRN transport rejects invalid gr_rr_date with 400 instead of 500
+  const poRes = await apiReq('/api/purchases/orders', {
+    method: 'POST',
+    token: s.ownerToken,
+    firmId: s.firmAId,
+    body: {
+      supplier_id: supId,
+      scope: 'CYCLE',
+      items: [{ item_scope: 'CYCLE', variant_id: variantId, item_name: 'Hero DirectRet', unit_code: 'PC', ordered_qty: 1, unit_rate: 6000, gst_rate: 5 }],
+    },
+  });
+  assert.equal(poRes.status, 201);
+  const badDateGrn = await apiReq(`/api/purchases/orders/${poRes.json.purchase_order.id}/receive`, {
+    method: 'POST',
+    token: s.ownerToken,
+    firmId: s.firmAId,
+    body: {
+      idempotency_key: `bad-td-${Date.now()}`,
+      items: [{ po_item_id: poRes.json.purchase_order.items[0].id, variant_id: variantId, received_qty: 1, unit_rate: 6000, gst_rate: 5, units: [{ frame_number: '' }] }],
+      transport: { transporter_name: 'TCI', gr_rr_date: 'not-a-date' },
+    },
+  });
+  assert.equal(badDateGrn.status, 400);
+});

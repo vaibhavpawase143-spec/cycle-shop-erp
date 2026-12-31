@@ -959,6 +959,21 @@ function normalizeCycleUnitsInput(line) {
   return [];
 }
 
+function parseOptionalPositiveNum(val) {
+  if (val === '' || val === undefined || val === null) return null;
+  const n = Number(val);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+function normalizeIsoDate(val, fieldName) {
+  const s = String(val || '').trim();
+  if (!s) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    throw makeError(`Transport ${fieldName} must be in YYYY-MM-DD format`, 400);
+  }
+  return s;
+}
+
 function normalizeTransportPayload(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const podStatusRaw = String(raw.pod_status || 'PENDING').trim().toUpperCase();
@@ -973,7 +988,7 @@ function normalizeTransportPayload(raw) {
   const normalized = {
     transporter_name: String(raw.transporter_name || '').trim() || null,
     gr_rr_gcn_no: String(raw.gr_rr_gcn_no || raw.lr_gr_number || '').trim() || null,
-    gr_rr_date: String(raw.gr_rr_date || '').trim() || null,
+    gr_rr_date: normalizeIsoDate(raw.gr_rr_date, 'gr_rr_date'),
     booking_id: String(raw.booking_id || raw.order_id || '').trim() || null,
     origin_city: String(raw.origin_city || '').trim() || null,
     destination_city: String(raw.destination_city || '').trim() || null,
@@ -982,14 +997,14 @@ function normalizeTransportPayload(raw) {
     vehicle_no: String(raw.vehicle_no || raw.vehicle_number || '').trim().toUpperCase() || null,
     station: String(raw.station || '').trim() || null,
     pvt_marka: String(raw.pvt_marka || '').trim() || null,
-    nag_packages: raw.nag_packages ? Number(raw.nag_packages) : null,
-    actual_weight: raw.actual_weight ? Number(raw.actual_weight) : null,
-    volumetric_weight: raw.volumetric_weight ? Number(raw.volumetric_weight) : null,
-    charged_weight: raw.charged_weight ? Number(raw.charged_weight) : null,
+    nag_packages: parseOptionalPositiveNum(raw.nag_packages),
+    actual_weight: parseOptionalPositiveNum(raw.actual_weight),
+    volumetric_weight: parseOptionalPositiveNum(raw.volumetric_weight),
+    charged_weight: parseOptionalPositiveNum(raw.charged_weight),
     freight_mode: String(raw.freight_mode || 'TO_PAY').trim() || 'TO_PAY',
     freight_amount: round2(freightAmount),
     pod_status: podStatus,
-    pod_date: String(raw.pod_date || '').trim() || null,
+    pod_date: normalizeIsoDate(raw.pod_date, 'pod_date'),
   };
 
   const hasData = Boolean(
