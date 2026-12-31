@@ -627,8 +627,12 @@ ipcMain.handle('open-user-manual', async () => {
 });
 
 ipcMain.handle('export-invoice-pdf', async (_event, payload = {}) => {
-  const html = String(payload?.html || '').trim();
-  if (!html) return { ok: false, error: 'Invoice HTML is required' };
+  const rawHtml = String(payload?.html || '').trim();
+  if (!rawHtml) return { ok: false, error: 'Invoice HTML is required' };
+  const html = rawHtml
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/(href|src)\s*=\s*(["'])\s*javascript:[^"']*\2/gi, '$1=$2#$2');
   const rawName = String(payload?.filename || 'CyclePro_Invoice.pdf').replace(/[^A-Za-z0-9._-]/g, '_');
   const safeName = rawName.toLowerCase().endsWith('.pdf') ? rawName : `${rawName}.pdf`;
   const downloadsDir = app.getPath('downloads');

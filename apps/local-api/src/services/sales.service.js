@@ -1613,7 +1613,7 @@ async function listSalesInvoices({
   });
 }
 
-async function getSalesInvoiceById({ shopId, invoiceId }) {
+async function getSalesInvoiceById({ shopId, invoiceId, firmId = null }) {
   return withShopRls(shopId, async (client) => {
     const hasCustCode = await columnExists(client, 'customers', 'customer_code');
     const custNameExpr = hasCustCode ? 'COALESCE(c.full_name, c.name)' : 'c.name';
@@ -1740,8 +1740,9 @@ async function getSalesInvoiceById({ shopId, invoiceId }) {
        )
        LEFT JOIN users u ON u.id = si.created_by
        WHERE si.id = $1 AND si.shop_id = $2
+         AND ($3::uuid IS NULL OR si.firm_id IS NULL OR si.firm_id = $3::uuid)
        LIMIT 1`,
-      [invoiceId, shopId]
+      [invoiceId, shopId, firmId || null]
     );
 
     if (res.rows.length === 0) return null;
