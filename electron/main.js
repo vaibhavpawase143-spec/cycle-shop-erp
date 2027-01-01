@@ -373,17 +373,22 @@ function startLocalApi(userDataDir, envPath, envValues) {
   };
 
   if (app.isPackaged && !apiEntry.includes('app.asar' + path.sep)) {
-    const apiLogStream = fs.createWriteStream(path.join(userDataDir, 'logs', 'local-api.log'), { flags: 'a' });
+    const apiLogPath = path.join(userDataDir, 'logs', 'local-api.log');
+    fs.mkdirSync(path.dirname(apiLogPath), { recursive: true });
+    const apiLogFd = fs.openSync(apiLogPath, 'a');
     apiProcess = spawn(process.execPath, [apiEntry], {
       env: childEnv,
       cwd: path.dirname(path.dirname(apiEntry)),
       windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', apiLogFd, apiLogFd],
     });
-    apiProcess.stdout?.pipe(apiLogStream);
-    apiProcess.stderr?.pipe(apiLogStream);
+    fs.closeSync(apiLogFd);
+    appendLog(userDataDir, `Spawned local-api (pid=${apiProcess.pid}, port=${activeApiPort}).`);
     apiProcess.on('error', (err) => {
       appendLog(userDataDir, `Failed to spawn local-api process: ${err.message}`);
+    });
+    apiProcess.on('exit', (code, signal) => {
+      appendLog(userDataDir, `local-api process exited (code=${code}, signal=${signal}).`);
     });
     return;
   }
@@ -545,9 +550,9 @@ async function startNormalApp(userDataDir) {
     const tApi = Date.now();
     startLocalApi(userDataDir, envPath, envValues);
 
-    const healthy = await waitForApiHealth(activeApiPort, 30000);
+    const healthy = await waitForApiHealth(activeApiPort, 45000);
     if (!healthy) {
-      throw new Error(`Local API server did not respond on http://127.0.0.1:${activeApiPort}/health within 30 seconds. Check ${path.join(userDataDir, 'logs', 'local-api.log')}`);
+      throw new Error(`Local API server did not respond on http://127.0.0.1:${activeApiPort}/health within 45 seconds. Check ${path.join(userDataDir, 'logs', 'local-api.log')}`);
     }
     appendLog(userDataDir, `local-api healthy on port ${activeApiPort} in ${Date.now() - tApi}ms.`);
     loadAppUi(userDataDir);
