@@ -324,6 +324,51 @@ test('POST /api/masters/bulk-deactivate performs soft-delete only across all 6 t
   assert.equal(statusOn.status, 200);
   assert.equal(statusOn.json.updated, 1);
   assert.equal((await pool.query('SELECT is_active FROM categories WHERE id = $1', [catA.id])).rows[0].is_active, true);
+
+  // Scoped dry_run & explicit cascade_children (off by default) strictly within shop_id
+  const dryNoCascade = await apiJson('/api/masters/bulk-activate', {
+    method: 'POST',
+    token: shopA.token,
+    firmId: shopA.firmId,
+    body: { scope: 'COMPANY', scope_id: compA.id, cascade_children: false, dry_run: true },
+  });
+  assert.equal(dryNoCascade.status, 200);
+  assert.equal(dryNoCascade.json.dry_run, true);
+  assert.equal(dryNoCascade.json.affected_counts.companies, 1);
+  assert.equal(dryNoCascade.json.affected_counts.brands, 0);
+  assert.equal(dryNoCascade.json.affected_counts.models, 0);
+  assert.equal(dryNoCascade.json.affected_counts.variants, 0);
+  // Confirm dry_run did NOT mutate
+  assert.equal((await pool.query('SELECT is_active FROM companies WHERE id = $1', [compA.id])).rows[0].is_active, false);
+
+  const dryCascade = await apiJson('/api/masters/bulk-activate', {
+    method: 'POST',
+    token: shopA.token,
+    firmId: shopA.firmId,
+    body: { scope: 'COMPANY', scope_id: compA.id, cascade_children: true, dry_run: true },
+  });
+  assert.equal(dryCascade.status, 200);
+  assert.equal(dryCascade.json.affected_counts.companies, 1);
+  assert.equal(dryCascade.json.affected_counts.brands, 1);
+  assert.equal(dryCascade.json.affected_counts.models, 1);
+  assert.equal(dryCascade.json.affected_counts.variants, 1);
+  assert.equal(dryCascade.json.updated, 4);
+
+  const applyCascade = await apiJson('/api/masters/bulk-activate', {
+    method: 'POST',
+    token: shopA.token,
+    firmId: shopA.firmId,
+    body: { scope: 'COMPANY', scope_id: compA.id, cascade_children: true },
+  });
+  assert.equal(applyCascade.status, 200);
+  assert.equal(applyCascade.json.updated, 4);
+  assert.equal((await pool.query('SELECT is_active FROM cycle_variants WHERE id = $1', [varA.id])).rows[0].is_active, true);
+
+  // GET /api/masters/attributes must NOT auto-reseed default rows after deactivation
+  const attrListRes = await apiJson('/api/masters/attributes', { token: shopA.token, firmId: shopA.firmId });
+  assert.equal(attrListRes.status, 200);
+  assert.equal(attrListRes.json.attributes.length, 1, 'GET /api/masters/attributes must not auto-repopulate defaults');
+  assert.equal(attrListRes.json.attributes[0].is_active, false);
 });
 
 test('Trinity Cycles Excel import parses Pargaon WH & Ludhiana WH, refreshes without duplicates, and isolates shops', async () => {

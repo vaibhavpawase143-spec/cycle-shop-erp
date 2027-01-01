@@ -701,13 +701,215 @@ const MASTER_ENTITY_TABLE_MAP = {
 
 /**
  * Bulk soft-delete (deactivate) or restore master records for a single shop.
+ * Supports target scope: SELECTED (default), COMPANY, BRAND, CATEGORY, MODEL, VARIANT.
+ * Optional explicit cascadeChildren=true propagates to child brands/models/variants.
+ * dryRun=true returns exact affected counts without mutating any rows.
  * NEVER executes hard DELETE queries so stock, invoices, and FK history stay intact.
  */
 async function bulkDeactivateMastersWithClient(
   client,
   shopId,
-  { entityType, ids, isActive = false }
+  {
+    entityType,
+    ids,
+    isActive = false,
+    scope = 'SELECTED',
+    scopeId = null,
+    cascadeChildren = false,
+    dryRun = false,
+  }
 ) {
+  const nextActive = Boolean(isActive);
+  const normScope = String(scope || 'SELECTED').trim().toUpperCase();
+  const allowedScopes = new Set(['SELECTED', 'COMPANY', 'BRAND', 'CATEGORY', 'MODEL', 'VARIANT']);
+  if (!allowedScopes.has(normScope)) {
+    const err = new Error('Invalid scope. Must be one of: SELECTED, COMPANY, BRAND, CATEGORY, MODEL, VARIANT');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  // Non-SELECTED scope-based soft delete / restore
+  if (normScope !== 'SELECTED') {
+    const cleanScopeId = String(scopeId || '').trim();
+    if (!UUID_REGEX.test(cleanScopeId)) {
+      const err = new Error('A valid scope_id UUID is required for scope-based bulk updates');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const targets = {
+      companies: [],
+      brands: [],
+      cycle_models: [],
+      cycle_variants: [],
+      categories: [],
+    };
+
+    if (normScope === 'COMPANY') {
+      const compRes = await client.query(
+        `SELECT id FROM companies WHERE shop_id = $1 AND id = $2::uuid`,
+        [shopId, cleanScopeId]
+      );
+      if (compRes.rows.length > 0) {
+        targets.companies.push(cleanScopeId);
+        if (cascadeChildren) {
+          const bRes = await client.query(
+            `SELECT id FROM brands WHERE shop_id = $1 AND company_id = $2::uuid`,
+            [shopId, cleanScopeId]
+          );
+          const brandIds = bRes.rows.map((r) => r.id);
+          targets.brands.push(...brandIds);
+          const mRes = await client.query(
+            `SELECT id FROM cycle_models
+             WHERE shop_id = $1 AND (company_id = $2::uuid OR ($3::uuid[] IS NOT NULL AND brand_id = ANY($3::uuid[])))`,
+            [shopId, cleanScopeId, brandIds.length > 0 ? brandIds : null]
+          );
+          const modelIds = mRes.rows.map((r) => r.id);
+          targets.cycle_models.push(...modelIds);
+          if (modelIds.length > 0) {
+            const vRes = await client.query(
+              `SELECT id FROM cycle_variants WHERE shop_id = $1 AND model_id = ANY($2::uuid[])`,
+              [shopId, modelIds]
+            );
+            targets.cycle_variants.push(...vRes.rows.map((r) => r.id));
+          }
+        }
+      }
+    } else if (normScope === 'BRAND') {
+      const brRes = await client.query(
+        `SELECT id FROM brands WHERE shop_id = $1 AND id = $2::uuid`,
+        [shopId, cleanScopeId]
+      );
+      if (brRes.rows.length > 0) {
+        targets.brands.push(cleanScopeId);
+        if (cascadeChildren) {
+          const mRes = await client.query(
+            `SELECT id FROM cycle_models WHERE shop_id = $1 AND brand_id = $2::uuid`,
+            [shopId, cleanScopeId]
+          );
+          const modelIds = mRes.rows.map((r) => r.id);
+          targets.cycle_models.push(...modelIds);
+          if (modelIds.length > 0) {
+            const vRes = await client.query(
+              `SELECT id FROM cycle_variants WHERE shop_id = $1 AND model_id = ANY($2::uuid[])`,
+              [shopId, modelIds]
+            );
+            targets.cycle_variants.push(...vRes.rows.map((r) => r.id));
+          }
+        }
+      }
+    } else if (normScope === 'CATEGORY') {
+      const cRes = await client.query(
+        `SELECT id FROM categories WHERE shop_id = $1 AND id = $2::uuid`,
+        [shopId, cleanScopeId]
+      );
+      if (cRes.rows.length > 0) {
+        targets.categories.push(cleanScopeId);
+        if (cascadeChildren) {
+          const mRes = await client.query(
+            `SELECT id FROM cycle_models WHERE shop_id = $1 AND category_id = $2::uuid`,
+            [shopId, cleanScopeId]
+          );
+          const modelIds = mRes.rows.map((r) => r.id);
+          targets.cycle_models.push(...modelIds);
+          if (modelIds.length > 0) {
+            const vRes = await client.query(
+              `SELECT id FROM cycle_variants WHERE shop_id = $1 AND model_id = ANY($2::uuid[])`,
+              [shopId, modelIds]
+            );
+            targets.cycle_variants.push(...vRes.rows.map((r) => r.id));
+          }
+        }
+      }
+    } else if (normScope === 'MODEL') {
+      const mRes = await client.query(
+        `SELECT id FROM cycle_models WHERE shop_id = $1 AND id = $2::uuid`,
+        [shopId, cleanScopeId]
+      );
+      if (mRes.rows.length > 0) {
+        targets.cycle_models.push(cleanScopeId);
+        if (cascadeChildren) {
+          const vRes = await client.query(
+            `SELECT id FROM cycle_variants WHERE shop_id = $1 AND model_id = $2::uuid`,
+            [shopId, cleanScopeId]
+          );
+          targets.cycle_variants.push(...vRes.rows.map((r) => r.id));
+        }
+      }
+    } else if (normScope === 'VARIANT') {
+      const vRes = await client.query(
+        `SELECT id FROM cycle_variants WHERE shop_id = $1 AND id = $2::uuid`,
+        [shopId, cleanScopeId]
+      );
+      if (vRes.rows.length > 0) {
+        targets.cycle_variants.push(cleanScopeId);
+      }
+    }
+
+    const affectedCounts = {
+      companies: 0,
+      categories: 0,
+      brands: 0,
+      models: 0,
+      variants: 0,
+    };
+    const countKeyMap = {
+      companies: 'companies',
+      categories: 'categories',
+      brands: 'brands',
+      cycle_models: 'models',
+      cycle_variants: 'variants',
+    };
+
+    let totalUpdated = 0;
+    let totalMatched = 0;
+    const updatedIds = [];
+
+    for (const [table, tIds] of Object.entries(targets)) {
+      if (tIds.length === 0) continue;
+      const uniq = Array.from(new Set(tIds));
+      totalMatched += uniq.length;
+      if (dryRun) {
+        const cntRes = await client.query(
+          `SELECT COUNT(*)::int AS cnt FROM ${table}
+           WHERE shop_id = $1 AND id = ANY($2::uuid[]) AND is_active IS DISTINCT FROM $3`,
+          [shopId, uniq, nextActive]
+        );
+        const cnt = cntRes.rows[0]?.cnt || 0;
+        affectedCounts[countKeyMap[table]] = cnt;
+        totalUpdated += cnt;
+      } else {
+        const updRes = await client.query(
+          `UPDATE ${table}
+           SET is_active = $1, updated_at = NOW()
+           WHERE shop_id = $2 AND id = ANY($3::uuid[]) AND is_active IS DISTINCT FROM $1
+           RETURNING *`,
+          [nextActive, shopId, uniq]
+        );
+        for (const row of updRes.rows) {
+          await enqueueSync(client, shopId, table, row.id, 'UPDATE', row);
+          updatedIds.push(row.id);
+        }
+        affectedCounts[countKeyMap[table]] = updRes.rows.length;
+        totalUpdated += updRes.rows.length;
+      }
+    }
+
+    const skipped = totalMatched === 0 ? 1 : Math.max(0, totalMatched - totalUpdated);
+    return {
+      scope: normScope,
+      scope_id: cleanScopeId,
+      cascade_children: Boolean(cascadeChildren),
+      dry_run: Boolean(dryRun),
+      updated: totalUpdated,
+      deactivated: nextActive ? 0 : totalUpdated,
+      restored: nextActive ? totalUpdated : 0,
+      skipped,
+      affected_counts: affectedCounts,
+      updated_ids: updatedIds,
+    };
+  }
+
   const key = String(entityType || '').trim().toLowerCase();
   const table = MASTER_ENTITY_TABLE_MAP[key];
   if (!table) {
@@ -734,12 +936,31 @@ async function bulkDeactivateMastersWithClient(
   }
 
   if (validIds.length === 0) {
-    return isActive
-      ? { restored: 0, deactivated: 0, skipped, updated_ids: [] }
-      : { deactivated: 0, skipped, updated_ids: [] };
+    return nextActive
+      ? { scope: 'SELECTED', dry_run: Boolean(dryRun), updated: 0, restored: 0, deactivated: 0, skipped, updated_ids: [] }
+      : { scope: 'SELECTED', dry_run: Boolean(dryRun), updated: 0, deactivated: 0, skipped, updated_ids: [] };
   }
 
-  const nextActive = Boolean(isActive);
+  if (dryRun) {
+    const cntRes = await client.query(
+      `SELECT COUNT(*)::int AS cnt FROM ${table}
+       WHERE shop_id = $1 AND id = ANY($2::uuid[]) AND is_active IS DISTINCT FROM $3`,
+      [shopId, validIds, nextActive]
+    );
+    const cnt = cntRes.rows[0]?.cnt || 0;
+    skipped += Math.max(0, validIds.length - cnt);
+    return {
+      scope: 'SELECTED',
+      dry_run: true,
+      updated: cnt,
+      deactivated: nextActive ? 0 : cnt,
+      restored: nextActive ? cnt : 0,
+      skipped,
+      affected_counts: { [key]: cnt },
+      updated_ids: [],
+    };
+  }
+
   const res = await client.query(
     `UPDATE ${table}
      SET is_active = $1, updated_at = NOW()
@@ -759,6 +980,7 @@ async function bulkDeactivateMastersWithClient(
 
   return nextActive
     ? {
+        scope: 'SELECTED',
         updated: updatedCount,
         restored: updatedCount,
         deactivated: 0,
@@ -766,6 +988,7 @@ async function bulkDeactivateMastersWithClient(
         updated_ids: res.rows.map((r) => r.id),
       }
     : {
+        scope: 'SELECTED',
         updated: updatedCount,
         deactivated: updatedCount,
         skipped,

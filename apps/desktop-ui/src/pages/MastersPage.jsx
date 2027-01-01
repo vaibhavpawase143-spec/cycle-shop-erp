@@ -18,7 +18,6 @@ import * as XLSX from 'xlsx';
 import AppShell from '../components/AppShell';
 import BulkImportWizardModal from '../components/BulkImportWizardModal';
 import CreatableSelectField from '../components/masters/CreatableSelectField';
-import TrinityImportModal from '../components/masters/TrinityImportModal';
 import apiClient from '../api/client';
 import { useAutoRefresh } from '../utils/dataSync';
 import { sanitizeNumericInput } from '../utils/numericInput';
@@ -64,11 +63,15 @@ function MastersContent() {
   const tr = (value) => remainingText(s, value);
   const [activeTab, setActiveTab] = useState('categories');
   const [excelImportOpen, setExcelImportOpen] = useState(false);
-  const [trinityModalOpen, setTrinityModalOpen] = useState(false);
   const [statusFilter, setStatusFilter] = useState('ACTIVE');
   const [selectedIds, setSelectedIds] = useState(() => new Set());
   const [bulkModalOpen, setBulkModalOpen] = useState(false);
   const [bulkActionMode, setBulkActionMode] = useState('DEACTIVATE');
+  const [bulkScope, setBulkScope] = useState('SELECTED');
+  const [bulkScopeId, setBulkScopeId] = useState('');
+  const [bulkCascade, setBulkCascade] = useState(false);
+  const [bulkPreview, setBulkPreview] = useState(null);
+  const [bulkPreviewLoading, setBulkPreviewLoading] = useState(false);
   const [bulkSaving, setBulkSaving] = useState(false);
   const [feedback, setFeedback] = useState({ type: '', text: '' });
 
@@ -605,21 +608,69 @@ function MastersContent() {
     });
   }
 
+  function getScopeOptions(scope) {
+    if (scope === 'COMPANY') return companies.map((c) => ({ id: c.id, label: c.name }));
+    if (scope === 'BRAND') return brands.map((b) => ({ id: b.id, label: `${b.name}${b.company_name ? ` (${b.company_name})` : ''}` }));
+    if (scope === 'CATEGORY') return categories.map((c) => ({ id: c.id, label: c.name }));
+    if (scope === 'MODEL') return models.map((m) => ({ id: m.id, label: `${m.brand_name ? `${m.brand_name} ` : ''}${m.name}` }));
+    if (scope === 'VARIANT') return variants.map((v) => ({ id: v.id, label: `${v.model_name || ''} ${v.size || ''} ${v.color || ''} [${v.sku_code || ''}]`.trim() }));
+    return [];
+  }
+
   function openBulkModal(mode) {
     setBulkActionMode(mode);
+    setBulkScope('SELECTED');
+    setBulkScopeId('');
+    setBulkCascade(false);
+    setBulkPreview(null);
     setBulkModalOpen(true);
   }
 
+  useEffect(() => {
+    if (!bulkModalOpen) return;
+    if (bulkScope !== 'SELECTED' && !bulkScopeId) {
+      setBulkPreview(null);
+      return;
+    }
+    let cancelled = false;
+    setBulkPreviewLoading(true);
+    const isActivate = bulkActionMode === 'RESTORE';
+    apiClient
+      .post(isActivate ? '/masters/bulk-activate' : '/masters/bulk-deactivate', {
+        entity_type: activeTab,
+        ids: bulkScope === 'SELECTED' ? Array.from(selectedIds) : [],
+        scope: bulkScope,
+        scope_id: bulkScope === 'SELECTED' ? null : bulkScopeId,
+        cascade_children: bulkScope === 'SELECTED' ? false : bulkCascade,
+        dry_run: true,
+      })
+      .then(({ data }) => {
+        if (!cancelled) setBulkPreview(data);
+      })
+      .catch(() => {
+        if (!cancelled) setBulkPreview(null);
+      })
+      .finally(() => {
+        if (!cancelled) setBulkPreviewLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [bulkModalOpen, bulkActionMode, bulkScope, bulkScopeId, bulkCascade, activeTab, selectedIds]);
+
   async function handleConfirmBulkAction() {
-    const ids = Array.from(selectedIds);
-    if (ids.length === 0) return;
+    if (bulkScope === 'SELECTED' && selectedIds.size === 0) return;
+    if (bulkScope !== 'SELECTED' && !bulkScopeId) return;
     setBulkSaving(true);
     const isActivate = bulkActionMode === 'RESTORE';
     try {
       const endpoint = isActivate ? '/masters/bulk-activate' : '/masters/bulk-deactivate';
       const { data } = await apiClient.post(endpoint, {
         entity_type: activeTab,
-        ids,
+        ids: bulkScope === 'SELECTED' ? Array.from(selectedIds) : [],
+        scope: bulkScope,
+        scope_id: bulkScope === 'SELECTED' ? null : bulkScopeId,
+        cascade_children: bulkScope === 'SELECTED' ? false : bulkCascade,
       });
       await loadAllMasters();
       setSelectedIds(new Set());
@@ -677,14 +728,6 @@ function MastersContent() {
           >
             <Download className="w-4 h-4" />
             Download 7-Column Master CSV
-          </button>
-          <button
-            type="button"
-            onClick={() => setTrinityModalOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 cursor-pointer"
-          >
-            <FileSpreadsheet className="w-4 h-4" />
-            Trinity Excel Import
           </button>
           <button
             type="button"
@@ -2131,76 +2174,157 @@ function MastersContent() {
         title="Masters Catalog Bulk Import (Excel)"
         onImported={loadAllMasters}
       />
-      <TrinityImportModal
-        isOpen={trinityModalOpen}
-        onClose={() => setTrinityModalOpen(false)}
-        onImported={async (data) => {
-          await loadAllMasters();
-          notify(
-            'success',
-            `Trinity Cycles imported: ${data?.counts?.created || 0} created, ${data?.counts?.updated || 0} updated, ${data?.counts?.skipped || 0} skipped.`
-          );
-        }}
-      />
-      {bulkModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white shadow-2xl border border-slate-200 p-6 space-y-4">
-            <div className="flex items-start gap-3">
-              <div
-                className={`rounded-lg p-2 ${
-                  bulkActionMode === 'RESTORE'
-                    ? 'bg-emerald-50 text-emerald-700'
-                    : 'bg-red-50 text-red-700'
-                }`}
-              >
-                {bulkActionMode === 'RESTORE' ? (
-                  <RotateCcw className="w-5 h-5" />
-                ) : (
-                  <AlertCircle className="w-5 h-5" />
+      {bulkModalOpen && (() => {
+        const scopeOpts = getScopeOptions(bulkScope);
+        const canCascade = ['COMPANY', 'BRAND', 'CATEGORY', 'MODEL'].includes(bulkScope);
+        const affectedTotal = bulkPreview ? bulkPreview.updated : (bulkScope === 'SELECTED' ? selectedIds.size : 0);
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+            <div className="w-full max-w-lg rounded-2xl bg-white shadow-2xl border border-slate-200 p-6 space-y-4">
+              <div className="flex items-start gap-3">
+                <div
+                  className={`rounded-lg p-2 ${
+                    bulkActionMode === 'RESTORE'
+                      ? 'bg-emerald-50 text-emerald-700'
+                      : 'bg-red-50 text-red-700'
+                  }`}
+                >
+                  {bulkActionMode === 'RESTORE' ? (
+                    <RotateCcw className="w-5 h-5" />
+                  ) : (
+                    <AlertCircle className="w-5 h-5" />
+                  )}
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    {bulkActionMode === 'RESTORE'
+                      ? 'Bulk Activate Master Records'
+                      : 'Bulk Deactivate Master Records'}
+                  </h3>
+                  <p className="mt-1 text-xs text-slate-600 leading-relaxed">
+                    {bulkActionMode === 'RESTORE'
+                      ? 'Selected records will be marked active (is_active = true) strictly within your shop.'
+                      : 'Records will be soft-deleted (is_active = false) strictly within your shop — NO hard DELETE. Existing stock, invoices, and other shops/firms stay safe.'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Target Scope</label>
+                  <select
+                    value={bulkScope}
+                    onChange={(e) => {
+                      setBulkScope(e.target.value);
+                      setBulkScopeId('');
+                      setBulkCascade(false);
+                    }}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium"
+                  >
+                    <option value="SELECTED">
+                      Selected rows only ({selectedIds.size} in {tr(TABS.find((t) => t.id === activeTab)?.label || activeTab)})
+                    </option>
+                    <option value="COMPANY">Company</option>
+                    <option value="BRAND">Brand</option>
+                    <option value="CATEGORY">Category</option>
+                    <option value="MODEL">Model</option>
+                    <option value="VARIANT">Variant</option>
+                  </select>
+                </div>
+
+                {bulkScope !== 'SELECTED' && (
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Select {bulkScope.charAt(0) + bulkScope.slice(1).toLowerCase()}
+                    </label>
+                    <select
+                      value={bulkScopeId}
+                      onChange={(e) => setBulkScopeId(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                    >
+                      <option value="">-- Choose target --</option>
+                      {scopeOpts.map((o) => (
+                        <option key={o.id} value={o.id}>{o.label}</option>
+                      ))}
+                    </select>
+                  </div>
                 )}
+
+                {canCascade && (
+                  <label className="flex items-start gap-2 cursor-pointer select-none pt-1">
+                    <input
+                      type="checkbox"
+                      checked={bulkCascade}
+                      onChange={(e) => setBulkCascade(e.target.checked)}
+                      className="mt-0.5 rounded border-slate-300 text-[#0F3D91] focus:ring-[#0F3D91]"
+                    />
+                    <span className="text-slate-700">
+                      <span className="font-semibold">Also cascade to child models &amp; variants</span>
+                      <span className="block text-[11px] text-slate-500">
+                        Optional (off by default). Updates child brands/models/variants inside your shop only.
+                      </span>
+                    </span>
+                  </label>
+                )}
+
+                <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-[11px] text-slate-700">
+                  {bulkPreviewLoading ? (
+                    <span>Calculating exact affected count...</span>
+                  ) : bulkScope !== 'SELECTED' && !bulkScopeId ? (
+                    <span>Select a target to preview exact affected counts.</span>
+                  ) : (
+                    <div className="space-y-0.5">
+                      <p className="font-bold text-slate-900">
+                        Affected records to {bulkActionMode === 'RESTORE' ? 'activate' : 'deactivate'}: {affectedTotal}
+                      </p>
+                      {bulkPreview?.affected_counts && (
+                        <p className="text-slate-500">
+                          {Object.entries(bulkPreview.affected_counts)
+                            .filter(([, cnt]) => cnt > 0)
+                            .map(([k, cnt]) => `${k}: ${cnt}`)
+                            .join(' • ') || 'No matching rows need status change.'}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
-              <div>
-                <h3 className="text-base font-bold text-slate-900">
-                  {bulkActionMode === 'RESTORE'
-                    ? `Activate ${selectedIds.size} Selected Record(s)?`
-                    : `Deactivate ${selectedIds.size} Selected Record(s)?`}
-                </h3>
-                <p className="mt-1 text-xs text-slate-600 leading-relaxed">
-                  {bulkActionMode === 'RESTORE'
-                    ? `Selected records in ${tr(TABS.find((t) => t.id === activeTab)?.label || activeTab)} will be marked active (is_active = true) again.`
-                    : `Records in ${tr(TABS.find((t) => t.id === activeTab)?.label || activeTab)} will be soft-deleted (is_active = false) so existing stock, invoices, and other shops/firms remain completely safe. You can restore them anytime using the "Inactive" or "All" filter.`}
-                </p>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={bulkSaving}
+                  onClick={() => setBulkModalOpen(false)}
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    bulkSaving ||
+                    bulkPreviewLoading ||
+                    (bulkScope === 'SELECTED' && selectedIds.size === 0) ||
+                    (bulkScope !== 'SELECTED' && !bulkScopeId)
+                  }
+                  onClick={handleConfirmBulkAction}
+                  className={`rounded-lg px-4 py-2 text-xs font-semibold text-white cursor-pointer disabled:opacity-60 ${
+                    bulkActionMode === 'RESTORE'
+                      ? 'bg-emerald-600 hover:bg-emerald-700'
+                      : 'bg-red-600 hover:bg-red-700'
+                  }`}
+                >
+                  {bulkSaving
+                    ? 'Processing...'
+                    : bulkActionMode === 'RESTORE'
+                      ? `Activate (${affectedTotal})`
+                      : `Deactivate (${affectedTotal})`}
+                </button>
               </div>
-            </div>
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <button
-                type="button"
-                disabled={bulkSaving}
-                onClick={() => setBulkModalOpen(false)}
-                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={bulkSaving}
-                onClick={handleConfirmBulkAction}
-                className={`rounded-lg px-4 py-2 text-xs font-semibold text-white cursor-pointer disabled:opacity-60 ${
-                  bulkActionMode === 'RESTORE'
-                    ? 'bg-emerald-600 hover:bg-emerald-700'
-                    : 'bg-red-600 hover:bg-red-700'
-                }`}
-              >
-                {bulkSaving
-                  ? 'Processing...'
-                  : bulkActionMode === 'RESTORE'
-                    ? `Activate (${selectedIds.size})`
-                    : `Deactivate (${selectedIds.size})`}
-              </button>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 }
