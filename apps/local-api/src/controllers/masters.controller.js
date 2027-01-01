@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const ExcelJS = require('exceljs');
 const { withShopRls } = require('../middleware/authRls');
 const {
   STANDARD_ATTRIBUTES_BY_TYPE,
@@ -9,6 +10,10 @@ const {
   seedMasterDefaultsWithClient,
   importMasterCsvWithClient,
   validateMasterCsvWithClient,
+  bulkDeactivateMastersWithClient,
+  extractTrinityRowsFromWorkbook,
+  validateTrinityImportWithClient,
+  importTrinityWithClient,
 } = require('../services/masters.service');
 
 async function seedDefaults(req, res) {
@@ -728,7 +733,12 @@ async function listVariants(req, res) {
                 b.name AS brand_name,
                 COALESCE(co.name, co2.name) AS company_name,
                 c.name AS category_name,
-                COALESCE(st.available_stock, 0)::int AS available_stock
+                COALESCE(st.available_stock, 0)::int AS available_stock,
+                NULLIF(m.specs_json->'trinity_pricing'->COALESCE(v.sku_code, v.sku)->>'bdp', '')::numeric AS bdp,
+                NULLIF(m.specs_json->'trinity_pricing'->COALESCE(v.sku_code, v.sku)->>'purchase_rate', '')::numeric AS purchase_rate,
+                m.specs_json->'trinity_pricing'->COALESCE(v.sku_code, v.sku)->>'scheme' AS trinity_scheme,
+                m.specs_json->'trinity_pricing'->COALESCE(v.sku_code, v.sku)->>'november_scheme' AS trinity_november_scheme,
+                m.specs_json->'trinity_pricing'->COALESCE(v.sku_code, v.sku)->>'warehouse' AS trinity_warehouse
          FROM cycle_variants v
          JOIN cycle_models m ON m.id = v.model_id
          JOIN brands b ON b.id = m.brand_id
@@ -1082,10 +1092,105 @@ async function softDeleteAttribute(req, res) {
   return updateAttribute(req, res);
 }
 
+async function bulkDeactivate(req, res) {
+  const { shop_id: shopId } = req.user;
+  const { entity_type: entityType, ids, is_active: isActive = false } = req.body || {};
+  try {
+    const result = await withShopRls(shopId, async (client) =>
+      bulkDeactivateMastersWithClient(client, shopId, {
+        entityType,
+        ids,
+        isActive: Boolean(isActive),
+      })
+    );
+    return res.json(result);
+  } catch (err) {
+    if (err.statusCode) return res.status(err.statusCode).json({ error: err.message });
+    console.error('bulkDeactivate error:', err);
+    return res.status(500).json({ error: 'Failed to bulk update master records' });
+  }
+}
+
+async function bulkActivate(req, res) {
+  req.body = { ...(req.body || {}), is_active: true };
+  return bulkDeactivate(req, res);
+}
+
+async function bulkStatus(req, res) {
+  const { is_active: isActive } = req.body || {};
+  if (typeof isActive !== 'boolean') {
+    return res.status(400).json({ error: 'is_active boolean is required' });
+  }
+  return bulkDeactivate(req, res);
+}
+
+async function resolveTrinityRowsFromReq(req) {
+  if (req.file && req.file.buffer) {
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(req.file.buffer);
+    return extractTrinityRowsFromWorkbook(wb);
+  }
+  const { rows = null, file_base64: fileBase64 = '' } = req.body || {};
+  if (Array.isArray(rows)) {
+    return { rows, sheets_scanned: [] };
+  }
+  if (fileBase64) {
+    const buf = Buffer.from(String(fileBase64).replace(/^data:[^;]+;base64,/, ''), 'base64');
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(buf);
+    return extractTrinityRowsFromWorkbook(wb);
+  }
+  const err = new Error('Upload an Excel (.xlsx) file or provide parsed rows.');
+  err.statusCode = 400;
+  throw err;
+}
+
+async function validateTrinityImport(req, res) {
+  const { shop_id: shopId } = req.user;
+  try {
+    const { rows, sheets_scanned: sheetsScanned } = await resolveTrinityRowsFromReq(req);
+    const summary = await withShopRls(shopId, async (client) =>
+      validateTrinityImportWithClient(client, shopId, { rows })
+    );
+    return res.json({ ...summary, sheets_scanned: sheetsScanned });
+  } catch (err) {
+    if (err.statusCode) return res.status(err.statusCode).json({ error: err.message });
+    console.error('validateTrinityImport error:', err);
+    return res.status(500).json({ error: 'Failed to validate Trinity Excel file' });
+  }
+}
+
+async function importTrinity(req, res) {
+  const { shop_id: shopId } = req.user;
+  try {
+    const { rows, sheets_scanned: sheetsScanned } = await resolveTrinityRowsFromReq(req);
+    const summary = await withShopRls(shopId, async (client) =>
+      importTrinityWithClient(client, shopId, {
+        rows,
+        companyName: req.body?.company_name || 'Trinity Cycles',
+      })
+    );
+    return res.status(201).json({
+      message: 'Trinity Cycles stock list imported successfully.',
+      sheets_scanned: sheetsScanned,
+      ...summary,
+    });
+  } catch (err) {
+    if (err.statusCode) return res.status(err.statusCode).json({ error: err.message });
+    console.error('importTrinity error:', err);
+    return res.status(500).json({ error: 'Failed to import Trinity Excel file' });
+  }
+}
+
 module.exports = {
   seedDefaults,
   importCsv,
   validateCsv,
+  bulkDeactivate,
+  bulkActivate,
+  bulkStatus,
+  validateTrinityImport,
+  importTrinity,
   listCategories,
   createCategory,
   updateCategory,
