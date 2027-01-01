@@ -5,7 +5,7 @@ import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { getCachedCounts, listCachedUnits } from '../../src/db/sqlite';
-import { onSyncComplete, runFullSync } from '../../src/sync/syncEngine';
+import { onSyncComplete, runAutoSyncIfStale, runFullSync } from '../../src/sync/syncEngine';
 import { setScanCallback } from '../../src/utils/scanBus';
 import { showToast } from '../../src/components/Toast';
 import ModuleSwitch from '../../src/components/ModuleSwitch';
@@ -51,18 +51,27 @@ export default function EmployeeStockCheckScreen() {
       const unsub = onSyncComplete(() => {
         if (active) loadUnits();
       });
-      getCachedCounts()
-        .then((c) => {
-          if (active && c.units === 0) {
-            runFullSync().catch(() => {});
-          }
-        })
-        .catch(() => {});
       return () => {
         active = false;
         unsub();
       };
     }, [loadUnits])
+  );
+
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      getCachedCounts()
+        .then((c) => {
+          if (active && c.units === 0) {
+            runAutoSyncIfStale(25000).catch(() => {});
+          }
+        })
+        .catch(() => {});
+      return () => {
+        active = false;
+      };
+    }, [])
   );
 
   const handleScan = () => {

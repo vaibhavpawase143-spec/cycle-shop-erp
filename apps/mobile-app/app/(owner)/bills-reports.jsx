@@ -27,7 +27,7 @@ import {
   listCachedVariants,
 } from '../../src/db/sqlite';
 import BillPreviewModal from '../../src/printing/BillPreviewModal';
-import { onSyncComplete, runFullSync } from '../../src/sync/syncEngine';
+import { onSyncComplete, runAutoSyncIfStale, runFullSync } from '../../src/sync/syncEngine';
 import { getAuthSession } from '../../src/storage/secure';
 import PeriodSelector from '../../src/components/PeriodSelector';
 import StatusBadge from '../../src/components/StatusBadge';
@@ -133,7 +133,7 @@ export default function BillsReportsScreen() {
       });
       getCachedCounts()
         .then((c) => {
-          if (active && c.invoices === 0) runFullSync().catch(() => {});
+          if (active && c.invoices === 0) runAutoSyncIfStale(25000).catch(() => {});
         })
         .catch(() => {});
       return () => {

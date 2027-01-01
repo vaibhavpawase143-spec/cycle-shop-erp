@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, AppState, Platform, View } from 'react-native';
-import { Stack, useRouter } from 'expo-router';
+import { Stack, usePathname, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { useFonts } from 'expo-font';
@@ -14,75 +14,111 @@ import {
   getPairingConfig,
 } from '../src/storage/secure';
 import { setApiBaseUrl, setOnDeviceRevokedHandler } from '../src/api/client';
-import { runFullSync } from '../src/sync/syncEngine';
+import { runAutoSyncIfStale } from '../src/sync/syncEngine';
 import { I18nProvider } from '../src/i18n/labels';
 import { ToastHost } from '../src/components/Toast';
 import { COLORS } from '../src/theme';
 
 export default function RootLayout() {
   const router = useRouter();
+  const pathname = usePathname();
+  const pathnameRef = useRef(pathname);
+  const appStateRef = useRef(AppState.currentState);
+  const revokedPromptOpenRef = useRef(false);
   const [ready, setReady] = useState(false);
   const [fontsLoaded, fontError] = useFonts({
     ...Ionicons.font,
   });
 
   useEffect(() => {
+    pathnameRef.current = pathname;
+  }, [pathname]);
+
+  useEffect(() => {
+    let mounted = true;
     (async () => {
       try {
         await initDatabase();
+      } catch {
+        // Keep app usable even if initial SQLite WAL pragma fails on a restricted ROM
+      }
+      try {
         const pairing = await getPairingConfig();
         if (pairing?.activeUrl || pairing?.lanUrl || pairing?.vpsUrl) {
           setApiBaseUrl(pairing.activeUrl || pairing.lanUrl || pairing.vpsUrl);
         }
+      } catch {
+        // ignore secure store read error on boot
       } finally {
-        setReady(true);
+        if (mounted) setReady(true);
       }
     })();
 
     setOnDeviceRevokedHandler(async (message) => {
-      const pending = await getPendingSyncCount().catch(() => 0);
-      await clearAuthSession();
-      await clearOfflinePin();
-      const pendingNote =
-        pending > 0
-          ? `\n\nYour ${pending} unsynced item(s) remain safely preserved in local storage until you re-pair.`
-          : '';
-      Alert.alert(
-        'Device Revoked',
-        `${message || 'This device was revoked by the Shop Owner.'}${pendingNote}`,
-        [{ text: 'Re-pair Device', onPress: () => router.replace('/pairing') }]
-      );
-      router.replace('/pairing');
+      if (revokedPromptOpenRef.current) return;
+      revokedPromptOpenRef.current = true;
+      try {
+        const pending = await getPendingSyncCount().catch(() => 0);
+        await clearAuthSession();
+        await clearOfflinePin();
+        const pendingNote =
+          pending > 0
+            ? `\n\nYour ${pending} unsynced item(s) remain safely preserved in local storage until you re-pair.`
+            : '';
+        if (pathnameRef.current !== '/pairing') {
+          router.replace('/pairing');
+        }
+        Alert.alert(
+          'Device Revoked',
+          `${message || 'This device was revoked by the Shop Owner.'}${pendingNote}`,
+          [
+            {
+              text: 'Re-pair Device',
+              onPress: () => {
+                revokedPromptOpenRef.current = false;
+                if (pathnameRef.current !== '/pairing') {
+                  router.replace('/pairing');
+                }
+              },
+            },
+          ],
+          {
+            cancelable: false,
+          }
+        );
+      } catch {
+        revokedPromptOpenRef.current = false;
+      }
     });
 
     const sub = AppState.addEventListener('change', async (nextState) => {
-      if (nextState === 'active') {
+      const prevState = appStateRef.current;
+      appStateRef.current = nextState;
+      // Only auto-sync when returning from real background (not Alert/keyboard/permission inactive->active flickers)
+      if (prevState === 'background' && nextState === 'active') {
         const sess = await getAuthSession();
         if (sess?.token) {
-          runFullSync().catch(() => {});
+          runAutoSyncIfStale(20000).catch(() => {});
         }
       }
     });
 
     return () => {
+      mounted = false;
       setOnDeviceRevokedHandler(null);
       sub.remove();
     };
   }, [router]);
 
-  if (!ready || (!fontsLoaded && !fontError)) {
-    return (
-      <SafeAreaProvider>
+  const innerContent =
+    !ready || (!fontsLoaded && !fontError) ? (
+      <>
         <StatusBar style="light" />
         <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: COLORS.navy }}>
           <ActivityIndicator size="large" color={COLORS.tealBright} />
         </View>
-      </SafeAreaProvider>
-    );
-  }
-
-  const content = (
-    <SafeAreaProvider>
+      </>
+    ) : (
       <I18nProvider>
         <StatusBar style="light" />
         <Stack
@@ -92,13 +128,22 @@ export default function RootLayout() {
             headerTitleStyle: { fontWeight: '700', fontSize: 17 },
             headerShadowVisible: false,
             headerBackTitleVisible: false,
-            animation: 'slide_from_right',
+            animation: 'fade',
             contentStyle: { backgroundColor: COLORS.canvas },
           }}
         >
-          <Stack.Screen name="index" options={{ headerShown: false }} />
-          <Stack.Screen name="pairing" options={{ title: 'Pair with CyclePro Desktop' }} />
-          <Stack.Screen name="login" options={{ title: 'CyclePro Login', headerShown: false }} />
+          <Stack.Screen
+            name="index"
+            options={{ headerShown: false, animation: 'none', contentStyle: { backgroundColor: COLORS.navy } }}
+          />
+          <Stack.Screen
+            name="pairing"
+            options={{ title: 'Pair with CyclePro Desktop', contentStyle: { backgroundColor: COLORS.navy } }}
+          />
+          <Stack.Screen
+            name="login"
+            options={{ title: 'CyclePro Login', headerShown: false, contentStyle: { backgroundColor: COLORS.navy } }}
+          />
           <Stack.Screen name="(owner)" options={{ headerShown: false }} />
           <Stack.Screen name="(employee)" options={{ headerShown: false }} />
           <Stack.Screen name="scanner" options={{ title: 'Scan Cycle QR / Barcode' }} />
@@ -107,8 +152,9 @@ export default function RootLayout() {
         </Stack>
         <ToastHost />
       </I18nProvider>
-    </SafeAreaProvider>
-  );
+    );
+
+  const content = <SafeAreaProvider>{innerContent}</SafeAreaProvider>;
 
   if (Platform.OS === 'web') {
     return (
