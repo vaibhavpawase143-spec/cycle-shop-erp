@@ -90,6 +90,11 @@ export default function TrinityImportModal({ isOpen, onClose, onImported, embedd
   const bodyContent = (
     <>
       <div className="space-y-4">
+        <div className="rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-[11px] text-blue-900">
+          <span className="font-bold">Catalog-only import:</span> Creates or refreshes variants at{' '}
+          <span className="font-semibold">0 PCS Available Stock</span>. It does{' '}
+          <span className="font-semibold">not</span> create <code>cycle_units</code> serial/frame rows in the Frame &amp; E-Cycle Tracker unless entered via GRN, Bulk Add Cycles, or Opening Stock.
+        </div>
         <div className="flex flex-wrap items-center gap-3 rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4">
           <input
             ref={fileInputRef}

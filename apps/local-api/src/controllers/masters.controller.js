@@ -18,8 +18,11 @@ const {
 
 async function seedDefaults(req, res) {
   const { shop_id: shopId } = req.user;
+  const reactivate = Boolean(req.body?.reactivate);
   try {
-    const summary = await withShopRls(shopId, async (client) => seedMasterDefaultsWithClient(client, shopId));
+    const summary = await withShopRls(shopId, async (client) =>
+      seedMasterDefaultsWithClient(client, shopId, { reactivate })
+    );
     return res.json({
       message: 'Standard Pan-India & International cycle catalog presets loaded.',
       ...summary,

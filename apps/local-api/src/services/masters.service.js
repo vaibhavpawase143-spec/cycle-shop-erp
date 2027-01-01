@@ -133,8 +133,9 @@ async function enqueueSync(client, shopId, entityType, entityId, operation, payl
   );
 }
 
-async function ensureDefaultAttributesWithClient(client, shopId) {
+async function ensureDefaultAttributesWithClient(client, shopId, { reactivate = false } = {}) {
   let added = 0;
+  let reactivated = 0;
   for (const [type, val] of DEFAULT_ATTRIBUTES) {
     const res = await client.query(
       `INSERT INTO master_attributes (id, shop_id, attribute_type, value, is_default, is_active, sync_status)
@@ -145,9 +146,18 @@ async function ensureDefaultAttributesWithClient(client, shopId) {
     );
     if (res.rows.length > 0) {
       added += 1;
+    } else if (reactivate) {
+      const upd = await client.query(
+        `UPDATE master_attributes
+         SET is_active = TRUE, updated_at = NOW()
+         WHERE shop_id = $1 AND attribute_type = $2 AND value = $3 AND is_active = FALSE
+         RETURNING id`,
+        [shopId, type, val]
+      );
+      if (upd.rows.length > 0) reactivated += 1;
     }
   }
-  return added;
+  return reactivate ? { added, reactivated } : added;
 }
 
 async function upsertCustomAttributeWithClient(client, shopId, attributeType, rawValue) {
@@ -276,20 +286,28 @@ async function ensureCategoryWithClient(client, shopId, categoryName, descriptio
   return { category: refetch.rows[0] || null, created: false };
 }
 
-async function seedMasterDefaultsWithClient(client, shopId) {
+async function seedMasterDefaultsWithClient(client, shopId, { reactivate = false } = {}) {
   let categoriesAdded = 0;
   let companiesAdded = 0;
   let brandsAdded = 0;
+  let categoriesReactivated = 0;
+  let companiesReactivated = 0;
+  let brandsReactivated = 0;
 
   for (const cat of STANDARD_CATEGORIES) {
-    const { created } = await ensureCategoryWithClient(
+    const { category, created } = await ensureCategoryWithClient(
       client,
       shopId,
       cat.name,
       cat.description,
       cat.is_e_cycle_category
     );
-    if (created) categoriesAdded += 1;
+    if (created) {
+      categoriesAdded += 1;
+    } else if (reactivate && category && category.is_active === false) {
+      await client.query(`UPDATE categories SET is_active = TRUE, updated_at = NOW() WHERE id = $1 AND shop_id = $2`, [category.id, shopId]);
+      categoriesReactivated += 1;
+    }
   }
 
   for (const entry of STANDARD_COMPANIES_AND_BRANDS) {
@@ -299,22 +317,39 @@ async function seedMasterDefaultsWithClient(client, shopId) {
       entry.company,
       entry.region || null
     );
-    if (compCreated) companiesAdded += 1;
+    if (compCreated) {
+      companiesAdded += 1;
+    } else if (reactivate && company && company.is_active === false) {
+      await client.query(`UPDATE companies SET is_active = TRUE, updated_at = NOW() WHERE id = $1 AND shop_id = $2`, [company.id, shopId]);
+      companiesReactivated += 1;
+    }
     if (!company?.id) continue;
 
     for (const brandName of entry.brands) {
-      const { created: brandCreated } = await ensureBrandWithClient(client, shopId, company.id, brandName);
-      if (brandCreated) brandsAdded += 1;
+      const { brand, created: brandCreated } = await ensureBrandWithClient(client, shopId, company.id, brandName);
+      if (brandCreated) {
+        brandsAdded += 1;
+      } else if (reactivate && brand && brand.is_active === false) {
+        await client.query(`UPDATE brands SET is_active = TRUE, updated_at = NOW() WHERE id = $1 AND shop_id = $2`, [brand.id, shopId]);
+        brandsReactivated += 1;
+      }
     }
   }
 
-  const attributesAdded = await ensureDefaultAttributesWithClient(client, shopId);
+  const attrResult = await ensureDefaultAttributesWithClient(client, shopId, { reactivate });
+  const attributesAdded = typeof attrResult === 'object' ? attrResult.added : attrResult;
+  const attributesReactivated = typeof attrResult === 'object' ? attrResult.reactivated : 0;
 
   return {
     categories_added: categoriesAdded,
     companies_added: companiesAdded,
     brands_added: brandsAdded,
     attributes_added: attributesAdded,
+    categories_reactivated: categoriesReactivated,
+    companies_reactivated: companiesReactivated,
+    brands_reactivated: brandsReactivated,
+    attributes_reactivated: attributesReactivated,
+    reactivated_total: categoriesReactivated + companiesReactivated + brandsReactivated + attributesReactivated,
   };
 }
 
@@ -1309,9 +1344,28 @@ async function findExistingTrinityVariant(client, shopId, norm) {
 
 async function validateTrinityImportWithClient(client, shopId, { rows = [] }) {
   if (!Array.isArray(rows) || rows.length === 0) {
-    const err = new Error('No Trinity Cycles rows found in the uploaded file.');
+    const err = new Error('No warehouse stock rows found in the uploaded file.');
     err.statusCode = 400;
     throw err;
+  }
+
+  // Preload shop variants into in-memory maps for fast O(1) lookup across large multi-sheet files
+  const existingVarsRes = await client.query(
+    `SELECT v.id, v.sku, v.sku_code, v.size, v.wheel_size, v.color,
+            m.name AS model_name, b.name AS brand_name
+     FROM cycle_variants v
+     JOIN cycle_models m ON m.id = v.model_id
+     JOIN brands b ON b.id = m.brand_id
+     WHERE v.shop_id = $1`,
+    [shopId]
+  );
+  const bySku = new Map();
+  const byAttr = new Map();
+  for (const v of existingVarsRes.rows) {
+    if (v.sku) bySku.set(String(v.sku).toLowerCase(), v);
+    if (v.sku_code) bySku.set(String(v.sku_code).toLowerCase(), v);
+    const ak = `${String(v.brand_name || '').toLowerCase()}|${String(v.model_name || '').toLowerCase()}|${String(v.size || v.wheel_size || '').toLowerCase()}|${String(v.color || '').toLowerCase()}`;
+    byAttr.set(ak, v);
   }
 
   const counts = { created: 0, updated: 0, skipped: 0, errors: 0 };
@@ -1344,7 +1398,8 @@ async function validateTrinityImportWithClient(client, shopId, { rows = [] }) {
     }
     seenKeys.add(dedupeKey);
 
-    const existing = await findExistingTrinityVariant(client, shopId, norm);
+    const attrKey = `${norm.brand.toLowerCase()}|${norm.model_name.toLowerCase()}|${norm.size.toLowerCase()}|${norm.color.toLowerCase()}`;
+    const existing = (norm.sku && bySku.get(norm.sku.toLowerCase())) || byAttr.get(attrKey) || null;
     if (existing) {
       counts.updated += 1;
       rowResults.push({
@@ -1359,7 +1414,7 @@ async function validateTrinityImportWithClient(client, shopId, { rows = [] }) {
         ...norm,
         action: 'CREATE',
         status: 'CREATE',
-        message: `Ready to create under Trinity Cycles → ${norm.brand}`,
+        message: `Ready to create variant (0 PCS stock) → ${norm.brand}`,
       });
     }
   }
@@ -1389,6 +1444,39 @@ async function importTrinityWithClient(client, shopId, { rows = [], companyName 
   if (company && !company.is_active) {
     await client.query(`UPDATE companies SET is_active = TRUE, updated_at = NOW() WHERE id = $1`, [company.id]);
   }
+
+  // Preload shop masters into in-memory Maps to dramatically reduce per-row DB round-trips
+  const [brandsPre, catsPre, modsPre, varsPre, attrsPre] = await Promise.all([
+    client.query(`SELECT * FROM brands WHERE shop_id = $1 AND company_id = $2`, [shopId, company.id]),
+    client.query(`SELECT * FROM categories WHERE shop_id = $1`, [shopId]),
+    client.query(`SELECT * FROM cycle_models WHERE shop_id = $1`, [shopId]),
+    client.query(
+      `SELECT v.*, m.name AS model_name, b.name AS brand_name
+       FROM cycle_variants v
+       JOIN cycle_models m ON m.id = v.model_id
+       JOIN brands b ON b.id = m.brand_id
+       WHERE v.shop_id = $1`,
+      [shopId]
+    ),
+    client.query(`SELECT id, attribute_type, value, is_active FROM master_attributes WHERE shop_id = $1`, [shopId]),
+  ]);
+
+  const brandCache = new Map(brandsPre.rows.map((b) => [String(b.name).toLowerCase(), b]));
+  const catCache = new Map(catsPre.rows.map((c) => [String(c.name).toLowerCase(), c]));
+  const modCache = new Map(modsPre.rows.map((m) => [`${m.brand_id}|${String(m.name).toLowerCase()}`, m]));
+  const varBySku = new Map();
+  const varByAttr = new Map();
+  for (const v of varsPre.rows) {
+    if (v.sku) varBySku.set(String(v.sku).toLowerCase(), v);
+    if (v.sku_code) varBySku.set(String(v.sku_code).toLowerCase(), v);
+    varByAttr.set(
+      `${String(v.brand_name || '').toLowerCase()}|${String(v.model_name || '').toLowerCase()}|${String(v.size || v.wheel_size || '').toLowerCase()}|${String(v.color || '').toLowerCase()}`,
+      v
+    );
+  }
+  const attrCache = new Set(
+    attrsPre.rows.filter((a) => a.is_active).map((a) => `${a.attribute_type}|${String(a.value).toLowerCase()}`)
+  );
 
   let created = 0;
   let updated = 0;
@@ -1422,34 +1510,47 @@ async function importTrinityWithClient(client, shopId, { rows = [], companyName 
     seenKeys.add(dedupeKey);
 
     try {
-      const { brand } = await ensureBrandWithClient(client, shopId, company.id, norm.brand);
+      const brandKey = norm.brand.toLowerCase();
+      let brand = brandCache.get(brandKey);
+      if (!brand) {
+        const res = await ensureBrandWithClient(client, shopId, company.id, norm.brand);
+        brand = res.brand;
+        if (brand) brandCache.set(brandKey, brand);
+      }
       if (brand && !brand.is_active) {
         await client.query(`UPDATE brands SET is_active = TRUE, updated_at = NOW() WHERE id = $1`, [brand.id]);
+        brand.is_active = true;
       }
-      const { category } = await ensureCategoryWithClient(
-        client,
-        shopId,
-        norm.category,
-        null,
-        norm.is_e_cycle
-      );
+
+      const catKey = norm.category.toLowerCase();
+      let category = catCache.get(catKey);
+      if (!category) {
+        const res = await ensureCategoryWithClient(client, shopId, norm.category, null, norm.is_e_cycle);
+        category = res.category;
+        if (category) catCache.set(catKey, category);
+      }
       if (category && !category.is_active) {
         await client.query(`UPDATE categories SET is_active = TRUE, updated_at = NOW() WHERE id = $1`, [category.id]);
+        category.is_active = true;
       }
 
       const gb = parseGearBrake(norm.gear_brake);
-      await upsertCustomAttributeWithClient(client, shopId, 'WHEEL_SIZE', norm.size);
-      await upsertCustomAttributeWithClient(client, shopId, 'COLOUR', norm.color);
-      await upsertCustomAttributeWithClient(client, shopId, 'GEAR_BRAKE', gb.gear_brake);
+      for (const [aType, aVal] of [
+        ['WHEEL_SIZE', norm.size],
+        ['COLOUR', norm.color],
+        ['GEAR_BRAKE', gb.gear_brake],
+      ]) {
+        if (!aVal) continue;
+        const aKey = `${aType}|${String(aVal).toLowerCase()}`;
+        if (!attrCache.has(aKey)) {
+          await upsertCustomAttributeWithClient(client, shopId, aType, aVal);
+          attrCache.add(aKey);
+        }
+      }
 
-      // Upsert model
-      const existingModRes = await client.query(
-        `SELECT * FROM cycle_models
-         WHERE shop_id = $1 AND brand_id = $2 AND LOWER(name) = LOWER($3)
-         LIMIT 1`,
-        [shopId, brand.id, norm.model_name]
-      );
-      let modelRow = existingModRes.rows[0] || null;
+      // Upsert model using in-memory cache
+      const modKey = `${brand.id}|${norm.model_name.toLowerCase()}`;
+      let modelRow = modCache.get(modKey) || null;
 
       const pricingMeta = {
         item_name: norm.item_name,
@@ -1499,6 +1600,7 @@ async function importTrinityWithClient(client, shopId, { rows = [], companyName 
           ]
         );
         modelRow = modIns.rows[0];
+        modCache.set(modKey, modelRow);
         await enqueueSync(client, shopId, 'cycle_models', modId, 'INSERT', modelRow);
       } else {
         const nextSpecs = {
@@ -1521,11 +1623,13 @@ async function importTrinityWithClient(client, shopId, { rows = [], companyName 
           [company.id, JSON.stringify(nextSpecs), modelRow.id, shopId]
         );
         modelRow = modUpd.rows[0] || modelRow;
+        modCache.set(modKey, modelRow);
         await enqueueSync(client, shopId, 'cycle_models', modelRow.id, 'UPDATE', modelRow);
       }
 
-      // Upsert variant
-      const existingVar = await findExistingTrinityVariant(client, shopId, norm);
+      // Upsert variant using preloaded in-memory Maps
+      const varAttrKey = `${norm.brand.toLowerCase()}|${norm.model_name.toLowerCase()}|${norm.size.toLowerCase()}|${norm.color.toLowerCase()}`;
+      const existingVar = (norm.sku && varBySku.get(norm.sku.toLowerCase())) || varByAttr.get(varAttrKey) || null;
       if (existingVar) {
         const varUpd = await client.query(
           `UPDATE cycle_variants
@@ -1545,6 +1649,8 @@ async function importTrinityWithClient(client, shopId, { rows = [], companyName 
            RETURNING *`,
           [norm.mrp, norm.size, norm.color, gb.gear_spec || '', gb.gear_brake || '', existingVar.id, shopId]
         );
+        varBySku.set(norm.sku.toLowerCase(), varUpd.rows[0]);
+        varByAttr.set(varAttrKey, varUpd.rows[0]);
         await enqueueSync(client, shopId, 'cycle_variants', existingVar.id, 'UPDATE', varUpd.rows[0]);
         updated += 1;
         rowResults.push({
@@ -1574,6 +1680,8 @@ async function importTrinityWithClient(client, shopId, { rows = [], companyName 
             norm.mrp,
           ]
         );
+        varBySku.set(norm.sku.toLowerCase(), varIns.rows[0]);
+        varByAttr.set(varAttrKey, varIns.rows[0]);
         await enqueueSync(client, shopId, 'cycle_variants', varId, 'INSERT', varIns.rows[0]);
         created += 1;
         rowResults.push({

@@ -111,13 +111,14 @@ function MastersContent() {
 
   async function loadAllMasters() {
     try {
+      const bust = { params: { _t: Date.now() } };
       const [catRes, compRes, brRes, modRes, varRes, attrRes] = await Promise.all([
-        apiClient.get('/masters/categories'),
-        apiClient.get('/masters/companies'),
-        apiClient.get('/masters/brands'),
-        apiClient.get('/masters/models'),
-        apiClient.get('/masters/variants'),
-        apiClient.get('/masters/attributes'),
+        apiClient.get('/masters/categories', bust),
+        apiClient.get('/masters/companies', bust),
+        apiClient.get('/masters/brands', bust),
+        apiClient.get('/masters/models', bust),
+        apiClient.get('/masters/variants', bust),
+        apiClient.get('/masters/attributes', bust),
       ]);
       setCategories(catRes.data.categories || []);
       setCompanies(compRes.data.companies || []);
@@ -148,7 +149,26 @@ function MastersContent() {
     setSeedingDefaults(true);
     setFeedback({ type: '', text: '' });
     try {
-      const { data } = await apiClient.post('/masters/seed-defaults');
+      const { data } = await apiClient.post('/masters/seed-defaults', { reactivate: false });
+      const totalAdded =
+        (data.categories_added || 0) +
+        (data.companies_added || 0) +
+        (data.brands_added || 0) +
+        (data.attributes_added || 0);
+      if (totalAdded === 0) {
+        const shouldReactivate = window.confirm(
+          'All standard Pan-India catalog defaults already exist in your shop (some may be Inactive). Reactivate deactivated defaults now?'
+        );
+        if (shouldReactivate) {
+          const { data: reData } = await apiClient.post('/masters/seed-defaults', { reactivate: true });
+          await loadAllMasters();
+          notify(
+            'success',
+            `Reactivated ${reData.reactivated_total || 0} standard catalog record(s) (${reData.categories_reactivated || 0} categories, ${reData.companies_reactivated || 0} companies, ${reData.brands_reactivated || 0} brands, ${reData.attributes_reactivated || 0} attributes).`
+          );
+          return;
+        }
+      }
       await loadAllMasters();
       notify(
         'success',
