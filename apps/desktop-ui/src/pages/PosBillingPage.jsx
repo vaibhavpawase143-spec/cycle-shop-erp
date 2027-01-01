@@ -408,11 +408,17 @@ function PosBillingContent({ activeShop, profile }) {
   }
 
   function focusElementBySelector(selector) {
+    const el = formRef.current?.querySelector(selector);
+    if (el && !el.disabled) {
+      el.focus();
+      if (typeof el.select === 'function') el.select();
+      return;
+    }
     requestAnimationFrame(() => {
-      const el = formRef.current?.querySelector(selector);
-      if (el && !el.disabled) {
-        el.focus();
-        if (typeof el.select === 'function') el.select();
+      const deferred = formRef.current?.querySelector(selector);
+      if (deferred && !deferred.disabled) {
+        deferred.focus();
+        if (typeof deferred.select === 'function') deferred.select();
       }
     });
   }
@@ -810,7 +816,7 @@ function PosBillingContent({ activeShop, profile }) {
         },
       ];
     });
-    focusElementBySelector(`[data-spare-qty="${targetIdx}"]`);
+    setTimeout(() => focusElementBySelector(`[data-spare-qty="${targetIdx}"]`), 15);
   }
 
   async function handleSaveSparePartsSale() {
@@ -1663,7 +1669,17 @@ function PosBillingContent({ activeShop, profile }) {
 
       <form
         ref={formRef}
+        noValidate
         onSubmit={handleSaveInvoice}
+        onKeyDown={(e) => {
+          if (
+            e.key === 'Enter' &&
+            e.target.tagName !== 'TEXTAREA' &&
+            !(e.target.tagName === 'BUTTON' && e.target.type === 'submit')
+          ) {
+            e.preventDefault();
+          }
+        }}
         className="grid grid-cols-1 min-[1100px]:grid-cols-[minmax(0,1fr)_285px] xl:grid-cols-[minmax(0,1fr)_305px] gap-3 text-xs items-start"
       >
         {/* Left Wide Panel: Customer Bar + Inline Billing Cart */}
@@ -2146,7 +2162,13 @@ function PosBillingContent({ activeShop, profile }) {
                               data-pos-nav="true"
                               data-spare-qty={idx}
                               value={it.qty}
-                              onKeyDown={handleGenericEnterJump}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  focusElementBySelector(`[data-spare-rate="${idx}"]`);
+                                }
+                              }}
                               onChange={(e) => setSpareCart((prev) => prev.map((x, i) => (i === idx ? { ...x, qty: Math.max(1, Number(e.target.value) || 1) } : x)))}
                               className="w-16 border rounded px-1.5 py-1 text-right focus:border-[#0F3D91] focus:outline-none"
                             />
@@ -2159,7 +2181,13 @@ function PosBillingContent({ activeShop, profile }) {
                               data-pos-nav="true"
                               data-spare-rate={idx}
                               value={it.selling_price}
-                              onKeyDown={handleGenericEnterJump}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  focusElementBySelector('[data-spare-search="true"]');
+                                }
+                              }}
                               onChange={(e) => setSpareCart((prev) => prev.map((x, i) => (i === idx ? { ...x, selling_price: Math.max(0, Number(e.target.value) || 0) } : x)))}
                               className="w-20 border rounded px-1.5 py-1 text-right focus:border-[#0F3D91] focus:outline-none"
                             />
@@ -2210,6 +2238,16 @@ function PosBillingContent({ activeShop, profile }) {
                               } else if (e.key === 'Enter') {
                                 e.preventDefault();
                                 e.stopPropagation();
+                                if (!spareSearch.trim()) {
+                                  if (spareCart.length > 0) {
+                                    setSpareDropdownOpen(false);
+                                    focusElementBySelector('[data-bill-discount="true"]');
+                                  } else {
+                                    searchSpareParts('');
+                                    setSpareDropdownOpen(true);
+                                  }
+                                  return;
+                                }
                                 const picked = visible[spareActiveIdx] || visible[0];
                                 if (picked) {
                                   addSparePartToCart(picked);
@@ -3033,6 +3071,9 @@ function PosBillingContent({ activeShop, profile }) {
                     min={0}
                     step="0.01"
                     placeholder="0"
+                    data-pos-nav="true"
+                    data-bill-discount="true"
+                    onKeyDown={handleGenericEnterJump}
                     value={discountValue}
                     onChange={(e) => setDiscountValue(sanitizeNumericInput(e.target.value))}
                     className="w-20 rounded border border-slate-300 px-2 py-1 text-right tabular-nums"
@@ -3046,6 +3087,8 @@ function PosBillingContent({ activeShop, profile }) {
                   min={0}
                   step="0.01"
                   placeholder="0"
+                  data-pos-nav="true"
+                  onKeyDown={handleGenericEnterJump}
                   value={additionalCharges}
                   onChange={(e) => setAdditionalCharges(sanitizeNumericInput(e.target.value))}
                   className="w-24 rounded border border-slate-300 px-2 py-1 text-right tabular-nums"
@@ -3284,7 +3327,8 @@ function PosBillingContent({ activeShop, profile }) {
                 </button>
               </div>
               <button
-                type="submit"
+                type="button"
+                onClick={handleSaveInvoice}
                 data-pos-nav="true"
                 disabled={submitting || !hasBillItems}
                 className="w-full rounded-xl bg-[#0F3D91] py-2.5 px-3 text-xs font-bold text-white whitespace-nowrap hover:bg-[#0c3176] disabled:opacity-50 cursor-pointer"

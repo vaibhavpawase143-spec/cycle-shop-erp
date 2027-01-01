@@ -14,6 +14,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
+import { useRouter } from 'expo-router';
 import {
   createSparePartSale,
   isPlanLockedError,
@@ -21,6 +22,7 @@ import {
   makeIdempotencyKey,
 } from '../../api/spareParts';
 import { listCachedCustomers } from '../../db/sqlite';
+import { setScanCallback } from '../../utils/scanBus';
 import { formatINR, shareReceiptWhatsApp } from '../../utils/format';
 import { toMoney } from '../../utils/tax';
 import BillPreviewModal from '../../printing/BillPreviewModal';
@@ -41,6 +43,7 @@ export default function SparePartsSalePanel({
   preselectPartId = null,
 }) {
   const insets = useSafeAreaInsets();
+  const router = useRouter();
   const [search, setSearch] = useState('');
   const [catalog, setCatalog] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -655,25 +658,39 @@ export default function SparePartsSalePanel({
             </TouchableOpacity>
           </View>
 
-          <View style={styles.searchWrap}>
-            <Ionicons name="search-outline" size={17} color={COLORS.textSecondary} />
-            <TextInput
-              style={styles.searchInput}
-              value={search}
-              onChangeText={handleSearchChange}
-              placeholder="Search SKU, part name, or alias..."
-              placeholderTextColor={COLORS.textMuted}
-            />
-            {search ? (
-              <TouchableOpacity
-                onPress={() => {
-                  setSearch('');
-                  loadCatalog('');
-                }}
-              >
-                <Ionicons name="close-circle" size={17} color={COLORS.textMuted} />
-              </TouchableOpacity>
-            ) : null}
+          <View style={styles.searchActionRow}>
+            <View style={[styles.searchWrap, { flex: 1, minWidth: 0 }]}>
+              <Ionicons name="search-outline" size={17} color={COLORS.textSecondary} />
+              <TextInput
+                style={styles.searchInput}
+                value={search}
+                onChangeText={handleSearchChange}
+                placeholder="Search SKU, part name, or alias..."
+                placeholderTextColor={COLORS.textMuted}
+              />
+              {search ? (
+                <TouchableOpacity
+                  onPress={() => {
+                    setSearch('');
+                    loadCatalog('');
+                  }}
+                >
+                  <Ionicons name="close-circle" size={17} color={COLORS.textMuted} />
+                </TouchableOpacity>
+              ) : null}
+            </View>
+            <AnimatedPressable
+              style={styles.qrIconBtn}
+              onPress={() => {
+                setScanCallback((part) => {
+                  if (part?.id) addPart(part);
+                });
+                router.push({ pathname: '/scanner', params: { mode: 'spare' } });
+              }}
+              accessibilityLabel="Scan Spare Part QR"
+            >
+              <Ionicons name="qr-code-outline" size={20} color={COLORS.white} />
+            </AnimatedPressable>
           </View>
 
           {errorMsg ? (
@@ -1019,6 +1036,16 @@ const styles = StyleSheet.create({
     borderBottomColor: COLORS.border,
   },
   suggestName: { flex: 1, fontSize: 12.5, fontWeight: '700', color: COLORS.navy, marginRight: 8 },
+  searchActionRow: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm },
+  qrIconBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: RADIUS.md,
+    backgroundColor: COLORS.navy,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
   searchWrap: {
     flexDirection: 'row',
     alignItems: 'center',
