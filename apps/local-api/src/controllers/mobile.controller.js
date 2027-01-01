@@ -54,6 +54,15 @@ function getLanIpv4Addresses() {
   return candidates;
 }
 
+function resolveMobileVpsUrl(savedUrl) {
+  const explicit = String(savedUrl || '').trim();
+  if (explicit) return explicit.replace(/\/+$/, '');
+  const envDefault = String(
+    process.env.MOBILE_VPS_URL || process.env.CLOUD_SYNC_URL || 'http://140.245.24.81'
+  ).trim();
+  return envDefault.replace(/\/api\/?$/i, '').replace(/\/+$/, '');
+}
+
 async function getPairingInfo(req, res) {
   const { shop_id: shopId } = req.user;
   const port = Number(process.env.PORT) || 5000;
@@ -69,7 +78,7 @@ async function getPairingInfo(req, res) {
       );
       return {
         shop: sRes.rows[0] || { id: shopId, shop_code: '', shop_name: 'CyclePro Shop' },
-        mobile_vps_url: String(ssRes.rows[0]?.offline_sync_config_json?.mobile_vps_url || '').trim(),
+        mobile_vps_url: resolveMobileVpsUrl(ssRes.rows[0]?.offline_sync_config_json?.mobile_vps_url),
       };
     });
 
@@ -146,7 +155,7 @@ async function generateRolePairingQr(req, res) {
       }
       return {
         shop: sRes.rows[0] || { id: shopId, shop_code: '', shop_name: 'CyclePro Shop' },
-        mobile_vps_url: String(ssRes.rows[0]?.offline_sync_config_json?.mobile_vps_url || '').trim(),
+        mobile_vps_url: resolveMobileVpsUrl(ssRes.rows[0]?.offline_sync_config_json?.mobile_vps_url),
       };
     });
 
