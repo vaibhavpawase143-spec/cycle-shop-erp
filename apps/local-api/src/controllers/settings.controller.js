@@ -236,6 +236,20 @@ async function clearSyncCache(req, res) {
 }
 
 const TRANSACTIONAL_TABLES_IN_FK_ORDER = [
+  // Spare Parts transactional children (must precede sales_invoices, customers, suppliers, spare_parts)
+  'spare_part_return_items',
+  'spare_part_returns',
+  'spare_part_grn_items',
+  'spare_part_grns',
+  'spare_part_stocktake_items',
+  'spare_part_stocktakes',
+  'spare_part_stock_movements',
+  'spare_part_sale_items',
+  'spare_part_sales',
+  // Purchase Orders (must precede suppliers & spare_parts)
+  'purchase_order_items',
+  'purchase_orders',
+  // Sales & Warranty children
   'warranty_records',
   'sales_returns',
   'sales_items',
@@ -245,6 +259,7 @@ const TRANSACTIONAL_TABLES_IN_FK_ORDER = [
   'estimation_items',
   'estimations',
   'quotations',
+  // Stock & Purchases children
   'ecycle_part_replacements',
   'stock_adjustments',
   'purchase_returns',
@@ -252,10 +267,13 @@ const TRANSACTIONAL_TABLES_IN_FK_ORDER = [
   'purchase_items',
   'transport_details',
   'purchases',
+  // Supplier & Customer transactional records
+  'supplier_documents',
   'supplier_brand_map',
   'suppliers',
   'customer_merges',
   'customers',
+  // Expenses, Staff & Daily Summaries
   'expenses',
   'staff_payments',
   'staff_salaries',
@@ -283,6 +301,7 @@ async function resetTransactionalData(req, res) {
     return res.status(400).json({ error: 'Current Shop Owner password is required' });
   }
 
+  let currentStep = 'password_verify';
   try {
     // 1. Verify Shop Owner password
     const ownerCheck = await withShopRls(shopId, async (client) => {
@@ -294,14 +313,15 @@ async function resetTransactionalData(req, res) {
     });
 
     if (!ownerCheck) {
-      return res.status(404).json({ error: 'Shop Owner account not found' });
+      return res.status(404).json({ error: 'Shop Owner account not found', code: 'OWNER_NOT_FOUND' });
     }
     const validPass = await bcrypt.compare(String(currentPassword), ownerCheck.password_hash);
     if (!validPass) {
-      return res.status(401).json({ error: 'Invalid Shop Owner password' });
+      return res.status(401).json({ error: 'Invalid Shop Owner password', code: 'INVALID_PASSWORD' });
     }
 
     // 2. Mandatory Pre-Reset Encrypted Backup (abort if backup fails)
+    currentStep = 'backup';
     const meta = getRequestMeta(req);
     let backupLog;
     try {
@@ -317,15 +337,25 @@ async function resetTransactionalData(req, res) {
         });
       });
     } catch (backupErr) {
-      console.error('Pre-reset backup failed, aborting reset:', backupErr);
+      console.error('resetTransactionalData failed', {
+        step: 'backup',
+        status: 500,
+        shopId,
+        pgCode: backupErr?.code || null,
+        message: backupErr?.message || 'Backup error',
+      });
       return res.status(500).json({
-        error: 'Pre-reset encrypted backup failed. Reset aborted safely without deleting any data.',
+        error: `Pre-reset encrypted backup failed (${backupErr?.code || 'BACKUP_ERROR'}). Reset aborted safely without deleting any data.`,
+        code: backupErr?.code || 'BACKUP_FAILED',
+        step: 'backup',
       });
     }
 
     if (!backupLog?.file_name) {
       return res.status(500).json({
         error: 'Pre-reset encrypted backup did not produce a valid file. Reset aborted safely.',
+        code: 'BACKUP_EMPTY',
+        step: 'backup',
       });
     }
 
@@ -333,9 +363,12 @@ async function resetTransactionalData(req, res) {
     runAutoVpsBackupForShop(shopId).catch(() => {});
 
     // 3. Selective Transactional Wipe inside a single ACID transaction scoped strictly to shop_id
+    currentStep = 'db_reset';
+    let currentTable = null;
     const deletedCounts = await withShopRls(shopId, async (client) => {
       const counts = {};
       for (const table of TRANSACTIONAL_TABLES_IN_FK_ORDER) {
+        currentTable = table;
         const regRes = await client.query(`SELECT to_regclass($1) AS tbl`, [`public.${table}`]);
         if (!regRes.rows[0]?.tbl) continue;
 
@@ -374,7 +407,31 @@ async function resetTransactionalData(req, res) {
       deleted_counts: deletedCounts,
     });
   } catch (err) {
-    return handleError(res, err, 'Failed to reset transactional data');
+    const pgCode = err?.code || null;
+    const constraint = err?.constraint || null;
+    const refTable = err?.table || null;
+    console.error('resetTransactionalData failed', {
+      step: currentStep,
+      status: err?.statusCode || 500,
+      shopId,
+      pgCode,
+      table: refTable,
+      constraint,
+      message: err?.message || 'Unknown error',
+    });
+    if (pgCode === '23503') {
+      return res.status(409).json({
+        error: `Failed to reset transactional data: dependent records exist in "${refTable || 'linked table'}" (${constraint || 'FK_CONSTRAINT'}). Reset rolled back safely.`,
+        code: 'FK_VIOLATION',
+        pg_code: pgCode,
+        step: currentStep,
+      });
+    }
+    return res.status(err?.statusCode || 500).json({
+      error: err?.statusCode ? err.message : `Failed to reset transactional data (${pgCode || currentStep}). Reset rolled back safely.`,
+      code: pgCode || 'RESET_FAILED',
+      step: currentStep,
+    });
   }
 }
 
