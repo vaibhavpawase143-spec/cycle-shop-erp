@@ -768,6 +768,7 @@ function StockContent({ activeShop }) {
             <table className="w-full text-sm text-left">
               <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
                 <tr>
+                  <th className="px-3 py-3 w-12 text-center">#</th>
                   <th className="px-4 py-3">{t.modelVariant}</th>
                   <th className="px-4 py-3">{t.sku}</th>
                   <th className="px-4 py-3">{t.availableQty}</th>
@@ -777,8 +778,11 @@ function StockContent({ activeShop }) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filteredVariants.map((v) => (
+                {filteredVariants.map((v, idx) => (
                   <tr key={v.variant_id}>
+                    <td className="px-3 py-3 text-center text-xs font-medium text-slate-500">
+                      {idx + 1}
+                    </td>
                     <td className="px-4 py-3">
                       <p className="font-semibold text-slate-900">
                         {v.model_name} — {v.size} / {v.color}
