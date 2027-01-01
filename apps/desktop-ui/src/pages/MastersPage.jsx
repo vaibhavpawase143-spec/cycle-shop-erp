@@ -563,9 +563,30 @@ function MastersContent() {
       if (statusFilter === 'INACTIVE') return r.is_active === false;
       return r.is_active !== false;
     };
-    if (tab === 'categories') return categories.filter(matchesStatus);
-    if (tab === 'companies') return companies.filter(matchesStatus);
-    if (tab === 'brands') return brands.filter(matchesStatus);
+    if (tab === 'categories') {
+      return categories.filter(matchesStatus).filter((c) => {
+        if (!q) return true;
+        return [c.name, c.description, c.code, c.is_e_cycle_category ? 'e-cycle electric' : 'standard']
+          .filter(Boolean)
+          .some((v) => String(v).toLowerCase().includes(q));
+      });
+    }
+    if (tab === 'companies') {
+      return companies.filter(matchesStatus).filter((c) => {
+        if (!q) return true;
+        return [c.name, c.description, c.code, c.short_name]
+          .filter(Boolean)
+          .some((v) => String(v).toLowerCase().includes(q));
+      });
+    }
+    if (tab === 'brands') {
+      return brands.filter(matchesStatus).filter((b) => {
+        if (!q) return true;
+        return [b.name, b.company_name, b.description, b.code, b.short_name]
+          .filter(Boolean)
+          .some((v) => String(v).toLowerCase().includes(q));
+      });
+    }
     if (tab === 'models') {
       return models.filter(matchesStatus).filter((m) => {
         if (!q) return true;
@@ -802,6 +823,7 @@ function MastersContent() {
                 onClick={() => {
                   setActiveTab(tab.id);
                   setSelectedIds(new Set());
+                  setCatalogSearch('');
                 }}
                 className={`pb-3 text-sm font-semibold border-b-2 transition cursor-pointer ${
                   activeTab === tab.id
@@ -813,28 +835,64 @@ function MastersContent() {
               </button>
             ))}
           </div>
-          <div className="pb-2 inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs">
-            {[
-              { id: 'ACTIVE', label: 'Active' },
-              { id: 'INACTIVE', label: 'Inactive' },
-              { id: 'ALL', label: 'All' },
-            ].map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => {
-                  setStatusFilter(opt.id);
-                  setSelectedIds(new Set());
-                }}
-                className={`rounded-md px-2.5 py-1 font-semibold transition cursor-pointer ${
-                  statusFilter === opt.id
-                    ? 'bg-white text-[#0F3D91] shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
+          <div className="pb-2 flex flex-wrap items-center gap-2">
+            {['categories', 'companies', 'brands'].includes(activeTab) && (
+              <div className="relative flex items-center">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none" />
+                <input
+                  type="text"
+                  value={catalogSearch}
+                  onChange={(e) => {
+                    setCatalogSearch(e.target.value);
+                    setSelectedIds(new Set());
+                  }}
+                  placeholder={
+                    activeTab === 'categories'
+                      ? 'Search categories...'
+                      : activeTab === 'companies'
+                        ? 'Search companies...'
+                        : 'Search brands...'
+                  }
+                  className="rounded-lg border border-slate-200 bg-white pl-8 pr-7 py-1 text-xs w-48 outline-none focus:border-[#0F3D91] focus:ring-1 focus:ring-[#0F3D91]"
+                />
+                {catalogSearch && (
+                  <button
+                    type="button"
+                    aria-label="Clear search"
+                    onClick={() => {
+                      setCatalogSearch('');
+                      setSelectedIds(new Set());
+                    }}
+                    className="absolute right-1.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
+            <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs">
+              {[
+                { id: 'ACTIVE', label: 'Active' },
+                { id: 'INACTIVE', label: 'Inactive' },
+                { id: 'ALL', label: 'All' },
+              ].map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setStatusFilter(opt.id);
+                    setSelectedIds(new Set());
+                  }}
+                  className={`rounded-md px-2.5 py-1 font-semibold transition cursor-pointer ${
+                    statusFilter === opt.id
+                      ? 'bg-white text-[#0F3D91] shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
