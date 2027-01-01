@@ -11,10 +11,12 @@ import {
 } from 'lucide-react';
 import apiClient from '../api/client';
 import { useNotifications } from '../context/NotificationContext';
+import TrinityImportModal from './masters/TrinityImportModal';
 
 export default function BulkImportWizardModal({ open, onClose, moduleName, title, onImported }) {
   const { pushToast } = useNotifications();
   const [step, setStep] = useState(1);
+  const [importPreset, setImportPreset] = useState('STANDARD');
   const [meta, setMeta] = useState(null);
   const [file, setFile] = useState(null);
   const [skipSampleRows, setSkipSampleRows] = useState(true);
@@ -29,6 +31,7 @@ export default function BulkImportWizardModal({ open, onClose, moduleName, title
   useEffect(() => {
     if (!open) return;
     setStep(1);
+    setImportPreset('STANDARD');
     setFile(null);
     setPreviewData(null);
     setEditableRows([]);
@@ -290,6 +293,42 @@ export default function BulkImportWizardModal({ open, onClose, moduleName, title
         </div>
 
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
+          {moduleName === 'MASTERS' && (
+            <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs">
+              <label htmlFor="bulk-import-preset" className="font-bold text-slate-700">
+                Import Format / Preset:
+              </label>
+              <select
+                id="bulk-import-preset"
+                value={importPreset}
+                onChange={(e) => {
+                  setImportPreset(e.target.value);
+                  setError('');
+                }}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-800"
+              >
+                <option value="STANDARD">Standard Excel Template (.xlsx)</option>
+                <option value="WH-MULTI-V1">WH-MULTI-V1 — Multi-Sheet Warehouse Stock List</option>
+              </select>
+            </div>
+          )}
+
+          {moduleName === 'MASTERS' && importPreset === 'WH-MULTI-V1' ? (
+            <TrinityImportModal
+              isOpen
+              embedded
+              onClose={onClose}
+              onImported={async (data) => {
+                pushToast({
+                  type: 'success',
+                  title: 'WH-MULTI-V1 Import Complete',
+                  message: `${data?.counts?.created || 0} created, ${data?.counts?.updated || 0} updated, ${data?.counts?.skipped || 0} skipped.`,
+                });
+                await onImported?.(data);
+              }}
+            />
+          ) : (
+            <>
           {error && (
             <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-semibold text-red-700">
               {error}
@@ -886,6 +925,8 @@ export default function BulkImportWizardModal({ open, onClose, moduleName, title
                 </button>
               </div>
             </div>
+          )}
+            </>
           )}
         </div>
       </div>

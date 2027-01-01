@@ -988,6 +988,7 @@ function StockContent({ activeShop }) {
                       }}
                     />
                   </th>
+                  <th className="px-3 py-3 w-12 text-center">#</th>
                   <th className="px-4 py-3">{t.frameSerials}</th>
                   <th className="px-4 py-3">{t.cycleVariant}</th>
                   <th className="px-4 py-3">{t.age}</th>
@@ -998,7 +999,7 @@ function StockContent({ activeShop }) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {units.map((u) => (
+                {units.map((u, idx) => (
                   <tr
                     key={u.id}
                     onClick={() => openUnitDrawer(u)}
@@ -1022,6 +1023,9 @@ function StockContent({ activeShop }) {
                           }}
                         />
                       )}
+                    </td>
+                    <td className="px-3 py-3 text-center text-xs font-medium text-slate-500">
+                      {idx + 1}
                     </td>
                     <td className="px-4 py-3">
                       {u.is_auto_serial ? (

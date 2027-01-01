@@ -1007,8 +1007,8 @@ async function listAttributes(req, res) {
 
   try {
     const attributes = await withShopRls(shopId, async (client) => {
-      await ensureDefaultAttributesWithClient(client, shopId);
-
+      // Do NOT auto-reseed defaults on GET so bulk-deactivated rows stay inactive on reload.
+      // Defaults are seeded once on shop creation or via explicit POST /api/masters/seed-defaults.
       const r = await client.query(
         `SELECT * FROM master_attributes
          WHERE shop_id = $1 AND ($2::varchar IS NULL OR attribute_type = $2::varchar)
@@ -1094,13 +1094,25 @@ async function softDeleteAttribute(req, res) {
 
 async function bulkDeactivate(req, res) {
   const { shop_id: shopId } = req.user;
-  const { entity_type: entityType, ids, is_active: isActive = false } = req.body || {};
+  const {
+    entity_type: entityType,
+    ids,
+    is_active: isActive = false,
+    scope = 'SELECTED',
+    scope_id: scopeId = null,
+    cascade_children: cascadeChildren = false,
+    dry_run: dryRun = false,
+  } = req.body || {};
   try {
     const result = await withShopRls(shopId, async (client) =>
       bulkDeactivateMastersWithClient(client, shopId, {
         entityType,
         ids,
         isActive: Boolean(isActive),
+        scope,
+        scopeId,
+        cascadeChildren: Boolean(cascadeChildren),
+        dryRun: Boolean(dryRun),
       })
     );
     return res.json(result);
