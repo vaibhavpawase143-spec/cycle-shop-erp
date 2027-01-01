@@ -6,6 +6,7 @@ import {
   Edit2,
   FileSpreadsheet,
   Plus,
+  RotateCcw,
   Search,
   Sparkles,
   Trash2,
@@ -17,6 +18,7 @@ import * as XLSX from 'xlsx';
 import AppShell from '../components/AppShell';
 import BulkImportWizardModal from '../components/BulkImportWizardModal';
 import CreatableSelectField from '../components/masters/CreatableSelectField';
+import TrinityImportModal from '../components/masters/TrinityImportModal';
 import apiClient from '../api/client';
 import { useAutoRefresh } from '../utils/dataSync';
 import { sanitizeNumericInput } from '../utils/numericInput';
@@ -62,6 +64,12 @@ function MastersContent() {
   const tr = (value) => remainingText(s, value);
   const [activeTab, setActiveTab] = useState('categories');
   const [excelImportOpen, setExcelImportOpen] = useState(false);
+  const [trinityModalOpen, setTrinityModalOpen] = useState(false);
+  const [statusFilter, setStatusFilter] = useState('ACTIVE');
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [bulkModalOpen, setBulkModalOpen] = useState(false);
+  const [bulkActionMode, setBulkActionMode] = useState('DEACTIVATE');
+  const [bulkSaving, setBulkSaving] = useState(false);
   const [feedback, setFeedback] = useState({ type: '', text: '' });
 
   const [categories, setCategories] = useState([]);
@@ -501,9 +509,130 @@ function MastersContent() {
     try {
       await apiClient.delete(`/masters/${activeTab}/${id}`);
       await loadAllMasters();
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
       notify('success', tr("Record deactivated."));
     } catch (err) {
       notify('error', err.response?.data?.error || tr("Failed to deactivate record"));
+    }
+  }
+
+  async function handleRestore(id) {
+    try {
+      await apiClient.post('/masters/bulk-activate', {
+        entity_type: activeTab,
+        ids: [id],
+      });
+      await loadAllMasters();
+      notify('success', 'Record activated.');
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Failed to activate record');
+    }
+  }
+
+  function getVisibleRowsForTab(tab = activeTab) {
+    const q = catalogSearch.trim().toLowerCase();
+    const matchesStatus = (r) => {
+      if (statusFilter === 'ALL') return true;
+      if (statusFilter === 'INACTIVE') return r.is_active === false;
+      return r.is_active !== false;
+    };
+    if (tab === 'categories') return categories.filter(matchesStatus);
+    if (tab === 'companies') return companies.filter(matchesStatus);
+    if (tab === 'brands') return brands.filter(matchesStatus);
+    if (tab === 'models') {
+      return models.filter(matchesStatus).filter((m) => {
+        if (!q) return true;
+        return [
+          m.company_name,
+          m.brand_name,
+          m.name,
+          m.category_name,
+          m.variant_size || m.wheel_type,
+          m.variant_color,
+          m.gear_brake || m.gear_spec || m.brake_spec,
+        ]
+          .filter(Boolean)
+          .some((v) => String(v).toLowerCase().includes(q));
+      });
+    }
+    if (tab === 'variants') {
+      return variants.filter(matchesStatus).filter((v) => {
+        if (!q) return true;
+        return [
+          v.company_name,
+          v.brand_name,
+          v.model_name,
+          v.category_name,
+          v.size || v.wheel_size,
+          v.color,
+          v.gear_brake,
+          v.sku_code,
+        ]
+          .filter(Boolean)
+          .some((val) => String(val).toLowerCase().includes(q));
+      });
+    }
+    if (tab === 'attributes') {
+      return attributes.filter((a) => a.attribute_type === attrFilter).filter(matchesStatus);
+    }
+    return [];
+  }
+
+  function toggleRowSelect(id) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function toggleSelectAllVisible(visibleRows) {
+    const visibleIds = visibleRows.map((r) => r.id);
+    const allSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedIds.has(id));
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allSelected) {
+        visibleIds.forEach((id) => next.delete(id));
+      } else {
+        visibleIds.forEach((id) => next.add(id));
+      }
+      return next;
+    });
+  }
+
+  function openBulkModal(mode) {
+    setBulkActionMode(mode);
+    setBulkModalOpen(true);
+  }
+
+  async function handleConfirmBulkAction() {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0) return;
+    setBulkSaving(true);
+    const isActivate = bulkActionMode === 'RESTORE';
+    try {
+      const endpoint = isActivate ? '/masters/bulk-activate' : '/masters/bulk-deactivate';
+      const { data } = await apiClient.post(endpoint, {
+        entity_type: activeTab,
+        ids,
+      });
+      await loadAllMasters();
+      setSelectedIds(new Set());
+      setBulkModalOpen(false);
+      if (isActivate) {
+        notify('success', `Activated ${data.updated ?? data.restored ?? 0} record(s) (${data.skipped || 0} skipped).`);
+      } else {
+        notify('success', `Deactivated ${data.updated ?? data.deactivated ?? 0} record(s) (${data.skipped || 0} skipped).`);
+      }
+    } catch (err) {
+      notify('error', err.response?.data?.error || 'Bulk action failed');
+    } finally {
+      setBulkSaving(false);
     }
   }
 
@@ -551,6 +680,14 @@ function MastersContent() {
           </button>
           <button
             type="button"
+            onClick={() => setTrinityModalOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 cursor-pointer"
+          >
+            <FileSpreadsheet className="w-4 h-4" />
+            Trinity Excel Import
+          </button>
+          <button
+            type="button"
             onClick={() => setExcelImportOpen(true)}
             className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
           >
@@ -591,182 +728,328 @@ function MastersContent() {
         </div>
       )}
 
-      {/* 6 Horizontal Tabs */}
-      <div className="border-b border-slate-200 flex flex-wrap gap-6">
-        {TABS.map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            onClick={() => setActiveTab(tab.id)}
-            className={`pb-3 text-sm font-semibold border-b-2 transition cursor-pointer ${
-              activeTab === tab.id
-                ? 'border-[#0F3D91] text-[#0F3D91]'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            {tr(tab.label)}
-          </button>
-        ))}
+      {/* 6 Horizontal Tabs + Show Inactive & Bulk Action Bar */}
+      <div className="space-y-3">
+        <div className="border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex flex-wrap gap-6">
+            {TABS.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  setActiveTab(tab.id);
+                  setSelectedIds(new Set());
+                }}
+                className={`pb-3 text-sm font-semibold border-b-2 transition cursor-pointer ${
+                  activeTab === tab.id
+                    ? 'border-[#0F3D91] text-[#0F3D91]'
+                    : 'border-transparent text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                {tr(tab.label)}
+              </button>
+            ))}
+          </div>
+          <div className="pb-2 inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs">
+            {[
+              { id: 'ACTIVE', label: 'Active' },
+              { id: 'INACTIVE', label: 'Inactive' },
+              { id: 'ALL', label: 'All' },
+            ].map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => {
+                  setStatusFilter(opt.id);
+                  setSelectedIds(new Set());
+                }}
+                className={`rounded-md px-2.5 py-1 font-semibold transition cursor-pointer ${
+                  statusFilter === opt.id
+                    ? 'bg-white text-[#0F3D91] shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {selectedIds.size > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs">
+            <span className="font-semibold text-amber-900">
+              {selectedIds.size} selected in {tr(TABS.find((t) => t.id === activeTab)?.label || activeTab)}
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {statusFilter !== 'INACTIVE' && (
+                <button
+                  type="button"
+                  onClick={() => openBulkModal('DEACTIVATE')}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 font-semibold text-white hover:bg-red-700 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Deactivate Selected ({selectedIds.size})
+                </button>
+              )}
+              {statusFilter !== 'ACTIVE' && (
+                <button
+                  type="button"
+                  onClick={() => openBulkModal('RESTORE')}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Activate Selected ({selectedIds.size})
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedIds(new Set())}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Clear
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* TAB 1: Categories */}
-      {activeTab === 'categories' && (
-        <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
-          <table className="w-full text-sm text-left">
-            <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
-              <tr>
-                <th className="px-4 py-3">{tr("Category Name")}</th>
-                <th className="px-4 py-3">{tr("E-Cycle Category")}</th>
-                <th className="px-4 py-3">{tr("Status")}</th>
-                <th className="px-4 py-3 text-right">{tr("Actions")}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {categories.map((c) => (
-                <tr key={c.id}>
-                  <td className="px-4 py-3 font-semibold text-slate-900">{c.name}</td>
-                  <td className="px-4 py-3 text-xs">
-                    {c.is_e_cycle_category ? (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 font-semibold text-amber-800">
-                        <Zap className="w-3 h-3" />{tr("E-Cycle")}</span>
-                    ) : (
-                      tr("Standard")
-                    )}
-                  </td>
-                  <td className="px-4 py-3">
-                    <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${c.is_active ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>
-                      {c.is_active ? tr("Active") : tr("Inactive")}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 text-right space-x-2">
-                    <button type="button" onClick={() => openEditDrawer(c)} className="text-slate-500 hover:text-[#0F3D91] cursor-pointer"><Edit2 className="w-4 h-4 inline" /></button>
-                    {c.is_active && <button type="button" onClick={() => handleSoftDelete(c.id)} className="text-slate-400 hover:text-red-600 cursor-pointer"><Trash2 className="w-4 h-4 inline" /></button>}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      {/* TAB 2: Companies */}
-      {activeTab === 'companies' && (
-        <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
-          <table className="w-full text-sm text-left">
-            <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
-              <tr>
-                <th className="px-4 py-3">{tr("Company / Manufacturer")}</th>
-                <th className="px-4 py-3">{tr("Description")}</th>
-                <th className="px-4 py-3">{tr("Status")}</th>
-                <th className="px-4 py-3 text-right">{tr("Actions")}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {companies.map((c) => (
-                <tr key={c.id}>
-                  <td className="px-4 py-3 font-semibold text-slate-900">{c.name}</td>
-                  <td className="px-4 py-3 text-xs text-slate-600">{c.description || '—'}</td>
-                  <td className="px-4 py-3">
-                    <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${c.is_active ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>
-                      {c.is_active ? tr("Active") : tr("Inactive")}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 text-right space-x-2">
-                    <button type="button" onClick={() => openEditDrawer(c)} className="text-slate-500 hover:text-[#0F3D91] cursor-pointer"><Edit2 className="w-4 h-4 inline" /></button>
-                    {c.is_active && <button type="button" onClick={() => handleSoftDelete(c.id)} className="text-slate-400 hover:text-red-600 cursor-pointer"><Trash2 className="w-4 h-4 inline" /></button>}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      {/* TAB 3: Brands */}
-      {activeTab === 'brands' && (
-        <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
-          <table className="w-full text-sm text-left">
-            <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
-              <tr>
-                <th className="px-4 py-3">{tr("Brand Name")}</th>
-                <th className="px-4 py-3">{tr("Company")}</th>
-                <th className="px-4 py-3">{tr("Status")}</th>
-                <th className="px-4 py-3 text-right">{tr("Actions")}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {brands.map((b) => (
-                <tr key={b.id}>
-                  <td className="px-4 py-3 font-semibold text-slate-900">{b.name}</td>
-                  <td className="px-4 py-3 text-xs text-slate-600">{b.company_name}</td>
-                  <td className="px-4 py-3">
-                    <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${b.is_active ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>
-                      {b.is_active ? tr("Active") : tr("Inactive")}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 text-right space-x-2">
-                    <button type="button" onClick={() => openEditDrawer(b)} className="text-slate-500 hover:text-[#0F3D91] cursor-pointer"><Edit2 className="w-4 h-4 inline" /></button>
-                    {b.is_active && <button type="button" onClick={() => handleSoftDelete(b.id)} className="text-slate-400 hover:text-red-600 cursor-pointer"><Trash2 className="w-4 h-4 inline" /></button>}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      {/* TAB 4: Cycle Models (7-Column Catalog) */}
-      {activeTab === 'models' && (
-        <div className="space-y-3">
-          <div className="flex items-center gap-2 bg-white rounded-xl border border-slate-200 px-3 py-2">
-            <Search className="w-4 h-4 text-slate-400 shrink-0" />
-            <input
-              type="text"
-              value={catalogSearch}
-              onChange={(e) => setCatalogSearch(e.target.value)}
-              placeholder="Search across Company, Brand, Model Name, Category, Size, Colour, Gear / Brake..."
-              className="w-full text-sm outline-none bg-transparent"
-            />
-            {catalogSearch && (
-              <button type="button" onClick={() => setCatalogSearch('')} className="text-xs font-semibold text-slate-600 hover:text-slate-900 border border-slate-300 rounded-md px-2 py-1 shrink-0 cursor-pointer">
-                Clear Filter
-              </button>
-            )}
-          </div>
+      {activeTab === 'categories' && (() => {
+        const visibleRows = getVisibleRowsForTab('categories');
+        const allSelected = visibleRows.length > 0 && visibleRows.every((r) => selectedIds.has(r.id));
+        return (
           <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
             <table className="w-full text-sm text-left">
               <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
                 <tr>
-                  <th className="px-3 py-3">Company</th>
-                  <th className="px-3 py-3">Brand</th>
-                  <th className="px-3 py-3">Model Name</th>
-                  <th className="px-3 py-3">Category</th>
-                  <th className="px-3 py-3">Size</th>
-                  <th className="px-3 py-3">Colour</th>
-                  <th className="px-3 py-3">Gear / Brake</th>
-                  <th className="px-3 py-3">{tr("Status")}</th>
-                  <th className="px-3 py-3 text-right">{tr("Actions")}</th>
+                  <th className="px-4 py-3 w-10">
+                    <input
+                      type="checkbox"
+                      aria-label="Select all categories"
+                      checked={allSelected}
+                      onChange={() => toggleSelectAllVisible(visibleRows)}
+                      className="rounded border-slate-300 text-[#0F3D91] focus:ring-[#0F3D91]"
+                    />
+                  </th>
+                  <th className="px-4 py-3">{tr("Category Name")}</th>
+                  <th className="px-4 py-3">{tr("E-Cycle Category")}</th>
+                  <th className="px-4 py-3">{tr("Status")}</th>
+                  <th className="px-4 py-3 text-right">{tr("Actions")}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {models
-                  .filter((m) => {
-                    const q = catalogSearch.trim().toLowerCase();
-                    if (!q) return true;
-                    return [
-                      m.company_name,
-                      m.brand_name,
-                      m.name,
-                      m.category_name,
-                      m.variant_size || m.wheel_type,
-                      m.variant_color,
-                      m.gear_brake || m.gear_spec || m.brake_spec,
-                    ]
-                      .filter(Boolean)
-                      .some((v) => String(v).toLowerCase().includes(q));
-                  })
-                  .map((m) => (
-                    <tr key={m.id}>
+                {visibleRows.map((c) => (
+                  <tr key={c.id} className={!c.is_active ? 'bg-slate-50/60 opacity-75' : ''}>
+                    <td className="px-4 py-3">
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.has(c.id)}
+                        onChange={() => toggleRowSelect(c.id)}
+                        className="rounded border-slate-300 text-[#0F3D91] focus:ring-[#0F3D91]"
+                      />
+                    </td>
+                    <td className="px-4 py-3 font-semibold text-slate-900">{c.name}</td>
+                    <td className="px-4 py-3 text-xs">
+                      {c.is_e_cycle_category ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 font-semibold text-amber-800">
+                          <Zap className="w-3 h-3" />{tr("E-Cycle")}</span>
+                      ) : (
+                        tr("Standard")
+                      )}
+                    </td>
+                    <td className="px-4 py-3">
+                      <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${c.is_active ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>
+                        {c.is_active ? tr("Active") : tr("Inactive")}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-right space-x-2">
+                      <button type="button" onClick={() => openEditDrawer(c)} className="text-slate-500 hover:text-[#0F3D91] cursor-pointer"><Edit2 className="w-4 h-4 inline" /></button>
+                      {c.is_active ? (
+                        <button type="button" onClick={() => handleSoftDelete(c.id)} className="text-slate-400 hover:text-red-600 cursor-pointer"><Trash2 className="w-4 h-4 inline" /></button>
+                      ) : (
+                        <button type="button" title="Restore" onClick={() => handleRestore(c.id)} className="text-emerald-600 hover:text-emerald-800 cursor-pointer"><RotateCcw className="w-4 h-4 inline" /></button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        );
+      })()}
+
+      {/* TAB 2: Companies */}
+      {activeTab === 'companies' && (() => {
+        const visibleRows = getVisibleRowsForTab('companies');
+        const allSelected = visibleRows.length > 0 && visibleRows.every((r) => selectedIds.has(r.id));
+        return (
+          <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+            <table className="w-full text-sm text-left">
+              <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
+                <tr>
+                  <th className="px-4 py-3 w-10">
+                    <input
+                      type="checkbox"
+                      aria-label="Select all companies"
+                      checked={allSelected}
+                      onChange={() => toggleSelectAllVisible(visibleRows)}
+                      className="rounded border-slate-300 text-[#0F3D91] focus:ring-[#0F3D91]"
+                    />
+                  </th>
+                  <th className="px-4 py-3">{tr("Company / Manufacturer")}</th>
+                  <th className="px-4 py-3">{tr("Description")}</th>
+                  <th className="px-4 py-3">{tr("Status")}</th>
+                  <th className="px-4 py-3 text-right">{tr("Actions")}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {visibleRows.map((c) => (
+                  <tr key={c.id} className={!c.is_active ? 'bg-slate-50/60 opacity-75' : ''}>
+                    <td className="px-4 py-3">
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.has(c.id)}
+                        onChange={() => toggleRowSelect(c.id)}
+                        className="rounded border-slate-300 text-[#0F3D91] focus:ring-[#0F3D91]"
+                      />
+                    </td>
+                    <td className="px-4 py-3 font-semibold text-slate-900">{c.name}</td>
+                    <td className="px-4 py-3 text-xs text-slate-600">{c.description || '—'}</td>
+                    <td className="px-4 py-3">
+                      <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${c.is_active ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>
+                        {c.is_active ? tr("Active") : tr("Inactive")}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-right space-x-2">
+                      <button type="button" onClick={() => openEditDrawer(c)} className="text-slate-500 hover:text-[#0F3D91] cursor-pointer"><Edit2 className="w-4 h-4 inline" /></button>
+                      {c.is_active ? (
+                        <button type="button" onClick={() => handleSoftDelete(c.id)} className="text-slate-400 hover:text-red-600 cursor-pointer"><Trash2 className="w-4 h-4 inline" /></button>
+                      ) : (
+                        <button type="button" title="Restore" onClick={() => handleRestore(c.id)} className="text-emerald-600 hover:text-emerald-800 cursor-pointer"><RotateCcw className="w-4 h-4 inline" /></button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        );
+      })()}
+
+      {/* TAB 3: Brands */}
+      {activeTab === 'brands' && (() => {
+        const visibleRows = getVisibleRowsForTab('brands');
+        const allSelected = visibleRows.length > 0 && visibleRows.every((r) => selectedIds.has(r.id));
+        return (
+          <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+            <table className="w-full text-sm text-left">
+              <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
+                <tr>
+                  <th className="px-4 py-3 w-10">
+                    <input
+                      type="checkbox"
+                      aria-label="Select all brands"
+                      checked={allSelected}
+                      onChange={() => toggleSelectAllVisible(visibleRows)}
+                      className="rounded border-slate-300 text-[#0F3D91] focus:ring-[#0F3D91]"
+                    />
+                  </th>
+                  <th className="px-4 py-3">{tr("Brand Name")}</th>
+                  <th className="px-4 py-3">{tr("Company")}</th>
+                  <th className="px-4 py-3">{tr("Status")}</th>
+                  <th className="px-4 py-3 text-right">{tr("Actions")}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {visibleRows.map((b) => (
+                  <tr key={b.id} className={!b.is_active ? 'bg-slate-50/60 opacity-75' : ''}>
+                    <td className="px-4 py-3">
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.has(b.id)}
+                        onChange={() => toggleRowSelect(b.id)}
+                        className="rounded border-slate-300 text-[#0F3D91] focus:ring-[#0F3D91]"
+                      />
+                    </td>
+                    <td className="px-4 py-3 font-semibold text-slate-900">{b.name}</td>
+                    <td className="px-4 py-3 text-xs text-slate-600">{b.company_name}</td>
+                    <td className="px-4 py-3">
+                      <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${b.is_active ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>
+                        {b.is_active ? tr("Active") : tr("Inactive")}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-right space-x-2">
+                      <button type="button" onClick={() => openEditDrawer(b)} className="text-slate-500 hover:text-[#0F3D91] cursor-pointer"><Edit2 className="w-4 h-4 inline" /></button>
+                      {b.is_active ? (
+                        <button type="button" onClick={() => handleSoftDelete(b.id)} className="text-slate-400 hover:text-red-600 cursor-pointer"><Trash2 className="w-4 h-4 inline" /></button>
+                      ) : (
+                        <button type="button" title="Restore" onClick={() => handleRestore(b.id)} className="text-emerald-600 hover:text-emerald-800 cursor-pointer"><RotateCcw className="w-4 h-4 inline" /></button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        );
+      })()}
+
+      {/* TAB 4: Cycle Models (7-Column Catalog) */}
+      {activeTab === 'models' && (() => {
+        const visibleRows = getVisibleRowsForTab('models');
+        const allSelected = visibleRows.length > 0 && visibleRows.every((r) => selectedIds.has(r.id));
+        return (
+          <div className="space-y-3">
+            <div className="flex items-center gap-2 bg-white rounded-xl border border-slate-200 px-3 py-2">
+              <Search className="w-4 h-4 text-slate-400 shrink-0" />
+              <input
+                type="text"
+                value={catalogSearch}
+                onChange={(e) => setCatalogSearch(e.target.value)}
+                placeholder="Search across Company, Brand, Model Name, Category, Size, Colour, Gear / Brake..."
+                className="w-full text-sm outline-none bg-transparent"
+              />
+              {catalogSearch && (
+                <button type="button" onClick={() => setCatalogSearch('')} className="text-xs font-semibold text-slate-600 hover:text-slate-900 border border-slate-300 rounded-md px-2 py-1 shrink-0 cursor-pointer">
+                  Clear Filter
+                </button>
+              )}
+            </div>
+            <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+              <table className="w-full text-sm text-left">
+                <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
+                  <tr>
+                    <th className="px-3 py-3 w-10">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all cycle models"
+                        checked={allSelected}
+                        onChange={() => toggleSelectAllVisible(visibleRows)}
+                        className="rounded border-slate-300 text-[#0F3D91] focus:ring-[#0F3D91]"
+                      />
+                    </th>
+                    <th className="px-3 py-3">Company</th>
+                    <th className="px-3 py-3">Brand</th>
+                    <th className="px-3 py-3">Model Name</th>
+                    <th className="px-3 py-3">Category</th>
+                    <th className="px-3 py-3">Size</th>
+                    <th className="px-3 py-3">Colour</th>
+                    <th className="px-3 py-3">Gear / Brake</th>
+                    <th className="px-3 py-3">{tr("Status")}</th>
+                    <th className="px-3 py-3 text-right">{tr("Actions")}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {visibleRows.map((m) => (
+                    <tr key={m.id} className={!m.is_active ? 'bg-slate-50/60 opacity-75' : ''}>
+                      <td className="px-3 py-3">
+                        <input
+                          type="checkbox"
+                          checked={selectedIds.has(m.id)}
+                          onChange={() => toggleRowSelect(m.id)}
+                          className="rounded border-slate-300 text-[#0F3D91] focus:ring-[#0F3D91]"
+                        />
+                      </td>
                       <td className="px-3 py-3 text-xs text-slate-600">{m.company_name || '—'}</td>
                       <td className="px-3 py-3 text-xs font-medium text-slate-800">{m.brand_name}</td>
                       <td className="px-3 py-3">
@@ -792,71 +1075,79 @@ function MastersContent() {
                       </td>
                       <td className="px-3 py-3 text-right space-x-2">
                         <button type="button" onClick={() => openEditDrawer(m)} className="text-slate-500 hover:text-[#0F3D91] cursor-pointer"><Edit2 className="w-4 h-4 inline" /></button>
-                        {m.is_active && <button type="button" onClick={() => handleSoftDelete(m.id)} className="text-slate-400 hover:text-red-600 cursor-pointer"><Trash2 className="w-4 h-4 inline" /></button>}
+                        {m.is_active ? (
+                          <button type="button" onClick={() => handleSoftDelete(m.id)} className="text-slate-400 hover:text-red-600 cursor-pointer"><Trash2 className="w-4 h-4 inline" /></button>
+                        ) : (
+                          <button type="button" title="Restore" onClick={() => handleRestore(m.id)} className="text-emerald-600 hover:text-emerald-800 cursor-pointer"><RotateCcw className="w-4 h-4 inline" /></button>
+                        )}
                       </td>
                     </tr>
                   ))}
-              </tbody>
-            </table>
+                </tbody>
+              </table>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* TAB 5: Variants (7-Column Catalog + SKU & Stock) */}
-      {activeTab === 'variants' && (
-        <div className="space-y-3">
-          <div className="flex items-center gap-2 bg-white rounded-xl border border-slate-200 px-3 py-2">
-            <Search className="w-4 h-4 text-slate-400 shrink-0" />
-            <input
-              type="text"
-              value={catalogSearch}
-              onChange={(e) => setCatalogSearch(e.target.value)}
-              placeholder="Search variants across Company, Brand, Model Name, Category, Size, Colour, Gear / Brake, SKU..."
-              className="w-full text-sm outline-none bg-transparent"
-            />
-            {catalogSearch && (
-              <button type="button" onClick={() => setCatalogSearch('')} className="text-xs font-semibold text-slate-600 hover:text-slate-900 border border-slate-300 rounded-md px-2 py-1 shrink-0 cursor-pointer">
-                Clear Filter
-              </button>
-            )}
-          </div>
-          <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
-            <table className="w-full text-sm text-left">
-              <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
-                <tr>
-                  <th className="px-3 py-3">Company</th>
-                  <th className="px-3 py-3">Brand</th>
-                  <th className="px-3 py-3">Model Name</th>
-                  <th className="px-3 py-3">Category</th>
-                  <th className="px-3 py-3">Size</th>
-                  <th className="px-3 py-3">Colour</th>
-                  <th className="px-3 py-3">Gear / Brake</th>
-                  <th className="px-3 py-3">{tr("SKU Code")}</th>
-                  <th className="px-3 py-3">{tr("Selling Price / MRP")}</th>
-                  <th className="px-3 py-3">{tr("Available Stock")}</th>
-                  <th className="px-3 py-3 text-right">{tr("Actions")}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {variants
-                  .filter((v) => {
-                    const q = catalogSearch.trim().toLowerCase();
-                    if (!q) return true;
-                    return [
-                      v.company_name,
-                      v.brand_name,
-                      v.model_name,
-                      v.category_name,
-                      v.size || v.wheel_size,
-                      v.color,
-                      v.gear_brake,
-                      v.sku_code,
-                    ]
-                      .filter(Boolean)
-                      .some((val) => String(val).toLowerCase().includes(q));
-                  })
-                  .map((v) => (
-                    <tr key={v.id}>
+      {activeTab === 'variants' && (() => {
+        const visibleRows = getVisibleRowsForTab('variants');
+        const allSelected = visibleRows.length > 0 && visibleRows.every((r) => selectedIds.has(r.id));
+        return (
+          <div className="space-y-3">
+            <div className="flex items-center gap-2 bg-white rounded-xl border border-slate-200 px-3 py-2">
+              <Search className="w-4 h-4 text-slate-400 shrink-0" />
+              <input
+                type="text"
+                value={catalogSearch}
+                onChange={(e) => setCatalogSearch(e.target.value)}
+                placeholder="Search variants across Company, Brand, Model Name, Category, Size, Colour, Gear / Brake, SKU..."
+                className="w-full text-sm outline-none bg-transparent"
+              />
+              {catalogSearch && (
+                <button type="button" onClick={() => setCatalogSearch('')} className="text-xs font-semibold text-slate-600 hover:text-slate-900 border border-slate-300 rounded-md px-2 py-1 shrink-0 cursor-pointer">
+                  Clear Filter
+                </button>
+              )}
+            </div>
+            <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+              <table className="w-full text-sm text-left">
+                <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
+                  <tr>
+                    <th className="px-3 py-3 w-10">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all variants"
+                        checked={allSelected}
+                        onChange={() => toggleSelectAllVisible(visibleRows)}
+                        className="rounded border-slate-300 text-[#0F3D91] focus:ring-[#0F3D91]"
+                      />
+                    </th>
+                    <th className="px-3 py-3">Company</th>
+                    <th className="px-3 py-3">Brand</th>
+                    <th className="px-3 py-3">Model Name</th>
+                    <th className="px-3 py-3">Category</th>
+                    <th className="px-3 py-3">Size</th>
+                    <th className="px-3 py-3">Colour</th>
+                    <th className="px-3 py-3">Gear / Brake</th>
+                    <th className="px-3 py-3">{tr("SKU Code")}</th>
+                    <th className="px-3 py-3">{tr("Selling Price / MRP")}</th>
+                    <th className="px-3 py-3">{tr("Available Stock")}</th>
+                    <th className="px-3 py-3 text-right">{tr("Actions")}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {visibleRows.map((v) => (
+                    <tr key={v.id} className={!v.is_active ? 'bg-slate-50/60 opacity-75' : ''}>
+                      <td className="px-3 py-3">
+                        <input
+                          type="checkbox"
+                          checked={selectedIds.has(v.id)}
+                          onChange={() => toggleRowSelect(v.id)}
+                          className="rounded border-slate-300 text-[#0F3D91] focus:ring-[#0F3D91]"
+                        />
+                      </td>
                       <td className="px-3 py-3 text-xs text-slate-600">{v.company_name || '—'}</td>
                       <td className="px-3 py-3 text-xs font-medium text-slate-800">{v.brand_name}</td>
                       <td className="px-3 py-3 font-semibold text-slate-900">{v.model_name}</td>
@@ -872,6 +1163,11 @@ function MastersContent() {
                         <span className="text-slate-400">
                           (MRP ₹{Number(v.mrp || 0).toLocaleString('en-IN')})
                         </span>
+                        {Number(v.bdp || v.purchase_rate || 0) > 0 && (
+                          <span className="block text-[10px] text-indigo-700 font-semibold">
+                            BDP ₹{Number(v.bdp || v.purchase_rate).toLocaleString('en-IN')}
+                          </span>
+                        )}
                       </td>
                       <td className="px-3 py-3">
                         <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${v.available_stock <= v.min_stock_alert ? 'bg-amber-50 text-amber-800' : 'bg-emerald-50 text-emerald-700'}`}>
@@ -880,69 +1176,98 @@ function MastersContent() {
                       </td>
                       <td className="px-3 py-3 text-right space-x-2">
                         <button type="button" onClick={() => openEditDrawer(v)} className="text-slate-500 hover:text-[#0F3D91] cursor-pointer"><Edit2 className="w-4 h-4 inline" /></button>
-                        {v.is_active && <button type="button" onClick={() => handleSoftDelete(v.id)} className="text-slate-400 hover:text-red-600 cursor-pointer"><Trash2 className="w-4 h-4 inline" /></button>}
+                        {v.is_active ? (
+                          <button type="button" onClick={() => handleSoftDelete(v.id)} className="text-slate-400 hover:text-red-600 cursor-pointer"><Trash2 className="w-4 h-4 inline" /></button>
+                        ) : (
+                          <button type="button" title="Restore" onClick={() => handleRestore(v.id)} className="text-emerald-600 hover:text-emerald-800 cursor-pointer"><RotateCcw className="w-4 h-4 inline" /></button>
+                        )}
                       </td>
                     </tr>
                   ))}
-              </tbody>
-            </table>
+                </tbody>
+              </table>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* TAB 6: Other Attributes */}
-      {activeTab === 'attributes' && (
-        <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <select
-              aria-label={tr("Filter Attribute Type")}
-              value={attrFilter}
-              onChange={(e) => setAttrFilter(e.target.value)}
-              className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white"
-            >
-              {ATTRIBUTE_TYPES.map((t) => (
-                <option key={t} value={t}>
-                  {t.replace('_', ' ')}
-                </option>
-              ))}
-            </select>
+      {activeTab === 'attributes' && (() => {
+        const visibleRows = getVisibleRowsForTab('attributes');
+        const allSelected = visibleRows.length > 0 && visibleRows.every((r) => selectedIds.has(r.id));
+        return (
+          <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <select
+                  aria-label={tr("Filter Attribute Type")}
+                  value={attrFilter}
+                  onChange={(e) => {
+                    setAttrFilter(e.target.value);
+                    setSelectedIds(new Set());
+                  }}
+                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white"
+                >
+                  {ATTRIBUTE_TYPES.map((t) => (
+                    <option key={t} value={t}>
+                      {t.replace('_', ' ')}
+                    </option>
+                  ))}
+                </select>
+                <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    aria-label="Select all attributes"
+                    checked={allSelected}
+                    onChange={() => toggleSelectAllVisible(visibleRows)}
+                    className="rounded border-slate-300 text-[#0F3D91] focus:ring-[#0F3D91]"
+                  />
+                  Select All ({visibleRows.length})
+                </label>
+              </div>
 
-            <form onSubmit={handleInlineAddAttribute} className="flex items-center gap-2">
-              <input
-                type="text"
-                value={inlineAttrValue}
-                onChange={(e) => setInlineAttrValue(e.target.value)}
-                placeholder={
-                  language === 'mr'
-                    ? `${attrFilter.replace('_', ' ')} मध्ये नवीन मूल्य जोडा...`
-                    : `Add custom ${attrFilter.replace('_', ' ').toLowerCase()}...`
-                }
-                className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm w-60"
-              />
-              <button
-                type="submit"
-                disabled={addingInlineAttr || !inlineAttrValue.trim()}
-                className="inline-flex items-center gap-1 rounded-lg bg-[#0F3D91] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer disabled:opacity-50"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                {language === 'mr' ? 'जोडा' : 'Add Value'}
-              </button>
-            </form>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {attributes
-              .filter((a) => a.attribute_type === attrFilter)
-              .map((a) => (
+              <form onSubmit={handleInlineAddAttribute} className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={inlineAttrValue}
+                  onChange={(e) => setInlineAttrValue(e.target.value)}
+                  placeholder={
+                    language === 'mr'
+                      ? `${attrFilter.replace('_', ' ')} मध्ये नवीन मूल्य जोडा...`
+                      : `Add custom ${attrFilter.replace('_', ' ').toLowerCase()}...`
+                  }
+                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm w-60"
+                />
+                <button
+                  type="submit"
+                  disabled={addingInlineAttr || !inlineAttrValue.trim()}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#0F3D91] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0c3176] cursor-pointer disabled:opacity-50"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  {language === 'mr' ? 'जोडा' : 'Add Value'}
+                </button>
+              </form>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {visibleRows.map((a) => (
                 <span
                   key={a.id}
                   className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium ${
                     a.is_active
-                      ? 'bg-slate-50 border-slate-200 text-slate-800'
+                      ? selectedIds.has(a.id)
+                        ? 'bg-blue-50 border-[#0F3D91] text-[#0F3D91]'
+                        : 'bg-slate-50 border-slate-200 text-slate-800'
                       : 'bg-slate-100 border-slate-200 text-slate-400 line-through'
                   }`}
                 >
+                  <input
+                    type="checkbox"
+                    checked={selectedIds.has(a.id)}
+                    onChange={() => toggleRowSelect(a.id)}
+                    className="rounded border-slate-300 text-[#0F3D91] focus:ring-[#0F3D91]"
+                  />
                   {a.value}
-                  {a.is_active && (
+                  {a.is_active ? (
                     <button
                       type="button"
                       onClick={() => handleSoftDelete(a.id)}
@@ -950,12 +1275,22 @@ function MastersContent() {
                     >
                       <X className="w-3 h-3" />
                     </button>
+                  ) : (
+                    <button
+                      type="button"
+                      title="Restore"
+                      onClick={() => handleRestore(a.id)}
+                      className="text-emerald-600 hover:text-emerald-800 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                    </button>
                   )}
                 </span>
               ))}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Right Slide-over Drawer for Add / Edit */}
       {drawerOpen && (
@@ -1796,6 +2131,76 @@ function MastersContent() {
         title="Masters Catalog Bulk Import (Excel)"
         onImported={loadAllMasters}
       />
+      <TrinityImportModal
+        isOpen={trinityModalOpen}
+        onClose={() => setTrinityModalOpen(false)}
+        onImported={async (data) => {
+          await loadAllMasters();
+          notify(
+            'success',
+            `Trinity Cycles imported: ${data?.counts?.created || 0} created, ${data?.counts?.updated || 0} updated, ${data?.counts?.skipped || 0} skipped.`
+          );
+        }}
+      />
+      {bulkModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white shadow-2xl border border-slate-200 p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div
+                className={`rounded-lg p-2 ${
+                  bulkActionMode === 'RESTORE'
+                    ? 'bg-emerald-50 text-emerald-700'
+                    : 'bg-red-50 text-red-700'
+                }`}
+              >
+                {bulkActionMode === 'RESTORE' ? (
+                  <RotateCcw className="w-5 h-5" />
+                ) : (
+                  <AlertCircle className="w-5 h-5" />
+                )}
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  {bulkActionMode === 'RESTORE'
+                    ? `Activate ${selectedIds.size} Selected Record(s)?`
+                    : `Deactivate ${selectedIds.size} Selected Record(s)?`}
+                </h3>
+                <p className="mt-1 text-xs text-slate-600 leading-relaxed">
+                  {bulkActionMode === 'RESTORE'
+                    ? `Selected records in ${tr(TABS.find((t) => t.id === activeTab)?.label || activeTab)} will be marked active (is_active = true) again.`
+                    : `Records in ${tr(TABS.find((t) => t.id === activeTab)?.label || activeTab)} will be soft-deleted (is_active = false) so existing stock, invoices, and other shops/firms remain completely safe. You can restore them anytime using the "Inactive" or "All" filter.`}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={bulkSaving}
+                onClick={() => setBulkModalOpen(false)}
+                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={bulkSaving}
+                onClick={handleConfirmBulkAction}
+                className={`rounded-lg px-4 py-2 text-xs font-semibold text-white cursor-pointer disabled:opacity-60 ${
+                  bulkActionMode === 'RESTORE'
+                    ? 'bg-emerald-600 hover:bg-emerald-700'
+                    : 'bg-red-600 hover:bg-red-700'
+                }`}
+              >
+                {bulkSaving
+                  ? 'Processing...'
+                  : bulkActionMode === 'RESTORE'
+                    ? `Activate (${selectedIds.size})`
+                    : `Deactivate (${selectedIds.size})`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -60,7 +60,7 @@ export default function MobilePairingPanel({
           return pairingRes.data.primary_lan_url || urls[0] || '';
         });
         if (!offlineSync?.mobile_vps_url && pairingRes.data.mobile_vps_url) {
-          setVpsUrlInput(pairingRes.data.mobile_vps_url);
+          setVpsUrlInput((prev) => prev || pairingRes.data.mobile_vps_url);
         }
       }
     } catch (err) {

@@ -679,6 +679,704 @@ async function validateMasterCsvWithClient(client, shopId, { csvText = '', rows 
   };
 }
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const MASTER_ENTITY_TABLE_MAP = {
+  categories: 'categories',
+  category: 'categories',
+  companies: 'companies',
+  company: 'companies',
+  brands: 'brands',
+  brand: 'brands',
+  models: 'cycle_models',
+  model: 'cycle_models',
+  cycle_models: 'cycle_models',
+  variants: 'cycle_variants',
+  variant: 'cycle_variants',
+  cycle_variants: 'cycle_variants',
+  attributes: 'master_attributes',
+  attribute: 'master_attributes',
+  master_attributes: 'master_attributes',
+};
+
+/**
+ * Bulk soft-delete (deactivate) or restore master records for a single shop.
+ * NEVER executes hard DELETE queries so stock, invoices, and FK history stay intact.
+ */
+async function bulkDeactivateMastersWithClient(
+  client,
+  shopId,
+  { entityType, ids, isActive = false }
+) {
+  const key = String(entityType || '').trim().toLowerCase();
+  const table = MASTER_ENTITY_TABLE_MAP[key];
+  if (!table) {
+    const err = new Error(
+      'Invalid entity_type. Must be one of: categories, companies, brands, models, variants, attributes'
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+
+  if (!Array.isArray(ids) || ids.length === 0) {
+    const err = new Error('ids must be a non-empty array');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  // Deduplicate IDs while tracking invalid UUIDs as skipped
+  const uniqueRaw = Array.from(new Set(ids.map((v) => String(v || '').trim()).filter(Boolean)));
+  const validIds = [];
+  let skipped = 0;
+  for (const rawId of uniqueRaw) {
+    if (UUID_REGEX.test(rawId)) validIds.push(rawId);
+    else skipped += 1;
+  }
+
+  if (validIds.length === 0) {
+    return isActive
+      ? { restored: 0, deactivated: 0, skipped, updated_ids: [] }
+      : { deactivated: 0, skipped, updated_ids: [] };
+  }
+
+  const nextActive = Boolean(isActive);
+  const res = await client.query(
+    `UPDATE ${table}
+     SET is_active = $1, updated_at = NOW()
+     WHERE shop_id = $2
+       AND id = ANY($3::uuid[])
+       AND is_active IS DISTINCT FROM $1
+     RETURNING *`,
+    [nextActive, shopId, validIds]
+  );
+
+  for (const row of res.rows) {
+    await enqueueSync(client, shopId, table, row.id, 'UPDATE', row);
+  }
+
+  const updatedCount = res.rows.length;
+  skipped += Math.max(0, validIds.length - updatedCount);
+
+  return nextActive
+    ? {
+        updated: updatedCount,
+        restored: updatedCount,
+        deactivated: 0,
+        skipped,
+        updated_ids: res.rows.map((r) => r.id),
+      }
+    : {
+        updated: updatedCount,
+        deactivated: updatedCount,
+        skipped,
+        updated_ids: res.rows.map((r) => r.id),
+      };
+}
+
+// ----------------------------------------------------------------------------
+// Trinity Cycles Excel Import (15-day stock list refresh: Pargaon WH & Ludhiana WH)
+// ----------------------------------------------------------------------------
+
+function titleCaseWord(str) {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/\b([a-z])/g, (m) => m.toUpperCase());
+}
+
+function normalizeWheelSize(raw) {
+  const s = String(raw || '').trim().toUpperCase();
+  if (!s) return '';
+  if (/^700\s*C$/i.test(s)) return '700C';
+  const m = s.match(/(\d+(?:\.\d+)?)\s*(?:"|''|INCH|IN|T)?$/i);
+  if (m) return `${m[1]}T`;
+  return s;
+}
+
+function parseNumericCell(val) {
+  if (val === null || val === undefined || val === '') return null;
+  if (typeof val === 'number') return Number.isFinite(val) ? val : null;
+  if (typeof val === 'object' && val.result !== undefined) return parseNumericCell(val.result);
+  const cleaned = String(val).replace(/[₹$,\s]/g, '').trim();
+  if (!cleaned) return null;
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : null;
+}
+
+function cellText(val) {
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'object') {
+    if (val.text !== undefined) return String(val.text).trim();
+    if (Array.isArray(val.richText)) return val.richText.map((t) => t.text || '').join('').trim();
+    if (val.result !== undefined) return String(val.result).trim();
+  }
+  return String(val).trim();
+}
+
+function parseTrinityItemName(rawName, explicitSize = '', explicitSsMs = '') {
+  const original = String(rawName || '').replace(/\s+/g, ' ').trim();
+  if (!original) {
+    return {
+      brand: 'Trinity',
+      model_name: '',
+      size: 'Standard',
+      color: 'Standard',
+      gear_brake: '',
+      category: 'MTB (Mountain Bike)',
+      is_e_cycle: false,
+    };
+  }
+
+  // Extract parenthesized colour e.g. "(GREY/SILVER)"
+  let color = '';
+  const parenMatches = [...original.matchAll(/\(([^)]+)\)/g)];
+  let working = original;
+  for (let i = parenMatches.length - 1; i >= 0; i -= 1) {
+    const inside = parenMatches[i][1].trim();
+    // Skip pure spec tags like "(21S)" or "(SS)"
+    if (inside && !/^\d+\s*S$/i.test(inside) && !/^(SS|MS|DISC|IBC)$/i.test(inside)) {
+      color = titleCaseWord(inside.replace(/\s*\/\s*/g, '/'));
+      working = working.replace(parenMatches[i][0], ' ');
+      break;
+    }
+  }
+
+  // Strip trailing model year e.g. 2025 / 2026 / 2027
+  working = working.replace(/\b20[2-3]\d\b/g, ' ').replace(/\s+/g, ' ').trim();
+
+  // Extract wheel size if present in Item Name
+  let size = normalizeWheelSize(explicitSize);
+  if (!size) {
+    const sizeMatch = working.match(/\b(700\s*C|\d{2}(?:\.\d)?\s*(?:"|''|T|INCH))\b/i);
+    if (sizeMatch) {
+      size = normalizeWheelSize(sizeMatch[1]);
+      working = working.replace(sizeMatch[0], ' ');
+    }
+  }
+
+  // Extract SS/MS & speed/brake cues
+  const ssMsRaw = String(explicitSsMs || '').trim().toUpperCase();
+  const hasMultiSpeed =
+    ssMsRaw === 'MS' ||
+    /\b(21\s*S|24\s*S|27\s*S|7\s*S|18\s*S|MULTI\s*SPEED|GEAR|MS)\b/i.test(original);
+  const hasSingleSpeed = ssMsRaw === 'SS' || /\b(SINGLE\s*SPEED|\bSS\b)\b/i.test(original);
+  const hasDisc = /\bDISC\b|DUAL\s*DISC|HYD\s*DISC|MECH\s*DISC/i.test(original);
+  const hasHydDisc = /\bHYD(?:RAULIC)?\s*DISC\b/i.test(original);
+  const hasVBrake = /\bV[-\s]?BRAKE\b/i.test(original);
+  const hasCaliper = /\bCALIPER\b/i.test(original);
+
+  let gearPart = '';
+  const speedMatch = original.match(/\b(7|18|21|24|27)\s*S\b/i);
+  if (speedMatch) gearPart = `${speedMatch[1]} Speed`;
+  else if (hasMultiSpeed) gearPart = 'Multi Speed';
+  else if (hasSingleSpeed) gearPart = 'Single Speed';
+
+  let brakePart = '';
+  if (hasHydDisc) brakePart = 'Hydraulic Disc';
+  else if (hasDisc) brakePart = 'Mechanical Disc';
+  else if (hasVBrake) brakePart = 'V-Brake';
+  else if (hasCaliper) brakePart = 'Caliper';
+
+  const gearBrake = [gearPart, brakePart].filter(Boolean).join(' / ');
+
+  // Split brand (first token) vs model name
+  working = working.replace(/[-–—,/]+$/g, '').replace(/\s+/g, ' ').trim();
+  const tokens = working.split(' ').filter(Boolean);
+  const brand = tokens.length > 0 ? titleCaseWord(tokens[0]) : 'Trinity';
+  const modelCore = tokens.length > 1 ? tokens.slice(1).join(' ') : working;
+  const modelName = titleCaseWord(modelCore || original)
+    .replace(/\b(Ss|Ms|Mtb|Ibc|Dd|Fs|Sp|Jr)\b/g, (m) => m.toUpperCase())
+    .trim();
+
+  // Infer category
+  const numericSize = parseFloat(String(size || '').replace(/[^\d.]/g, '')) || 0;
+  const isECycle = /\b(E-CYCLE|E-BIKE|ELECTRIC|ECTRO|LITHIUM|BATTERY)\b/i.test(original);
+  let category = 'MTB (Mountain Bike)';
+  if (isECycle) category = 'E-Cycles';
+  else if (/LADY|LADIES|GIRL|WOMEN|STEP[-\s]?THROUGH/i.test(original)) category = 'Ladies Cycles';
+  else if (size === '700C' || /\b(HYBRID|ROAD|GRAVEL)\b/i.test(original)) category = 'Hybrid / Road';
+  else if (numericSize > 0 && numericSize <= 20) category = 'Kids Cycles';
+  else if (hasMultiSpeed) category = 'Gear Cycles';
+  else if (/\bFOLDING\b/i.test(original)) category = 'Folding Cycles';
+
+  return {
+    brand: brand || 'Trinity',
+    model_name: modelName || titleCaseWord(original),
+    size: size || 'Standard',
+    color: color || 'Standard',
+    gear_brake: gearBrake,
+    category,
+    is_e_cycle: isECycle,
+  };
+}
+
+function detectTrinityHeaderRow(aoaRows) {
+  const limit = Math.min(Array.isArray(aoaRows) ? aoaRows.length : 0, 25);
+  for (let r = 0; r < limit; r += 1) {
+    const row = Array.isArray(aoaRows[r]) ? aoaRows[r] : [];
+    const normalized = row.map((c) => cellText(c).toLowerCase().replace(/\s+/g, ' ').trim());
+    const hasItemName = normalized.some(
+      (h) => h === 'item name' || h === 'item description' || h.includes('item name')
+    );
+    const hasAnchor = normalized.some(
+      (h) =>
+        h === 'item code' ||
+        h === 'bdp' ||
+        h === 'mrp' ||
+        h === 'uom' ||
+        h.includes('item code')
+    );
+    if (hasItemName && hasAnchor) {
+      return { headerIndex: r, headers: normalized };
+    }
+  }
+  return null;
+}
+
+function extractTrinityRowsFromWorkbook(workbook) {
+  const rawRows = [];
+  const sheetsScanned = [];
+
+  workbook.eachSheet((worksheet) => {
+    const sheetName = String(worksheet.name || '').trim();
+    const aoa = [];
+    worksheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
+      const vals = [];
+      const maxCol = Math.max(row.cellCount || 0, 20);
+      for (let c = 1; c <= maxCol; c += 1) {
+        vals.push(row.getCell(c).value);
+      }
+      aoa[rowNumber - 1] = vals;
+    });
+
+    const detected = detectTrinityHeaderRow(aoa);
+    if (!detected) return;
+    sheetsScanned.push(sheetName);
+
+    const { headerIndex, headers } = detected;
+    const findCol = (matcher) => headers.findIndex(matcher);
+
+    const idxItemName = findCol((h) => h === 'item name' || h.includes('item name') || h === 'item description');
+    const idxItemCode = findCol((h) => h === 'item code' || h.includes('item code') || h === 'sku' || h === 'code');
+    const idxUom = findCol((h) => h === 'uom' || h === 'unit');
+    const idxBdp = findCol((h) => h === 'bdp' || h.includes('bdp') || h === 'dealer price' || h === 'purchase rate');
+    const idxMrp = findCol((h) => h === 'mrp' || h.includes('mrp'));
+    const idxScheme = findCol((h) => h === 'scheme');
+    const idxMonthScheme = findCol((h) => h.includes('scheme') && h !== 'scheme');
+    const idxSize = findCol((h) => h === 'size' || h === 'wheel size');
+    const idxSsMs = findCol((h) => h === 'ss/ms' || h.includes('ss/ms') || h === 'gear');
+
+    for (let r = headerIndex + 1; r < aoa.length; r += 1) {
+      const row = aoa[r];
+      if (!row) continue;
+      const itemName = idxItemName >= 0 ? cellText(row[idxItemName]) : '';
+      const itemCode = idxItemCode >= 0 ? cellText(row[idxItemCode]) : '';
+      if (!itemName && !itemCode) continue;
+      // Skip sub-header / total rows
+      if (/^(total|grand total|sub ?total|sr\.?\s*no|s\.?\s*no)/i.test(itemName)) continue;
+
+      const uom = idxUom >= 0 ? cellText(row[idxUom]) : 'PCS';
+      const bdp = idxBdp >= 0 ? parseNumericCell(row[idxBdp]) : null;
+      const mrp = idxMrp >= 0 ? parseNumericCell(row[idxMrp]) : null;
+      const scheme = idxScheme >= 0 ? cellText(row[idxScheme]) : '';
+      const monthScheme = idxMonthScheme >= 0 ? cellText(row[idxMonthScheme]) : '';
+      const sizeRaw = idxSize >= 0 ? cellText(row[idxSize]) : '';
+      const ssMsRaw = idxSsMs >= 0 ? cellText(row[idxSsMs]) : '';
+
+      rawRows.push({
+        sheet: sheetName,
+        row_number: r + 1,
+        item_name: itemName,
+        item_code: itemCode,
+        uom: uom || 'PCS',
+        bdp,
+        mrp,
+        scheme,
+        november_scheme: monthScheme,
+        size: sizeRaw,
+        ss_ms: ssMsRaw,
+      });
+    }
+  });
+
+  return { rows: rawRows, sheets_scanned: sheetsScanned };
+}
+
+function normalizeTrinityRow(row, idx) {
+  const itemName = String(row.item_name || row['Item Name'] || '').trim();
+  const itemCode = String(row.item_code || row['Item Code'] || row.sku || '').trim();
+  const uom = String(row.uom || row.UOM || 'PCS').trim().toUpperCase() || 'PCS';
+  const bdp = parseNumericCell(row.bdp ?? row.BDP ?? row.purchase_rate ?? row.cost);
+  const mrp = parseNumericCell(row.mrp ?? row.MRP);
+  const scheme = String(row.scheme || row.Scheme || '').trim();
+  const novScheme = String(row.november_scheme || row['NOVEMBER SCHEME'] || row.month_scheme || '').trim();
+  const sizeRaw = String(row.size || row.Size || '').trim();
+  const ssMsRaw = String(row.ss_ms || row['SS/MS'] || '').trim();
+  const sheet = String(row.sheet || '').trim();
+
+  const parsed = parseTrinityItemName(itemName, sizeRaw, ssMsRaw);
+  const brand = String(row.brand || parsed.brand || 'Trinity').trim();
+  const modelName = String(row.model_name || parsed.model_name || '').trim();
+  const size = String(parsed.size || 'Standard').trim();
+  const color = String(parsed.color || 'Standard').trim();
+  const category = String(row.category || parsed.category || 'MTB (Mountain Bike)').trim();
+  const gearBrake = String(row.gear_brake || parsed.gear_brake || '').trim();
+  const sku =
+    itemCode ||
+    `${brand.replace(/[^A-Za-z0-9]/g, '').slice(0, 4).toUpperCase()}-${modelName
+      .replace(/[^A-Za-z0-9]/g, '')
+      .slice(0, 8)
+      .toUpperCase()}-${size.replace(/[^A-Za-z0-9]/g, '').toUpperCase()}-${color
+      .replace(/[^A-Za-z0-9]/g, '')
+      .slice(0, 3)
+      .toUpperCase() || 'STD'}`;
+
+  return {
+    row_number: row.row_number || idx + 1,
+    sheet,
+    item_name: itemName,
+    item_code: itemCode,
+    sku: sku.slice(0, 100),
+    uom,
+    bdp: bdp !== null && bdp >= 0 ? bdp : 0,
+    mrp: mrp !== null && mrp >= 0 ? mrp : 0,
+    scheme,
+    november_scheme: novScheme,
+    ss_ms: ssMsRaw,
+    brand,
+    model_name: modelName,
+    category,
+    size,
+    color,
+    gear_brake: gearBrake,
+    is_e_cycle: Boolean(parsed.is_e_cycle),
+  };
+}
+
+async function findExistingTrinityVariant(client, shopId, norm) {
+  // 1) Exact SKU / Item Code match inside shop
+  if (norm.sku) {
+    const bySku = await client.query(
+      `SELECT v.*, m.name AS model_name, m.specs_json
+       FROM cycle_variants v
+       JOIN cycle_models m ON m.id = v.model_id
+       WHERE v.shop_id = $1
+         AND (LOWER(v.sku) = LOWER($2) OR LOWER(COALESCE(v.sku_code, '')) = LOWER($2))
+       LIMIT 1`,
+      [shopId, norm.sku]
+    );
+    if (bySku.rows.length > 0) return bySku.rows[0];
+  }
+
+  // 2) Fallback match by brand + model + size + color
+  const byAttrs = await client.query(
+    `SELECT v.*, m.name AS model_name, m.specs_json
+     FROM cycle_variants v
+     JOIN cycle_models m ON m.id = v.model_id
+     JOIN brands b ON b.id = m.brand_id
+     WHERE v.shop_id = $1
+       AND LOWER(b.name) = LOWER($2)
+       AND LOWER(m.name) = LOWER($3)
+       AND LOWER(COALESCE(v.size, v.wheel_size, '')) = LOWER($4)
+       AND LOWER(COALESCE(v.color, '')) = LOWER($5)
+     LIMIT 1`,
+    [shopId, norm.brand, norm.model_name, norm.size, norm.color]
+  );
+  return byAttrs.rows[0] || null;
+}
+
+async function validateTrinityImportWithClient(client, shopId, { rows = [] }) {
+  if (!Array.isArray(rows) || rows.length === 0) {
+    const err = new Error('No Trinity Cycles rows found in the uploaded file.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const counts = { created: 0, updated: 0, skipped: 0, errors: 0 };
+  const rowResults = [];
+  const seenKeys = new Set();
+
+  for (let i = 0; i < rows.length; i += 1) {
+    const norm = normalizeTrinityRow(rows[i], i);
+    if (!norm.item_name || !norm.model_name) {
+      counts.errors += 1;
+      rowResults.push({
+        ...norm,
+        action: 'ERROR',
+        status: 'ERROR',
+        message: 'Missing Item Name',
+      });
+      continue;
+    }
+
+    const dedupeKey = (norm.item_code || `${norm.brand}|${norm.model_name}|${norm.size}|${norm.color}`).toLowerCase();
+    if (seenKeys.has(dedupeKey)) {
+      counts.skipped += 1;
+      rowResults.push({
+        ...norm,
+        action: 'SKIP_DUPLICATE',
+        status: 'SKIPPED',
+        message: 'Duplicate item across sheets in this file',
+      });
+      continue;
+    }
+    seenKeys.add(dedupeKey);
+
+    const existing = await findExistingTrinityVariant(client, shopId, norm);
+    if (existing) {
+      counts.updated += 1;
+      rowResults.push({
+        ...norm,
+        action: 'UPDATE',
+        status: 'UPDATE',
+        message: `Will refresh pricing (BDP ₹${norm.bdp}, MRP ₹${norm.mrp})`,
+      });
+    } else {
+      counts.created += 1;
+      rowResults.push({
+        ...norm,
+        action: 'CREATE',
+        status: 'CREATE',
+        message: `Ready to create under Trinity Cycles → ${norm.brand}`,
+      });
+    }
+  }
+
+  return {
+    company: 'Trinity Cycles',
+    database_checked: true,
+    counts,
+    row_results: rowResults,
+  };
+}
+
+async function importTrinityWithClient(client, shopId, { rows = [], companyName = 'Trinity Cycles' }) {
+  if (!Array.isArray(rows) || rows.length === 0) {
+    const err = new Error('No Trinity Cycles rows found in the uploaded file.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const targetCompany = String(companyName || 'Trinity Cycles').trim() || 'Trinity Cycles';
+  const { company } = await ensureCompanyWithClient(
+    client,
+    shopId,
+    targetCompany,
+    'Trinity Cycles India Pvt Ltd'
+  );
+  if (company && !company.is_active) {
+    await client.query(`UPDATE companies SET is_active = TRUE, updated_at = NOW() WHERE id = $1`, [company.id]);
+  }
+
+  let created = 0;
+  let updated = 0;
+  let skipped = 0;
+  let errors = 0;
+  const rowResults = [];
+  const seenKeys = new Set();
+
+  for (let i = 0; i < rows.length; i += 1) {
+    const norm = normalizeTrinityRow(rows[i], i);
+    if (!norm.item_name || !norm.model_name) {
+      errors += 1;
+      rowResults.push({
+        ...norm,
+        status: 'ERROR',
+        message: 'Missing Item Name',
+      });
+      continue;
+    }
+
+    const dedupeKey = (norm.item_code || `${norm.brand}|${norm.model_name}|${norm.size}|${norm.color}`).toLowerCase();
+    if (seenKeys.has(dedupeKey)) {
+      skipped += 1;
+      rowResults.push({
+        ...norm,
+        status: 'SKIPPED',
+        message: 'Duplicate item across sheets in this file',
+      });
+      continue;
+    }
+    seenKeys.add(dedupeKey);
+
+    try {
+      const { brand } = await ensureBrandWithClient(client, shopId, company.id, norm.brand);
+      if (brand && !brand.is_active) {
+        await client.query(`UPDATE brands SET is_active = TRUE, updated_at = NOW() WHERE id = $1`, [brand.id]);
+      }
+      const { category } = await ensureCategoryWithClient(
+        client,
+        shopId,
+        norm.category,
+        null,
+        norm.is_e_cycle
+      );
+      if (category && !category.is_active) {
+        await client.query(`UPDATE categories SET is_active = TRUE, updated_at = NOW() WHERE id = $1`, [category.id]);
+      }
+
+      const gb = parseGearBrake(norm.gear_brake);
+      await upsertCustomAttributeWithClient(client, shopId, 'WHEEL_SIZE', norm.size);
+      await upsertCustomAttributeWithClient(client, shopId, 'COLOUR', norm.color);
+      await upsertCustomAttributeWithClient(client, shopId, 'GEAR_BRAKE', gb.gear_brake);
+
+      // Upsert model
+      const existingModRes = await client.query(
+        `SELECT * FROM cycle_models
+         WHERE shop_id = $1 AND brand_id = $2 AND LOWER(name) = LOWER($3)
+         LIMIT 1`,
+        [shopId, brand.id, norm.model_name]
+      );
+      let modelRow = existingModRes.rows[0] || null;
+
+      const pricingMeta = {
+        item_name: norm.item_name,
+        item_code: norm.item_code || norm.sku,
+        bdp: norm.bdp,
+        purchase_rate: norm.bdp,
+        mrp: norm.mrp,
+        uom: norm.uom,
+        scheme: norm.scheme || null,
+        november_scheme: norm.november_scheme || null,
+        ss_ms: norm.ss_ms || null,
+        warehouse: norm.sheet || null,
+        updated_at: new Date().toISOString(),
+      };
+
+      if (!modelRow) {
+        const modId = crypto.randomUUID();
+        const specs = { trinity_pricing: { [norm.sku]: pricingMeta } };
+        const modIns = await client.query(
+          `INSERT INTO cycle_models (
+             id, shop_id, company_id, brand_id, category_id, name,
+             is_e_cycle, is_electric, hsn_code, gst_rate, warranty_months, unit_uqc,
+             gear_spec, brake_spec, gear_brake, wheel_type, cycle_type,
+             specs_json, is_active
+           )
+           VALUES (
+             $1, $2, $3, $4, $5, $6,
+             $7, $7, '87120010', 5.0, 12, 'PCS',
+             $8, $9, $10, $11, $12,
+             $13::jsonb, TRUE
+           )
+           RETURNING *`,
+          [
+            modId,
+            shopId,
+            company.id,
+            brand.id,
+            category.id,
+            norm.model_name,
+            norm.is_e_cycle,
+            gb.gear_spec,
+            gb.brake_spec,
+            gb.gear_brake,
+            norm.size || null,
+            norm.is_e_cycle ? 'Electric Cycle (E-Cycle)' : 'Standard Bicycle',
+            JSON.stringify(specs),
+          ]
+        );
+        modelRow = modIns.rows[0];
+        await enqueueSync(client, shopId, 'cycle_models', modId, 'INSERT', modelRow);
+      } else {
+        const nextSpecs = {
+          ...(modelRow.specs_json && typeof modelRow.specs_json === 'object' ? modelRow.specs_json : {}),
+        };
+        nextSpecs.trinity_pricing = {
+          ...(nextSpecs.trinity_pricing && typeof nextSpecs.trinity_pricing === 'object'
+            ? nextSpecs.trinity_pricing
+            : {}),
+          [norm.sku]: pricingMeta,
+        };
+        const modUpd = await client.query(
+          `UPDATE cycle_models
+           SET company_id = $1,
+               is_active = TRUE,
+               specs_json = $2::jsonb,
+               updated_at = NOW()
+           WHERE id = $3 AND shop_id = $4
+           RETURNING *`,
+          [company.id, JSON.stringify(nextSpecs), modelRow.id, shopId]
+        );
+        modelRow = modUpd.rows[0] || modelRow;
+        await enqueueSync(client, shopId, 'cycle_models', modelRow.id, 'UPDATE', modelRow);
+      }
+
+      // Upsert variant
+      const existingVar = await findExistingTrinityVariant(client, shopId, norm);
+      if (existingVar) {
+        const varUpd = await client.query(
+          `UPDATE cycle_variants
+           SET mrp = CASE WHEN $1::numeric > 0 THEN $1::numeric ELSE mrp END,
+               default_selling_price = CASE
+                 WHEN COALESCE(default_selling_price, 0) = 0 AND $1::numeric > 0 THEN $1::numeric
+                 ELSE default_selling_price
+               END,
+               size = COALESCE(NULLIF($2, ''), size),
+               wheel_size = COALESCE(NULLIF($2, ''), wheel_size),
+               color = COALESCE(NULLIF($3, ''), color),
+               gear_spec = COALESCE(NULLIF($4, ''), gear_spec),
+               gear_brake = COALESCE(NULLIF($5, ''), gear_brake),
+               is_active = TRUE,
+               updated_at = NOW()
+           WHERE id = $6 AND shop_id = $7
+           RETURNING *`,
+          [norm.mrp, norm.size, norm.color, gb.gear_spec || '', gb.gear_brake || '', existingVar.id, shopId]
+        );
+        await enqueueSync(client, shopId, 'cycle_variants', existingVar.id, 'UPDATE', varUpd.rows[0]);
+        updated += 1;
+        rowResults.push({
+          ...norm,
+          variant_id: existingVar.id,
+          status: 'UPDATED',
+          message: `Updated BDP ₹${norm.bdp} / MRP ₹${norm.mrp}`,
+        });
+      } else {
+        const varId = crypto.randomUUID();
+        const varIns = await client.query(
+          `INSERT INTO cycle_variants (
+             id, shop_id, model_id, sku, sku_code, wheel_size, size, color,
+             gear_spec, gear_brake, mrp, default_selling_price, default_gst_rate, min_stock_alert, unit_uqc, is_active
+           )
+           VALUES ($1, $2, $3, $4, $4, $5, $5, $6, $7, $8, $9, $9, 5.0, 2, 'PCS', TRUE)
+           RETURNING *`,
+          [
+            varId,
+            shopId,
+            modelRow.id,
+            norm.sku,
+            norm.size,
+            norm.color,
+            gb.gear_spec,
+            gb.gear_brake,
+            norm.mrp,
+          ]
+        );
+        await enqueueSync(client, shopId, 'cycle_variants', varId, 'INSERT', varIns.rows[0]);
+        created += 1;
+        rowResults.push({
+          ...norm,
+          variant_id: varId,
+          status: 'CREATED',
+          message: `Created (${norm.sku}) — BDP ₹${norm.bdp} / MRP ₹${norm.mrp}`,
+        });
+      }
+    } catch (rowErr) {
+      errors += 1;
+      rowResults.push({
+        ...norm,
+        status: 'ERROR',
+        message: rowErr.message || 'Failed to upsert item',
+      });
+    }
+  }
+
+  return {
+    company: targetCompany,
+    counts: { created, updated, skipped, errors },
+    row_results: rowResults,
+  };
+}
+
 module.exports = {
   STANDARD_CATEGORIES,
   STANDARD_COMPANIES_AND_BRANDS,
@@ -695,4 +1393,10 @@ module.exports = {
   seedMasterDefaultsWithClient,
   importMasterCsvWithClient,
   validateMasterCsvWithClient,
+  bulkDeactivateMastersWithClient,
+  parseTrinityItemName,
+  detectTrinityHeaderRow,
+  extractTrinityRowsFromWorkbook,
+  validateTrinityImportWithClient,
+  importTrinityWithClient,
 };

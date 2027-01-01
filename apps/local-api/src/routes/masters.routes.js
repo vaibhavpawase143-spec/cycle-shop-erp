@@ -1,9 +1,15 @@
 const express = require('express');
+const multer = require('multer');
 const { authenticateJwt } = require('../middleware/authRls');
 const {
   seedDefaults,
   importCsv,
   validateCsv,
+  bulkDeactivate,
+  bulkActivate,
+  bulkStatus,
+  validateTrinityImport,
+  importTrinity,
   listCategories,
   createCategory,
   updateCategory,
@@ -31,12 +37,21 @@ const {
 } = require('../controllers/masters.controller');
 
 const router = express.Router();
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 },
+});
 
 router.use(authenticateJwt);
 
 router.post('/seed-defaults', seedDefaults);
 router.post('/validate-csv', validateCsv);
 router.post('/import-csv', importCsv);
+router.post('/bulk-deactivate', bulkDeactivate);
+router.post('/bulk-activate', bulkActivate);
+router.post('/bulk-status', bulkStatus);
+router.post('/trinity-import/validate', upload.single('file'), validateTrinityImport);
+router.post('/trinity-import', upload.single('file'), importTrinity);
 
 // Categories
 router.get('/categories', listCategories);
