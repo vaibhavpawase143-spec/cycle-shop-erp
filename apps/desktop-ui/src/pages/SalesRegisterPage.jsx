@@ -66,6 +66,7 @@ function SalesRegisterContent({ activeShop }) {
 
   const [printOpen, setPrintOpen] = useState(false);
   const [printInvoice, setPrintInvoice] = useState(null);
+  const [waNotice, setWaNotice] = useState(null);
   const [returnOpen, setReturnOpen] = useState(false);
   const [returnInvoiceId, setReturnInvoiceId] = useState(null);
   const [warrantyOpen, setWarrantyOpen] = useState(false);
@@ -289,6 +290,21 @@ function SalesRegisterContent({ activeShop }) {
       </div>
 
       {/* Invoices vs Estimations Switcher */}
+      {waNotice && (
+        <div className={`rounded-xl border px-3 py-2 text-xs flex items-center justify-between gap-2 ${
+          waNotice.badge?.includes('API')
+            ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+            : 'border-amber-200 bg-amber-50 text-amber-900'
+        }`}>
+          <span>
+            <strong>{waNotice.badge || 'WhatsApp Ready'}</strong>
+            {waNotice.filePath ? ` — ${waNotice.filePath}` : ''}
+          </span>
+          <button type="button" onClick={() => setWaNotice(null)} className="text-[11px] font-bold hover:underline cursor-pointer">
+            Dismiss
+          </button>
+        </div>
+      )}
       <div className="flex items-center gap-2 border-b border-slate-200 pb-2 text-xs">
         <button
           type="button"
@@ -583,8 +599,11 @@ function SalesRegisterContent({ activeShop }) {
                       <div className="inline-flex items-center gap-1">
                         <button
                           type="button"
-                          onClick={() => shareInvoiceWhatsAppWithPdf({ invoice: inv, shopNameFallback: activeShop?.name })}
-                          title={`${t.sendWhatsapp} (PDF + Text)`}
+                          onClick={async () => {
+                            const res = await shareInvoiceWhatsAppWithPdf({ invoice: inv, shopNameFallback: activeShop?.name });
+                            setWaNotice(res);
+                          }}
+                          title={`${t.sendWhatsapp} (PDF)`}
                           className="p-1.5 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 cursor-pointer"
                         >
                           <MessageCircle className="w-3.5 h-3.5" />

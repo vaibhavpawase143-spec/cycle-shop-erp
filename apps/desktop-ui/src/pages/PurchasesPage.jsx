@@ -17,12 +17,14 @@ import { emitDataUpdated } from '../utils/dataSync';
 import apiClient from '../api/client';
 import SearchableStateSelect from '../components/common/SearchableStateSelect';
 import SearchableBankSelect from '../components/common/SearchableBankSelect';
+import PurchaseOrdersPanel from '../components/purchases/PurchaseOrdersPanel';
 import { sanitizeNumericInput } from '../utils/numericInput';
 import { useLanguage } from '../i18n/LanguageContext';
 import { REMAINING_STRINGS, remainingText } from '../i18n/remainingStrings';
 
 const TABS = [
   { id: 'new', label: 'New Purchase (F4)' },
+  { id: 'po', label: 'Purchase Orders (PO → GRN)' },
   { id: 'register', label: 'Purchase Register' },
   { id: 'short', label: 'Short Received' },
   { id: 'transport', label: 'Transport & POD' },
@@ -165,6 +167,7 @@ function PurchasesContent({ activeFirm }) {
   // Purchase Return Form
   const [returnForm, setReturnForm] = useState({
     cycle_unit_id: '',
+    supplier_id: '',
     reason: '',
     return_amount: '',
     credit_note_no: '',
@@ -678,7 +681,7 @@ function PurchasesContent({ activeFirm }) {
         'success',
         tr('Purchase Return {{number}} created.', { number: data.purchase_return.return_no })
       );
-      setReturnForm({ cycle_unit_id: '', reason: '', return_amount: '', credit_note_no: '' });
+      setReturnForm({ cycle_unit_id: '', supplier_id: '', reason: '', return_amount: '', credit_note_no: '' });
       await loadAll();
     } catch (err) {
       notify('error', err.response?.data?.error || tr("Failed to create purchase return"));
@@ -732,10 +735,55 @@ function PurchasesContent({ activeFirm }) {
                 : 'border-transparent text-slate-500 hover:text-slate-800'
             }`}
           >
-            {tab.id === 'new' ? s.newPurchase : tab.id === 'register' ? s.register : tab.id === 'short' ? s.short : tab.id === 'transport' ? s.transport : s.returns}
+            {tab.id === 'new' ? s.newPurchase : tab.id === 'po' ? 'Purchase Orders (PO)' : tab.id === 'register' ? s.register : tab.id === 'short' ? s.short : tab.id === 'transport' ? s.transport : s.returns}
           </button>
         ))}
       </div>
+
+      {/* TAB: Purchase Orders (PO -> GRN Validation) */}
+      {activeTab === 'po' && (
+        <PurchaseOrdersPanel
+          suppliers={meta.suppliers || []}
+          spareCatalog={spareCatalog || []}
+          variants={meta.variants || []}
+          activeFirm={activeFirm || meta.active_firm}
+          onVariantCreated={(createdVariant) => {
+            if (createdVariant?.id) {
+              setMeta((prev) => ({
+                ...prev,
+                variants: [...(Array.isArray(prev.variants) ? prev.variants : []).filter((v) => v.id !== createdVariant.id), createdVariant],
+              }));
+            }
+            emitDataUpdated('masters');
+            apiClient
+              .get('/purchases/meta')
+              .then(({ data }) => {
+                if (data && Array.isArray(data.variants)) {
+                  setMeta((prev) => {
+                    const merged = new Map();
+                    for (const v of data.variants) {
+                      if (v?.id) merged.set(v.id, v);
+                    }
+                    if (createdVariant?.id && !merged.has(createdVariant.id)) {
+                      merged.set(createdVariant.id, createdVariant);
+                    }
+                    return { ...data, variants: Array.from(merged.values()) };
+                  });
+                }
+              })
+              .catch(() => {
+                // Keep optimistic variant merged locally
+              });
+          }}
+          onGrnPosted={() => {
+            loadSparePartsCatalog();
+            loadAll();
+            emitDataUpdated('stock');
+            emitDataUpdated('spare-parts');
+            emitDataUpdated('purchases');
+          }}
+        />
+      )}
 
       {/* TAB 1: New Purchase (F4) */}
       {activeTab === 'new' && (
@@ -1596,17 +1644,38 @@ function PurchasesContent({ activeFirm }) {
                 </tr>
               ) : (
                 shortItems.map((item) => (
-                  <tr key={item.id}>
+                  <tr key={`${item.source_type || 'PUR'}-${item.id}`}>
                     <td className="px-4 py-3">
-                      <p className="font-semibold text-slate-900">{item.internal_pur_no}</p>
+                      <div className="flex items-center gap-2">
+                        <p className="font-semibold text-slate-900">{item.internal_pur_no}</p>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                            item.source_type === 'PO'
+                              ? 'bg-indigo-50 text-indigo-700'
+                              : 'bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          {item.source_type === 'PO' ? 'PO' : 'PUR'}
+                        </span>
+                      </div>
                       <p className="text-xs text-slate-500">{item.supplier_name}</p>
                     </td>
                     <td className="px-4 py-3 text-xs text-slate-700">
-                      {item.model_name} ({item.size} / {item.color})
+                      {item.model_name}
+                      {item.size || item.color ? ` (${[item.size, item.color].filter(Boolean).join(' / ')})` : ''}
                     </td>
                     <td className="px-4 py-3">{item.invoiced_qty}</td>
-                    <td className="px-4 py-3">{item.received_qty}</td>
-                    <td className="px-4 py-3 font-bold text-red-700">{item.short_qty} PCS</td>
+                    <td className="px-4 py-3">
+                      {item.received_qty}
+                      {Number(item.damaged_qty || 0) > 0 && (
+                        <span className="block text-[11px] text-amber-700">
+                          {tr("Damaged:")} {item.damaged_qty}
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 font-bold text-red-700">
+                      {item.short_qty} {item.unit_code || 'PCS'}
+                    </td>
                   </tr>
                 ))
               )}
@@ -1629,39 +1698,52 @@ function PurchasesContent({ activeFirm }) {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {transportList.map((td) => (
-                <tr key={td.id}>
-                  <td className="px-4 py-3">
-                    <p className="font-semibold text-slate-900">{td.transporter_name}</p>
-                    <p className="text-xs text-slate-500">{tr("GCN:")}{td.gr_rr_gcn_no} &bull; {td.internal_pur_no}
-                    </p>
-                  </td>
-                  <td className="px-4 py-3 text-xs text-slate-700">
-                    {td.pvt_marka || '—'} / {td.nag_packages || 0}{' '}{tr("NAG /")}{' '}{td.charged_weight || 0} kg
-                  </td>
-                  <td className="px-4 py-3 text-xs text-slate-600">{td.transit_risk || '—'}</td>
-                  <td className="px-4 py-3">
-                    <span
-                      className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                        td.pod_status === 'RECEIVED'
-                          ? 'bg-emerald-50 text-emerald-700'
-                          : 'bg-amber-50 text-amber-800'
-                      }`}
-                    >
-                      {td.pod_status}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 text-right">
-                    {td.pod_status === 'PENDING' && (
-                      <button
-                        type="button"
-                        onClick={() => handleMarkPod(td.id)}
-                        className="rounded-lg bg-[#0F3D91] px-3 py-1 text-xs font-semibold text-white cursor-pointer"
-                      >{tr("Mark POD Received")}</button>
-                    )}
+              {transportList.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="px-4 py-6 text-center text-xs text-slate-500">
+                    {tr("No transport / POD entries found. Transport details appear here when entered on a purchase or Cycle GRN with received quantity > 0.")}
                   </td>
                 </tr>
-              ))}
+              ) : (
+                transportList.map((td) => (
+                  <tr key={td.id}>
+                    <td className="px-4 py-3">
+                      <p className="font-semibold text-slate-900">{td.transporter_name}</p>
+                      <p className="text-xs text-slate-500">{tr("GCN:")}{td.gr_rr_gcn_no} &bull; {td.internal_pur_no}
+                      </p>
+                    </td>
+                    <td className="px-4 py-3 text-xs text-slate-700">
+                      {td.pvt_marka || '—'} / {td.nag_packages || 0}{' '}{tr("NAG /")}{' '}{td.charged_weight || 0} kg
+                    </td>
+                    <td className="px-4 py-3 text-xs text-slate-600">{td.transit_risk || '—'}</td>
+                    <td className="px-4 py-3">
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                          td.pod_status === 'RECEIVED'
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : 'bg-amber-50 text-amber-800'
+                        }`}
+                      >
+                        {td.pod_status}
+                      </span>
+                      {td.pod_date && (
+                        <p className="mt-0.5 text-[11px] text-slate-500">
+                          {String(td.pod_date).slice(0, 10)}
+                        </p>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      {td.pod_status === 'PENDING' && (
+                        <button
+                          type="button"
+                          onClick={() => handleMarkPod(td.id)}
+                          className="rounded-lg bg-[#0F3D91] px-3 py-1 text-xs font-semibold text-white cursor-pointer"
+                        >{tr("Mark POD Received")}</button>
+                      )}
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>
@@ -1685,6 +1767,7 @@ function PurchasesContent({ activeFirm }) {
                   setReturnForm({
                     ...returnForm,
                     cycle_unit_id: e.target.value,
+                    supplier_id: u?.supplier_id || meta.suppliers?.[0]?.id || '',
                     return_amount: u ? String(u.landing_cost) : '',
                   });
                 }}
@@ -1698,6 +1781,32 @@ function PurchasesContent({ activeFirm }) {
                 ))}
               </select>
             </div>
+            {(() => {
+              const selectedUnit = meta.available_units.find((item) => item.id === returnForm.cycle_unit_id);
+              if (selectedUnit && !selectedUnit.supplier_id) {
+                return (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      {tr("Supplier (for Direct Stock Return) *")}
+                    </label>
+                    <select
+                      required
+                      value={returnForm.supplier_id || ''}
+                      onChange={(e) => setReturnForm({ ...returnForm, supplier_id: e.target.value })}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
+                    >
+                      <option value="">{tr("Select Supplier")}</option>
+                      {meta.suppliers.map((sup) => (
+                        <option key={sup.id} value={sup.id}>
+                          {sup.name} ({sup.supply_scope || 'CYCLE'})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                );
+              }
+              return null;
+            })()}
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">{tr("Return Amount (₹)")}</label>
               <input

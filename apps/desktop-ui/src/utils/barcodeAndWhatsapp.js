@@ -137,14 +137,30 @@ function buildInvoiceShareContext(invoice, shopNameFallback = 'CyclePro Showroom
   return { text: lines.join('\n'), phonePrefix };
 }
 
+export function normalizeIndianMobile(raw) {
+  const cleaned = String(raw || '').replace(/[^\d+]/g, '');
+  let digits = cleaned.replace(/^\+/, '');
+  if (digits.length === 12 && digits.startsWith('91')) digits = digits.slice(2);
+  else if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);
+  if (!/^[6-9]\d{9}$/.test(digits)) return null;
+  return {
+    digits,
+    waPhone: `91${digits}`,
+    e164: `+91${digits}`,
+    display: `+91 ${digits.slice(0, 5)} ${digits.slice(5)}`,
+  };
+}
+
 /**
  * Formats a WhatsApp `wa.me` URL pre-filled with the formatted invoice summary.
  */
-export function buildWhatsAppInvoiceUrl(invoice, shopNameFallback = 'CyclePro Showroom') {
+export function buildWhatsAppInvoiceUrl(invoice, shopNameFallback = 'CyclePro Showroom', mobileOverride = null) {
   if (!invoice) return 'https://wa.me/';
   const { text, phonePrefix } = buildInvoiceShareContext(invoice, shopNameFallback);
+  const norm = mobileOverride ? normalizeIndianMobile(mobileOverride) : null;
+  const finalPhone = norm ? norm.waPhone : phonePrefix;
   const encoded = encodeURIComponent(text);
-  return phonePrefix ? `https://wa.me/${phonePrefix}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
+  return finalPhone ? `https://wa.me/${finalPhone}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
 }
 
 export function buildPrintableInvoiceHtml(printableElement, title = 'CyclePro Invoice') {
@@ -173,55 +189,156 @@ export function buildPrintableInvoiceHtml(printableElement, title = 'CyclePro In
  * Opens WhatsApp with the formatted bill text AND exports the bill PDF
  * (direct PDF file in Downloads via Electron IPC, or browser print-to-PDF fallback).
  */
+export function getInvoicePdfFilename(invoice = {}) {
+  const raw = String(invoice?.invoice_no || invoice?.invoice_number || invoice?.estimate_no || 'INVOICE').trim();
+  const safe = raw.replace(/[\\/]+/g, '_').replace(/[^A-Za-z0-9._-]/g, '_').replace(/^_+|_+$/g, '') || 'INVOICE';
+  return `CyclePro_${safe}.pdf`;
+}
+
+export async function downloadStyledInvoicePdf({ invoice, printableElement = null }) {
+  const filename = getInvoicePdfFilename(invoice);
+  if (printableElement && window?.cycleproDesktop?.exportInvoicePdf) {
+    const html = buildPrintableInvoiceHtml(printableElement, filename.replace(/\.pdf$/i, ''));
+    if (html) {
+      const res = await window.cycleproDesktop.exportInvoicePdf({
+        html,
+        filename,
+        revealInFolder: true,
+      });
+      if (res?.ok) return { ok: true, mode: 'ELECTRON_PDF', filePath: res.filePath || filename };
+    }
+  }
+  if (invoice?.id && typeof document !== 'undefined') {
+    const pdfRes = await apiClient.get(`/sales/invoices/${invoice.id}/pdf`, { responseType: 'blob' });
+    const blobUrl = URL.createObjectURL(new Blob([pdfRes.data], { type: 'application/pdf' }));
+    const a = document.createElement('a');
+    a.href = blobUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+    return { ok: true, mode: 'BROWSER_PDF_DOWNLOAD', filePath: filename };
+  }
+  return { ok: false, mode: 'UNSAVED_DRAFT', error: 'Save invoice first to download PDF.' };
+}
+
 export async function shareInvoiceWhatsAppWithPdf({
   invoice,
   shopNameFallback = 'CyclePro Showroom',
   printableElement = null,
+  mobileOverride = null,
 }) {
-  const waUrl = buildWhatsAppInvoiceUrl(invoice, shopNameFallback);
-  const invoiceNo = String(invoice?.invoice_no || invoice?.invoice_number || invoice?.estimate_no || 'Invoice')
-    .replace(/[^A-Za-z0-9_-]/g, '_');
+  if (!invoice?.id) {
+    return {
+      ok: false,
+      mode: 'UNSAVED_DRAFT',
+      error: 'Please save the invoice before sending PDF on WhatsApp.',
+      filePath: null,
+    };
+  }
 
-  // Open WhatsApp synchronously in the user-gesture tick so browser popup blockers never block it
+  const effectiveMobile = mobileOverride || invoice?.customer_mobile || invoice?.customer_phone || '';
+  const norm = effectiveMobile ? normalizeIndianMobile(effectiveMobile) : null;
+  const waUrl = buildWhatsAppInvoiceUrl(invoice, shopNameFallback, effectiveMobile);
+  const rawInvNo = String(invoice?.invoice_no || invoice?.invoice_number || invoice?.estimate_no || 'INVOICE').trim();
+  const filename = getInvoicePdfFilename(invoice);
+
+  // Priority 1: Direct WhatsApp Cloud API or configured backend relay (no manual attach needed)
+  if (norm) {
+    try {
+      const apiRes = await apiClient.post(`/sales/invoices/${invoice.id}/send-whatsapp`, {
+        mobile: norm.e164,
+      });
+      if (apiRes?.data?.mode === 'CLOUD_API_SENT' || apiRes?.data?.mode === 'RELAY_SENT') {
+        return {
+          ok: true,
+          mode: apiRes.data.mode,
+          badge: 'Sent via WhatsApp API',
+          waUrl: apiRes.data.wa_url || waUrl,
+          filePath: apiRes.data.filename || filename,
+          displayMobile: apiRes.data.display_mobile || norm.display,
+        };
+      }
+    } catch {
+      // fall through gracefully to PDF download + Web Share / wa.me
+    }
+  }
+
+  // Fallback: Download real Tax Invoice PDF cleanly
+  let pdfResult = { ok: false, mode: 'TEXT_ONLY', filePath: null };
+  let pdfBlob = null;
+
+  if (printableElement && window?.cycleproDesktop?.exportInvoicePdf) {
+    const html = buildPrintableInvoiceHtml(printableElement, `Invoice_${safeInvNo}`);
+    if (html) {
+      pdfResult = await window.cycleproDesktop.exportInvoicePdf({
+        html,
+        filename,
+        revealInFolder: true,
+      });
+      if (pdfResult?.ok) {
+        pdfResult.mode = 'ELECTRON_PDF';
+        pdfResult.badge = 'PDF downloaded — attach in WhatsApp';
+      } else {
+        pdfResult.mode = 'TEXT_ONLY';
+      }
+    }
+  }
+
+  if (pdfResult.mode === 'TEXT_ONLY' && typeof document !== 'undefined') {
+    try {
+      const pdfRes = await apiClient.get(`/sales/invoices/${invoice.id}/pdf`, { responseType: 'blob' });
+      pdfBlob = new Blob([pdfRes.data], { type: 'application/pdf' });
+      const blobUrl = URL.createObjectURL(pdfBlob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+      pdfResult = {
+        ok: true,
+        mode: 'BROWSER_PDF_DOWNLOAD',
+        badge: 'PDF downloaded — attach in WhatsApp',
+        filePath: filename,
+      };
+    } catch {
+      pdfResult = { ok: false, mode: 'BROWSER_PRINT', badge: 'Text ready — print/save PDF to attach', filePath: null };
+    }
+  }
+
+  // Try native Web Share API with file attachment when supported (mobile/modern browsers)
+  if (pdfBlob && typeof navigator !== 'undefined' && typeof File !== 'undefined' && typeof navigator.share === 'function') {
+    try {
+      const pdfFile = new File([pdfBlob], filename, { type: 'application/pdf' });
+      if (typeof navigator.canShare !== 'function' || navigator.canShare({ files: [pdfFile] })) {
+        const { text } = buildInvoiceShareContext(invoice, shopNameFallback);
+        await navigator.share({ title: `Tax Invoice ${rawInvNo}`, text: text.replace(/\*/g, ''), files: [pdfFile] });
+        return {
+          ...pdfResult,
+          mode: 'WEB_SHARE_SENT',
+          badge: 'Shared PDF via device share sheet',
+          waUrl,
+        };
+      }
+    } catch {
+      // user cancelled or unsupported — fall back to wa.me
+    }
+  }
+
   let openedWin = null;
   if (typeof window !== 'undefined') {
     openedWin = window.open(waUrl, '_blank', 'noopener,noreferrer');
   }
 
-  let pdfResult = { ok: false, mode: 'TEXT_ONLY', filePath: null };
-
-  if (printableElement) {
-    const html = buildPrintableInvoiceHtml(printableElement, `Invoice_${invoiceNo}`);
-    if (window?.cycleproDesktop?.exportInvoicePdf && html) {
-      pdfResult = await window.cycleproDesktop.exportInvoicePdf({
-        html,
-        filename: `CyclePro_${invoiceNo}.pdf`,
-        revealInFolder: true,
-      });
-      pdfResult.mode = pdfResult.ok ? 'ELECTRON_PDF' : 'TEXT_ONLY';
-    }
-  }
-
-  if (pdfResult.mode === 'TEXT_ONLY' && invoice?.id && typeof document !== 'undefined') {
-    try {
-      const pdfRes = await apiClient.get(`/sales/invoices/${invoice.id}/pdf`, { responseType: 'blob' });
-      const blobUrl = URL.createObjectURL(new Blob([pdfRes.data], { type: 'application/pdf' }));
-      const a = document.createElement('a');
-      a.href = blobUrl;
-      a.download = `CyclePro_${invoiceNo}.pdf`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
-      pdfResult = { ok: true, mode: 'BROWSER_PDF_DOWNLOAD', filePath: `CyclePro_${invoiceNo}.pdf` };
-    } catch {
-      pdfResult = { ok: false, mode: 'BROWSER_PRINT', filePath: null };
-    }
-  } else if (pdfResult.mode === 'TEXT_ONLY' && printableElement && typeof window !== 'undefined') {
-    pdfResult = { ok: true, mode: 'BROWSER_PRINT', filePath: null };
-  }
-
-  return { waUrl, popupBlocked: !openedWin, ...pdfResult };
+  return {
+    waUrl,
+    popupBlocked: !openedWin,
+    ...pdfResult,
+    badge: pdfResult.badge || 'PDF downloaded — attach in WhatsApp',
+  };
 }
 
 /**

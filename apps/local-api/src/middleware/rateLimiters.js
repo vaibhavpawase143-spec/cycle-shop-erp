@@ -22,7 +22,14 @@ const superAdminLoginLimiter = createLimiter({
   message: 'Too many super-admin login attempts, please try again later.',
 });
 
+const mobileApprovalLimiter = createLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 180,
+  message: 'Too many device approval status checks, please try again later.',
+});
+
 module.exports = {
   authRateLimiter,
   superAdminLoginLimiter,
+  mobileApprovalLimiter,
 };

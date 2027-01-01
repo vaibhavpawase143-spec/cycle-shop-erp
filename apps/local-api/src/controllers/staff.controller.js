@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const { withShopRls } = require('../middleware/authRls');
 const { saveAvatarFile } = require('../utils/avatarUpload');
+const { UUID_REGEX } = require('../utils/schemaHelpers');
 
 const MOBILE_REGEX = /^[6-9]\d{9}$/;
 
@@ -1114,7 +1115,10 @@ async function deleteStaff(req, res) {
 
 async function uploadStaffPhoto(req, res) {
   const { shop_id: shopId, user_id: actorUserId } = req.user;
-  const staffId = req.params.id;
+  const staffId = String(req.params.id || '').trim();
+  if (!UUID_REGEX.test(staffId)) {
+    return res.status(400).json({ error: 'Invalid staff id' });
+  }
   if (!req.file) {
     return res.status(400).json({ error: 'Please select an image file (JPG, PNG, or WEBP).' });
   }
@@ -1158,7 +1162,10 @@ async function uploadStaffPhoto(req, res) {
 
 async function updateStaffDiscountSettings(req, res) {
   const { shop_id: shopId } = req.user;
-  const staffId = req.params.id;
+  const staffId = String(req.params.id || '').trim();
+  if (!UUID_REGEX.test(staffId)) {
+    return res.status(400).json({ error: 'Invalid staff id' });
+  }
   const limitType = String(req.body?.discount_limit_type || 'PERCENT').trim().toUpperCase();
   const limitValue = Number(req.body?.discount_limit_value);
 

@@ -1024,10 +1024,22 @@ function StockContent({ activeShop }) {
                       )}
                     </td>
                     <td className="px-4 py-3">
-                      <div className="flex items-center gap-1.5 font-mono font-bold text-[#0F3D91]">
-                        {u.frame_number}
-                        {u.is_electric && <Zap className="w-3.5 h-3.5 text-amber-500" />}
-                      </div>
+                      {u.is_auto_serial ? (
+                        <div>
+                          <div className="flex items-center gap-1.5 font-semibold text-[#0F3D91]">
+                            {u.model_name} ({u.size} / {u.color})
+                            {u.is_electric && <Zap className="w-3.5 h-3.5 text-amber-500" />}
+                          </div>
+                          <p className="text-[10px] font-mono text-slate-400">
+                            Auto Ref: {u.frame_number}
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-1.5 font-mono font-bold text-[#0F3D91]">
+                          {u.frame_number}
+                          {u.is_electric && <Zap className="w-3.5 h-3.5 text-amber-500" />}
+                        </div>
+                      )}
                       {(u.battery_serial || u.battery_no || u.charger_serial || u.charger_no || u.motor_serial || u.motor_no || u.controller_no) && (
                         <p className="text-[11px] text-slate-500">
                           Bat: {u.battery_serial || u.battery_no || '—'} &bull; Chg:{' '}

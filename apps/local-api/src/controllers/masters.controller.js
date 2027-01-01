@@ -790,7 +790,10 @@ async function createVariant(req, res) {
 
       if (resolvedModelId) {
         const modelRes = await client.query(
-          `SELECT id, name, gst_rate, hsn_code, is_electric FROM cycle_models WHERE id = $1 AND shop_id = $2 LIMIT 1`,
+          `SELECT m.id, m.name, m.gst_rate, m.hsn_code, m.is_electric, b.name AS brand_name
+           FROM cycle_models m
+           LEFT JOIN brands b ON b.id = m.brand_id
+           WHERE m.id = $1 AND m.shop_id = $2 LIMIT 1`,
           [resolvedModelId, shopId]
         );
         if (modelRes.rows.length === 0) {
@@ -808,9 +811,10 @@ async function createVariant(req, res) {
         }
       } else {
         const existingModelRes = await client.query(
-          `SELECT id, name, gst_rate, hsn_code, is_electric
-           FROM cycle_models
-           WHERE shop_id = $1 AND LOWER(TRIM(name)) = LOWER(TRIM($2))
+          `SELECT m.id, m.name, m.gst_rate, m.hsn_code, m.is_electric, b.name AS brand_name
+           FROM cycle_models m
+           LEFT JOIN brands b ON b.id = m.brand_id
+           WHERE m.shop_id = $1 AND LOWER(TRIM(m.name)) = LOWER(TRIM($2))
            LIMIT 1`,
           [shopId, cleanModelName]
         );
@@ -871,7 +875,7 @@ async function createVariant(req, res) {
              RETURNING id, name, gst_rate, hsn_code, is_electric`,
             [resolvedModelId, shopId, brandId, categoryId, cleanModelName, finalHsn, finalModelGst, Boolean(is_electric)]
           );
-          model = mIns.rows[0];
+          model = { ...mIns.rows[0], brand_name: targetBrandName };
           modelCreated = true;
           await enqueueSync(client, shopId, 'cycle_models', resolvedModelId, 'INSERT', model);
         }
@@ -914,6 +918,9 @@ async function createVariant(req, res) {
       const variantRow = {
         ...r.rows[0],
         model_name: model.name,
+        brand_name: model.brand_name || String(brand_name || '').trim() || 'General',
+        sku_code: r.rows[0].sku_code || r.rows[0].sku,
+        size: r.rows[0].size || r.rows[0].wheel_size,
         hsn_code: model.hsn_code,
         gst_rate: finalGst,
         is_electric: Boolean(model.is_electric),

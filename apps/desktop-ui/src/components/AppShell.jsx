@@ -141,6 +141,7 @@ export default function AppShell({ children }) {
   const [fyClosingOpen, setFyClosingOpen] = useState(false);
   const [devicesModalOpen, setDevicesModalOpen] = useState(false);
   const [mobileDeviceCounts, setMobileDeviceCounts] = useState({ total: 0, pending: 0 });
+  const [mobilePlanEnabled, setMobilePlanEnabled] = useState(false);
   const [billAlertsEnabled, setBillAlertsEnabled] = useState(() => {
     try {
       const saved = localStorage.getItem('cyclepro_mobile_bill_alerts_enabled');
@@ -250,7 +251,29 @@ export default function AppShell({ children }) {
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if (profile?.user?.role !== 'OWNER') return undefined;
+    if (profile?.user?.role !== 'OWNER') {
+      setMobilePlanEnabled(false);
+      return undefined;
+    }
+    let active = true;
+    apiClient
+      .get('/plans/current')
+      .then((res) => {
+        if (!active) return;
+        const plan = res?.data?.plan;
+        const expired = plan?.expires_at && new Date(plan.expires_at).getTime() <= Date.now();
+        setMobilePlanEnabled(Boolean(!expired && plan?.mobile_app_enabled !== false));
+      })
+      .catch(() => {
+        if (active) setMobilePlanEnabled(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [profile?.user?.role, selectedShopId]);
+
+  useEffect(() => {
+    if (profile?.user?.role !== 'OWNER' || !mobilePlanEnabled) return undefined;
     let active = true;
     const fetchCounts = async () => {
       try {
@@ -273,10 +296,10 @@ export default function AppShell({ children }) {
       active = false;
       clearInterval(t);
     };
-  }, [profile?.user?.role]);
+  }, [profile?.user?.role, mobilePlanEnabled]);
 
   useEffect(() => {
-    if (profile?.user?.role !== 'OWNER' || !billAlertsEnabled) return undefined;
+    if (profile?.user?.role !== 'OWNER' || !billAlertsEnabled || !mobilePlanEnabled) return undefined;
     let active = true;
     const pollMobileBills = async () => {
       try {
@@ -304,7 +327,7 @@ export default function AppShell({ children }) {
       active = false;
       clearInterval(t);
     };
-  }, [profile?.user?.role, billAlertsEnabled]);
+  }, [profile?.user?.role, billAlertsEnabled, mobilePlanEnabled]);
 
   async function refreshUserProfile() {
     try {

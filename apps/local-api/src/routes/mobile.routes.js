@@ -4,6 +4,7 @@ const { enforceActiveLicense } = require('../middleware/licenseGuard');
 const { enforceWritableFinancialYear } = require('../middleware/fyGuard');
 const { requireOwner } = require('../middleware/roleGuard');
 const { requireFeatureEntitlement } = require('../middleware/planEntitlementGuard');
+const { mobileApprovalLimiter } = require('../middleware/rateLimiters');
 const {
   ping,
   getPairingInfo,
@@ -28,7 +29,7 @@ const router = express.Router();
 // Pairing / LAN health check & QR token exchange (no JWT required)
 router.get('/ping', ping);
 router.post('/pairing-login', pairingLogin);
-router.post('/approval-status', checkApprovalStatus);
+router.post('/approval-status', mobileApprovalLimiter, checkApprovalStatus);
 
 // Authenticated mobile endpoints
 router.use(authenticateJwt);
