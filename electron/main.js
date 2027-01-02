@@ -350,12 +350,65 @@ function resolveApiEntryPath() {
   return candidates.find((p) => fs.existsSync(p)) || path.join(__dirname, '..', 'apps', 'local-api', 'src', 'server.js');
 }
 
-function startLocalApi(userDataDir, envPath, envValues) {
+let apiExitInfo = { exited: false, code: null, signal: null, spawnError: null };
+
+function sanitizeLogSnippet(text) {
+  return String(text || '')
+    .replace(/(password|passwd|secret|token|api[_-]?key|authorization)\s*([:=])\s*([^\s,;'"`]+)/gi, '$1$2[REDACTED]')
+    .replace(/(postgres(?:ql)?:\/\/[^:\s]+:)([^@\s]+)(@)/gi, '$1[REDACTED]$3');
+}
+
+function readSanitizedApiLogTail(userDataDir, maxLines = 18) {
+  try {
+    const apiLogPath = path.join(userDataDir, 'logs', 'local-api.log');
+    if (!fs.existsSync(apiLogPath)) return '';
+    const raw = fs.readFileSync(apiLogPath, 'utf8');
+    const lines = raw.split(/\r?\n/).filter((l) => l.trim().length > 0);
+    if (lines.length === 0) return '';
+    return sanitizeLogSnippet(lines.slice(-maxLines).join('\n'));
+  } catch {
+    return '';
+  }
+}
+
+function probeApiHealthOnce(port, timeoutMs = 1500) {
+  return new Promise((resolve) => {
+    const req = http.get(`http://127.0.0.1:${port}/health`, (res) => {
+      let body = '';
+      res.on('data', (chunk) => {
+        if (body.length < 1024) body += chunk;
+      });
+      res.on('end', () => {
+        resolve(Boolean(res.statusCode && res.statusCode >= 200 && res.statusCode < 500));
+      });
+    });
+    req.on('error', () => resolve(false));
+    req.setTimeout(timeoutMs, () => {
+      req.destroy();
+      resolve(false);
+    });
+  });
+}
+
+async function startLocalApi(userDataDir, envPath, envValues) {
   if (apiStarted) return;
   apiStarted = true;
+  apiExitInfo = { exited: false, code: null, signal: null, spawnError: null };
 
   activeApiPort = Number(envValues.PORT || (app.isPackaged ? 5055 : 5000));
+
+  // If a healthy local-api is already listening on activeApiPort (e.g. from a stale restart),
+  // reuse it cleanly instead of failing with EADDRINUSE.
+  if (await probeApiHealthOnce(activeApiPort, 1000)) {
+    appendLog(userDataDir, `Reusing already-healthy local-api on port ${activeApiPort}.`);
+    return;
+  }
+
   const apiEntry = resolveApiEntryPath();
+  if (!fs.existsSync(apiEntry)) {
+    throw new Error(`Bundled API entry not found at ${apiEntry}`);
+  }
+
   const childEnv = {
     ...process.env,
     ...envValues,
@@ -375,6 +428,11 @@ function startLocalApi(userDataDir, envPath, envValues) {
   if (app.isPackaged && !apiEntry.includes('app.asar' + path.sep)) {
     const apiLogPath = path.join(userDataDir, 'logs', 'local-api.log');
     fs.mkdirSync(path.dirname(apiLogPath), { recursive: true });
+    // Write a session marker so diagnostics always reflect this launch clearly
+    fs.appendFileSync(
+      apiLogPath,
+      `\n[${new Date().toISOString()}] --- Starting local-api (port=${activeApiPort}, entry=${apiEntry}) ---\n`
+    );
     const apiLogFd = fs.openSync(apiLogPath, 'a');
     apiProcess = spawn(process.execPath, [apiEntry], {
       env: childEnv,
@@ -385,9 +443,11 @@ function startLocalApi(userDataDir, envPath, envValues) {
     fs.closeSync(apiLogFd);
     appendLog(userDataDir, `Spawned local-api (pid=${apiProcess.pid}, port=${activeApiPort}).`);
     apiProcess.on('error', (err) => {
+      apiExitInfo = { exited: true, code: null, signal: null, spawnError: err.message };
       appendLog(userDataDir, `Failed to spawn local-api process: ${err.message}`);
     });
     apiProcess.on('exit', (code, signal) => {
+      apiExitInfo = { exited: true, code, signal, spawnError: null };
       appendLog(userDataDir, `local-api process exited (code=${code}, signal=${signal}).`);
     });
     return;
@@ -399,28 +459,35 @@ function startLocalApi(userDataDir, envPath, envValues) {
   require(apiEntry);
 }
 
-function waitForApiHealth(port, timeoutMs = 25000) {
+function waitForApiHealth(port, timeoutMs = 60000) {
   const startedAt = Date.now();
+  let delayMs = 150;
   return new Promise((resolve) => {
+    function retryOrFail() {
+      if (apiExitInfo.exited) {
+        return resolve({ ok: false, reason: 'EXITED_EARLY', exitInfo: apiExitInfo });
+      }
+      if (Date.now() - startedAt >= timeoutMs) {
+        return resolve({ ok: false, reason: 'TIMEOUT' });
+      }
+      setTimeout(ping, delayMs);
+      delayMs = Math.min(1000, Math.round(delayMs * 1.35));
+    }
+
     function ping() {
+      if (apiExitInfo.exited) {
+        return resolve({ ok: false, reason: 'EXITED_EARLY', exitInfo: apiExitInfo });
+      }
       const req = http.get(`http://127.0.0.1:${port}/health`, (res) => {
         res.resume();
         if (res.statusCode && res.statusCode < 500) {
-          resolve(true);
-        } else if (Date.now() - startedAt < timeoutMs) {
-          setTimeout(ping, 100);
+          resolve({ ok: true });
         } else {
-          resolve(false);
+          retryOrFail();
         }
       });
-      req.on('error', () => {
-        if (Date.now() - startedAt < timeoutMs) {
-          setTimeout(ping, 100);
-        } else {
-          resolve(false);
-        }
-      });
-      req.setTimeout(1000, () => req.destroy());
+      req.on('error', retryOrFail);
+      req.setTimeout(1500, () => req.destroy());
     }
     ping();
   });
@@ -548,11 +615,19 @@ async function startNormalApp(userDataDir) {
     const envPath = ensureFirstLaunchEnv(userDataDir, hasPortablePg, pgPort);
     const envValues = parseEnvFile(envPath);
     const tApi = Date.now();
-    startLocalApi(userDataDir, envPath, envValues);
+    await startLocalApi(userDataDir, envPath, envValues);
 
-    const healthy = await waitForApiHealth(activeApiPort, 45000);
-    if (!healthy) {
-      throw new Error(`Local API server did not respond on http://127.0.0.1:${activeApiPort}/health within 45 seconds. Check ${path.join(userDataDir, 'logs', 'local-api.log')}`);
+    const healthResult = await waitForApiHealth(activeApiPort, 60000);
+    if (!healthResult.ok) {
+      const apiLogPath = path.join(userDataDir, 'logs', 'local-api.log');
+      const logTail = readSanitizedApiLogTail(userDataDir, 18);
+      const reasonLine =
+        healthResult.reason === 'EXITED_EARLY'
+          ? `Local API exited early (code=${healthResult.exitInfo?.code}, signal=${healthResult.exitInfo?.signal}${healthResult.exitInfo?.spawnError ? `, spawnError=${healthResult.exitInfo.spawnError}` : ''}).`
+          : `Local API server did not respond on http://127.0.0.1:${activeApiPort}/health within 60 seconds.`;
+      throw new Error(
+        `${reasonLine}\nLog file: ${apiLogPath}${logTail ? `\n\nRecent local-api.log:\n${logTail}` : ''}`
+      );
     }
     appendLog(userDataDir, `local-api healthy on port ${activeApiPort} in ${Date.now() - tApi}ms.`);
     loadAppUi(userDataDir);
