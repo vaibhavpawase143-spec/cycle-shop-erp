@@ -73,7 +73,9 @@ function PosBillingContent({ activeShop, profile }) {
   const formRef = useRef(null);
   const [loadingEditInvoice, setLoadingEditInvoice] = useState(false);
   const [editingInvoiceUnits, setEditingInvoiceUnits] = useState([]);
-  const customBillFields = (shopSettings?.custom_bill_fields || []).filter((field) => field.active !== false);
+  const customBillFields = (Array.isArray(shopSettings?.custom_bill_fields) ? shopSettings.custom_bill_fields : []).filter(
+    (field) => field && field.active !== false
+  );
   const posShortcuts = shopSettings?.ux_preferences?.shortcuts || {};
 
   const [invoiceType, setInvoiceType] = useState('RETAIL');
@@ -214,7 +216,7 @@ function PosBillingContent({ activeShop, profile }) {
         // ignore
       }
     },
-    [shopId, invoiceType, isEditMode]
+    [shopId, invoiceType, isEditMode, shopSettings?.billing?.default_billing_mode, shopSettings?.printer?.default_paper_size]
   );
 
   useEffect(() => {
