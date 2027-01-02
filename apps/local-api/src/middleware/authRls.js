@@ -105,9 +105,31 @@ async function authenticateJwt(req, res, next) {
   return next();
 }
 
+const TRANSIENT_PG_CONN_CODES = new Set([
+  'ECONNRESET',
+  'EPIPE',
+  'ETIMEDOUT',
+  'ECONNREFUSED',
+  '57P01', // admin_shutdown
+  '57P02', // crash_shutdown
+  '57P03', // cannot_connect_now
+  '08000', // connection_exception
+  '08003', // connection_does_not_exist
+  '08006', // connection_failure
+]);
+
+function isConnectionResetError(err) {
+  if (!err) return false;
+  if (err.code && TRANSIENT_PG_CONN_CODES.has(String(err.code).toUpperCase())) return true;
+  const msg = String(err.message || '');
+  return /ECONNRESET|Connection terminated|socket hang up|Client has encountered a connection error/i.test(msg);
+}
+
 /**
  * Executes work inside an ACID transaction with PostgreSQL RLS tenant context
  * set via SET LOCAL app.current_shop_id (using parameterized set_config(..., true)).
+ * Discards broken/reset TCP clients (client.release(true)) and retries once if a
+ * transient connection error occurs during BEGIN / set_config setup.
  *
  * @param {string} shopId - Tenant shop UUID
  * @param {(client: import('pg').PoolClient) => Promise<any>} fn - Transactional callback
@@ -117,23 +139,61 @@ async function withShopRls(shopId, fn) {
     throw new Error('Invalid shopId for RLS context');
   }
 
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    // set_config(..., true) is transaction-local (equivalent to SET LOCAL app.current_shop_id)
-    await client.query("SELECT set_config('app.current_shop_id', $1, true)", [shopId]);
-    const result = await fn(client);
-    await client.query('COMMIT');
-    return result;
-  } catch (err) {
-    await client.query('ROLLBACK');
-    throw err;
-  } finally {
-    client.release();
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    let client;
+    let destroyClient = false;
+    let setupDone = false;
+
+    try {
+      client = await pool.connect();
+      await client.query('BEGIN');
+      // set_config(..., true) is transaction-local (equivalent to SET LOCAL app.current_shop_id)
+      await client.query("SELECT set_config('app.current_shop_id', $1, true)", [shopId]);
+      setupDone = true;
+    } catch (setupErr) {
+      if (client) {
+        if (isConnectionResetError(setupErr)) {
+          destroyClient = true;
+        } else {
+          try {
+            await client.query('ROLLBACK');
+          } catch (rbErr) {
+            if (isConnectionResetError(rbErr)) destroyClient = true;
+          }
+        }
+        client.release(destroyClient);
+      }
+      if (attempt === 0 && isConnectionResetError(setupErr)) {
+        continue;
+      }
+      throw setupErr;
+    }
+
+    try {
+      const result = await fn(client);
+      await client.query('COMMIT');
+      return result;
+    } catch (err) {
+      if (isConnectionResetError(err)) {
+        destroyClient = true;
+      } else {
+        try {
+          await client.query('ROLLBACK');
+        } catch (rbErr) {
+          if (isConnectionResetError(rbErr)) destroyClient = true;
+        }
+      }
+      throw err;
+    } finally {
+      if (client && setupDone) {
+        client.release(destroyClient);
+      }
+    }
   }
 }
 
 module.exports = {
   authenticateJwt,
   withShopRls,
+  isConnectionResetError,
 };

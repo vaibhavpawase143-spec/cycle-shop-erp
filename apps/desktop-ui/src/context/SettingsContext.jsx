@@ -90,9 +90,10 @@ export function SettingsProvider({ children }) {
     const reqEpoch = getApiScopeEpoch();
     setLoading(true);
     try {
+      const bust = { params: { _t: Date.now() } };
       const [shopRes, prefRes] = await Promise.all([
-        apiClient.get('/settings/shop'),
-        apiClient.get('/settings/user-preferences').catch(() => ({ data: { preferences: FALLBACK_PREFS } })),
+        apiClient.get('/settings/shop', bust),
+        apiClient.get('/settings/user-preferences', bust).catch(() => ({ data: { preferences: FALLBACK_PREFS } })),
       ]);
       if (reqEpoch !== getApiScopeEpoch()) return;
 
@@ -139,8 +140,26 @@ export function SettingsProvider({ children }) {
       setTemplates([]);
       refreshSettings();
     };
+    const onStorageSync = (e) => {
+      if (e.key === CACHE_KEY && e.newValue) {
+        try {
+          const parsed = JSON.parse(e.newValue);
+          if (parsed?.shopSettings) setShopSettings(parsed.shopSettings);
+          if (parsed?.shopProfile) setShopProfile(parsed.shopProfile);
+          if (Array.isArray(parsed?.templates)) setTemplates(parsed.templates);
+          if (parsed?.access) setAccess(parsed.access);
+          if (parsed?.userPrefs) setUserPrefs(parsed.userPrefs);
+        } catch (_e) {
+          // ignore malformed storage entry
+        }
+      }
+    };
     window.addEventListener('cyclepro:scope-changed', onScopeChanged);
-    return () => window.removeEventListener('cyclepro:scope-changed', onScopeChanged);
+    window.addEventListener('storage', onStorageSync);
+    return () => {
+      window.removeEventListener('cyclepro:scope-changed', onScopeChanged);
+      window.removeEventListener('storage', onStorageSync);
+    };
   }, [refreshSettings]);
 
   const effectiveLanguage = userPrefs?.language || shopSettings?.regional?.language || 'en';
@@ -172,7 +191,10 @@ export function SettingsProvider({ children }) {
         access,
         userPrefs,
       });
-      window.dispatchEvent(new Event('cyclepro:settings-updated'));
+      window.dispatchEvent(new CustomEvent('cyclepro:settings-updated', { detail: { section, settings: updated } }));
+    } else {
+      await refreshSettings();
+      window.dispatchEvent(new CustomEvent('cyclepro:settings-updated', { detail: { section } }));
     }
     return updated;
   };
