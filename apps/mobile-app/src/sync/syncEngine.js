@@ -12,6 +12,7 @@ import {
 import { getPendingSyncItems, markSyncItemResult } from '../db/syncQueue';
 
 let syncInFlight = null;
+let lastSyncAttemptTs = 0;
 const syncListeners = new Set();
 
 export function onSyncComplete(listener) {
@@ -229,6 +230,7 @@ export function runFullSync() {
   if (syncInFlight) {
     return syncInFlight;
   }
+  lastSyncAttemptTs = Date.now();
   syncInFlight = performFullSync()
     .then((result) => {
       notifyListeners(result);
@@ -249,4 +251,14 @@ export function runFullSync() {
       syncInFlight = null;
     });
   return syncInFlight;
+}
+
+export function runAutoSyncIfStale(minIntervalMs = 20000) {
+  if (syncInFlight) {
+    return syncInFlight;
+  }
+  if (Date.now() - lastSyncAttemptTs < minIntervalMs) {
+    return Promise.resolve({ ok: false, skipped: true });
+  }
+  return runFullSync();
 }

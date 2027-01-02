@@ -28,7 +28,7 @@ import {
   listCachedPayments,
 } from '../../src/db/sqlite';
 import { enqueueSyncTx, generateLocalRef } from '../../src/db/syncQueue';
-import { onSyncComplete, runFullSync } from '../../src/sync/syncEngine';
+import { onSyncComplete, runAutoSyncIfStale, runFullSync } from '../../src/sync/syncEngine';
 import PeriodSelector from '../../src/components/PeriodSelector';
 import { showToast } from '../../src/components/Toast';
 import { AnimatedPressable, EmptyState, FadeInView, SkeletonCard, TabTransition } from '../../src/components/AnimatedUI';
@@ -85,18 +85,27 @@ export default function OwnerLedgerScreen() {
       const unsub = onSyncComplete(() => {
         if (active) loadData();
       });
-      getCachedCounts()
-        .then((c) => {
-          if (active && c.accounts === 0 && c.ledgerEntries === 0 && c.payments === 0) {
-            runFullSync().catch(() => {});
-          }
-        })
-        .catch(() => {});
       return () => {
         active = false;
         unsub();
       };
     }, [loadData])
+  );
+
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      getCachedCounts()
+        .then((c) => {
+          if (active && c.accounts === 0 && c.ledgerEntries === 0 && c.payments === 0) {
+            runAutoSyncIfStale(25000).catch(() => {});
+          }
+        })
+        .catch(() => {});
+      return () => {
+        active = false;
+      };
+    }, [])
   );
 
   const handleRefresh = async () => {

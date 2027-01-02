@@ -370,10 +370,6 @@ const styles = StyleSheet.create({
     height: 2.5,
     borderRadius: 2,
     opacity: 0.92,
-    shadowOffset: { width: 0, height: 0 },
-    shadowOpacity: 0.85,
-    shadowRadius: 6,
-    elevation: 3,
   },
   skelCard: {
     flexDirection: 'row',
