@@ -183,19 +183,37 @@ export function SettingsProvider({ children }) {
     const res = await apiClient.patch(`/settings/shop/${section}`, payload);
     const updated = res.data?.settings;
     if (updated) {
-      setShopSettings(updated);
-      persistCache({
-        shopProfile,
-        shopSettings: updated,
-        templates,
-        access,
-        userPrefs,
+      let mergedSettings = updated;
+      setShopSettings((prev) => {
+        mergedSettings = {
+          ...(prev || FALLBACK_SETTINGS),
+          ...updated,
+          custom_bill_fields: Array.isArray(updated.custom_bill_fields)
+            ? updated.custom_bill_fields
+            : Array.isArray(prev?.custom_bill_fields)
+              ? prev.custom_bill_fields
+              : [],
+          ux_preferences:
+            updated.ux_preferences && typeof updated.ux_preferences === 'object'
+              ? updated.ux_preferences
+              : prev?.ux_preferences && typeof prev.ux_preferences === 'object'
+                ? prev.ux_preferences
+                : {},
+        };
+        persistCache({
+          shopProfile,
+          shopSettings: mergedSettings,
+          templates,
+          access,
+          userPrefs,
+        });
+        return mergedSettings;
       });
-      window.dispatchEvent(new CustomEvent('cyclepro:settings-updated', { detail: { section, settings: updated } }));
-    } else {
-      await refreshSettings();
-      window.dispatchEvent(new CustomEvent('cyclepro:settings-updated', { detail: { section } }));
+      window.dispatchEvent(new CustomEvent('cyclepro:settings-updated', { detail: { section, settings: mergedSettings } }));
+      return mergedSettings;
     }
+    await refreshSettings();
+    window.dispatchEvent(new CustomEvent('cyclepro:settings-updated', { detail: { section } }));
     return updated;
   };
 

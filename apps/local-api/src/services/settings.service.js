@@ -765,11 +765,24 @@ async function updateShopSection({ shopId, userId, section, payload, ipAddress, 
     }
 
     const hydrated = hydrateSettingsRow(upd.rows[0]);
+    const shopExtrasRes = await client.query(
+      `SELECT custom_bill_fields, ux_preferences FROM shops WHERE id = $1 LIMIT 1`,
+      [shopId]
+    );
+    const shopExtras = shopExtrasRes.rows[0] || {};
+    const completeSettings = {
+      ...hydrated,
+      custom_bill_fields: Array.isArray(shopExtras.custom_bill_fields) ? shopExtras.custom_bill_fields : [],
+      ux_preferences:
+        shopExtras.ux_preferences && typeof shopExtras.ux_preferences === 'object'
+          ? shopExtras.ux_preferences
+          : {},
+    };
 
     await enqueueSync(client, {
       shopId,
       entityType: 'shop_settings',
-      entityId: hydrated.id,
+      entityId: completeSettings.id,
       operation: 'UPDATE',
       payload: { section, data: validated },
     });
@@ -779,14 +792,14 @@ async function updateShopSection({ shopId, userId, section, payload, ipAddress, 
       userId,
       moduleName: 'SETTINGS',
       actionType: `UPDATE_SHOP_SETTINGS_${section.toUpperCase()}`,
-      recordId: hydrated.id,
+      recordId: completeSettings.id,
       oldValue: oldSectionVal,
       newValue: validated,
       ipAddress,
       deviceId,
     });
 
-    return { section, settings: hydrated };
+    return { section, settings: completeSettings };
   });
 }
 
