@@ -207,6 +207,16 @@ function validateSectionPatch(section, merged) {
       ? String(merged.round_off_rule).toUpperCase()
       : 'NEAREST';
 
+    const parsedWarranty = Number(merged.default_warranty_months ?? 12);
+    const parsedGst = Number(merged.default_gst_rate ?? 5);
+    const safeSeq = (val) => {
+      const n = parseInt(val, 10);
+      return Number.isFinite(n) && n >= 1 ? n : 1;
+    };
+    const VALID_CUST_MODES = new Set(['SYSTEM_DEFAULT', 'CUSTOMER_NAME', 'PHONE', 'CUSTOM']);
+    const rawCustMode = String(merged.customer_bill_mode || 'SYSTEM_DEFAULT').trim().toUpperCase();
+    const customerBillMode = VALID_CUST_MODES.has(rawCustMode) ? rawCustMode : 'SYSTEM_DEFAULT';
+
     return {
       ...merged,
       default_billing_mode: mode,
@@ -215,8 +225,13 @@ function validateSectionPatch(section, merged) {
       allow_negative_stock: false,
       mandatory_frame_no: merged.mandatory_frame_no !== false,
       walkin_customer_default: merged.walkin_customer_default !== false,
-      default_warranty_months: Math.max(0, Math.min(120, Number(merged.default_warranty_months ?? 12))),
-      default_gst_rate: Math.max(0, Math.min(28, Number(merged.default_gst_rate ?? 5))),
+      customer_bill_mode: customerBillMode,
+      default_customer_name:
+        merged.default_customer_name !== undefined ? String(merged.default_customer_name || '').trim().slice(0, 120) : '',
+      default_customer_phone:
+        merged.default_customer_phone !== undefined ? String(merged.default_customer_phone || '').trim().slice(0, 20) : '',
+      default_warranty_months: Math.max(0, Math.min(120, Number.isFinite(parsedWarranty) ? parsedWarranty : 12)),
+      default_gst_rate: Math.max(0, Math.min(28, Number.isFinite(parsedGst) ? parsedGst : 5)),
       terms_and_conditions:
         merged.terms_and_conditions !== undefined ? String(merged.terms_and_conditions || '').trim() : '',
       warranty_terms:
@@ -228,10 +243,10 @@ function validateSectionPatch(section, merged) {
         quotation: String(merged.prefixes?.quotation || 'QUO-').slice(0, 12),
       },
       starting_sequences: {
-        retail: Math.max(1, parseInt(merged.starting_sequences?.retail || 1, 10)),
-        wholesale: Math.max(1, parseInt(merged.starting_sequences?.wholesale || 1, 10)),
-        purchase: Math.max(1, parseInt(merged.starting_sequences?.purchase || 1, 10)),
-        quotation: Math.max(1, parseInt(merged.starting_sequences?.quotation || 1, 10)),
+        retail: safeSeq(merged.starting_sequences?.retail),
+        wholesale: safeSeq(merged.starting_sequences?.wholesale),
+        purchase: safeSeq(merged.starting_sequences?.purchase),
+        quotation: safeSeq(merged.starting_sequences?.quotation),
       },
     };
   }
