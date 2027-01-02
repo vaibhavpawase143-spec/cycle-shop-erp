@@ -69,6 +69,9 @@ const DEFAULT_SHOP_SETTINGS = {
     mandatory_frame_no: true,
     allow_negative_stock: false,
     walkin_customer_default: true,
+    customer_bill_mode: 'SYSTEM_DEFAULT',
+    default_customer_name: '',
+    default_customer_phone: '',
     default_warranty_months: 12,
   },
   printer: {
@@ -216,6 +219,19 @@ function validateSectionPatch(section, merged) {
     const VALID_CUST_MODES = new Set(['SYSTEM_DEFAULT', 'CUSTOMER_NAME', 'PHONE', 'CUSTOM']);
     const rawCustMode = String(merged.customer_bill_mode || 'SYSTEM_DEFAULT').trim().toUpperCase();
     const customerBillMode = VALID_CUST_MODES.has(rawCustMode) ? rawCustMode : 'SYSTEM_DEFAULT';
+    const defaultCustomerName =
+      merged.default_customer_name !== undefined ? String(merged.default_customer_name || '').trim().slice(0, 120) : '';
+    const defaultCustomerPhone =
+      merged.default_customer_phone !== undefined ? String(merged.default_customer_phone || '').replace(/\D/g, '').slice(-10) : '';
+
+    if (customerBillMode === 'CUSTOM') {
+      if (!defaultCustomerName) {
+        throw createHttpError('Default customer name is required when Customer Bill Mode is CUSTOM', 400);
+      }
+      if (defaultCustomerPhone && !/^[6-9]\d{9}$/.test(defaultCustomerPhone)) {
+        throw createHttpError('Default customer phone must be a valid 10-digit Indian mobile number', 400);
+      }
+    }
 
     return {
       ...merged,
@@ -226,10 +242,8 @@ function validateSectionPatch(section, merged) {
       mandatory_frame_no: merged.mandatory_frame_no !== false,
       walkin_customer_default: merged.walkin_customer_default !== false,
       customer_bill_mode: customerBillMode,
-      default_customer_name:
-        merged.default_customer_name !== undefined ? String(merged.default_customer_name || '').trim().slice(0, 120) : '',
-      default_customer_phone:
-        merged.default_customer_phone !== undefined ? String(merged.default_customer_phone || '').trim().slice(0, 20) : '',
+      default_customer_name: defaultCustomerName,
+      default_customer_phone: defaultCustomerPhone,
       default_warranty_months: Math.max(0, Math.min(120, Number.isFinite(parsedWarranty) ? parsedWarranty : 12)),
       default_gst_rate: Math.max(0, Math.min(28, Number.isFinite(parsedGst) ? parsedGst : 5)),
       terms_and_conditions:

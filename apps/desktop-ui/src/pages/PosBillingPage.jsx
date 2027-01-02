@@ -832,14 +832,22 @@ function PosBillingContent({ activeShop, profile }) {
         editCustomerDetails.customer_mobile ||
         ''
     ).replace(/\D/g, '');
-    if (!/^[6-9]\d{9}$/.test(mobileVal) || mobileVal === '0000000000') {
+    const billCfg = shopSettings?.billing || {};
+    const custBillMode = String(billCfg.customer_bill_mode || 'SYSTEM_DEFAULT').toUpperCase();
+    const fallbackCustomPhone =
+      custBillMode === 'CUSTOM' ? String(billCfg.default_customer_phone || '').replace(/\D/g, '').slice(-10) : '';
+    const effectiveMobile = mobileVal || fallbackCustomPhone;
+    if (!/^[6-9]\d{9}$/.test(effectiveMobile) || effectiveMobile === '0000000000') {
       setError('Valid 10-digit Indian customer mobile number is compulsory for saving a bill.');
       return;
     }
-    const custName =
+    const rawCustName =
       customerMode === 'existing'
         ? selectedCustomer?.full_name || selectedCustomer?.name || ''
         : newCustomer.full_name || editCustomerDetails.customer_name || '';
+    const custName =
+      rawCustName ||
+      (custBillMode === 'CUSTOM' && billCfg.default_customer_name ? String(billCfg.default_customer_name).trim() : '');
 
     setSubmitting(true);
     setSpareSaving(true);
@@ -849,7 +857,7 @@ function PosBillingContent({ activeShop, profile }) {
           ? `pos-sp-${crypto.randomUUID()}`
           : `pos-sp-${Date.now()}`;
       const { data } = await apiClient.post('/spare-parts/sales', {
-        customer_mobile: mobileVal,
+        customer_mobile: effectiveMobile,
         customer_name: custName || undefined,
         billing_mode: billingMode,
         place_of_supply: targetState,
@@ -1292,16 +1300,28 @@ function PosBillingContent({ activeShop, profile }) {
     setSubmitting(true);
     setError('');
     try {
-      const custName =
+      const billCfg = shopSettings?.billing || {};
+      const custBillMode = String(billCfg.customer_bill_mode || 'SYSTEM_DEFAULT').toUpperCase();
+      const rawEstName =
         customerMode === 'existing'
-          ? selectedCustomer?.full_name || 'Customer'
-          : customerMode === 'new'
-          ? newCustomer.full_name || 'Customer'
-          : newCustomer.full_name || 'Customer';
-      const custMobile =
+          ? selectedCustomer?.full_name || ''
+          : newCustomer.full_name || '';
+      const rawEstMobile =
         customerMode === 'existing'
           ? selectedCustomer?.mobile || ''
           : newCustomer.mobile || '';
+      const custName =
+        rawEstName ||
+        (custBillMode === 'CUSTOM' && billCfg.default_customer_name
+          ? String(billCfg.default_customer_name).trim()
+          : custBillMode === 'PHONE' && rawEstMobile
+            ? rawEstMobile
+            : 'Customer');
+      const custMobile =
+        rawEstMobile ||
+        (custBillMode === 'CUSTOM' && billCfg.default_customer_phone
+          ? String(billCfg.default_customer_phone).replace(/\D/g, '').slice(-10)
+          : '');
       const estPayload = {
         customer_id: customerMode === 'existing' ? selectedCustomer?.id : undefined,
         customer_name: custName,

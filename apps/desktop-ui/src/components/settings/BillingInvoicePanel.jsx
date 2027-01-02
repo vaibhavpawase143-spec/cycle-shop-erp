@@ -370,6 +370,17 @@ export default function BillingInvoicePanel({
       <form
         onSubmit={(e) => {
           e.preventDefault();
+          if ((billForm.customer_bill_mode || 'SYSTEM_DEFAULT') === 'CUSTOM') {
+            if (!String(billForm.default_customer_name || '').trim()) {
+              window.alert('Default customer name is required when Customer Bill Mode is Custom.');
+              return;
+            }
+            const cleanPhone = String(billForm.default_customer_phone || '').replace(/\D/g, '').slice(-10);
+            if (cleanPhone && !/^[6-9]\d{9}$/.test(cleanPhone)) {
+              window.alert('Default customer phone must be a valid 10-digit Indian mobile number.');
+              return;
+            }
+          }
           onSaveBilling(billForm);
         }}
         className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
@@ -467,6 +478,55 @@ export default function BillingInvoicePanel({
               />
             </div>
           ))}
+
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Customer Bill Mode</label>
+            <select
+              disabled={!canManage}
+              value={billForm.customer_bill_mode || 'SYSTEM_DEFAULT'}
+              onChange={(e) => setBillForm({ ...billForm, customer_bill_mode: e.target.value })}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+            >
+              <option value="SYSTEM_DEFAULT">System Default (Walk-in)</option>
+              <option value="CUSTOMER_NAME">Customer Name</option>
+              <option value="PHONE">Phone Number</option>
+              <option value="CUSTOM">Custom Default</option>
+            </select>
+          </div>
+
+          {(billForm.customer_bill_mode || 'SYSTEM_DEFAULT') === 'CUSTOM' && (
+            <>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Default Customer Name *</label>
+                <input
+                  type="text"
+                  required
+                  disabled={!canManage}
+                  placeholder="e.g. Cash Customer"
+                  value={billForm.default_customer_name || ''}
+                  onChange={(e) => setBillForm({ ...billForm, default_customer_name: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Default Customer Phone (optional)</label>
+                <input
+                  type="tel"
+                  disabled={!canManage}
+                  maxLength={10}
+                  placeholder="10-digit mobile"
+                  value={billForm.default_customer_phone || ''}
+                  onChange={(e) =>
+                    setBillForm({
+                      ...billForm,
+                      default_customer_phone: e.target.value.replace(/\D/g, '').slice(0, 10),
+                    })
+                  }
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
+                />
+              </div>
+            </>
+          )}
         </div>
 
         <div className="flex flex-wrap gap-4 pt-2 text-xs">
