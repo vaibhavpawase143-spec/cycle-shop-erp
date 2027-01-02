@@ -17,7 +17,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { apiClient } from '../../src/api/client';
 import { getCachedCounts, getDb, listCachedUnits, listCachedVariants } from '../../src/db/sqlite';
-import { onSyncComplete, runFullSync } from '../../src/sync/syncEngine';
+import { onSyncComplete, runAutoSyncIfStale, runFullSync } from '../../src/sync/syncEngine';
 import { getAuthSession } from '../../src/storage/secure';
 import { setScanCallback } from '../../src/utils/scanBus';
 import { shareLowStockList } from '../../src/utils/format';
@@ -94,18 +94,27 @@ export default function OwnerStockScreen() {
       const unsub = onSyncComplete(() => {
         if (active) loadUnits();
       });
-      getCachedCounts()
-        .then((c) => {
-          if (active && c.units === 0) {
-            runFullSync().catch(() => {});
-          }
-        })
-        .catch(() => {});
       return () => {
         active = false;
         unsub();
       };
     }, [loadUnits])
+  );
+
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      getCachedCounts()
+        .then((c) => {
+          if (active && c.units === 0) {
+            runAutoSyncIfStale(25000).catch(() => {});
+          }
+        })
+        .catch(() => {});
+      return () => {
+        active = false;
+      };
+    }, [])
   );
 
   const handleScanInspect = () => {

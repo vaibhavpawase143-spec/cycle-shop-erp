@@ -45,8 +45,14 @@ export async function savePairingConfig(config) {
   return normalized;
 }
 
+let cachedDeviceId = '';
+
 export async function clearOfflinePin() {
-  await SecureStore.deleteItemAsync(KEYS.PIN);
+  try {
+    await SecureStore.deleteItemAsync(KEYS.PIN);
+  } catch {
+    // ignore keystore deletion error
+  }
 }
 
 export async function getAuthSession() {
@@ -65,7 +71,11 @@ export async function saveAuthSession(session) {
 }
 
 export async function clearAuthSession() {
-  await SecureStore.deleteItemAsync(KEYS.SESSION);
+  try {
+    await SecureStore.deleteItemAsync(KEYS.SESSION);
+  } catch {
+    // ignore keystore deletion error
+  }
 }
 
 export async function getOfflinePin() {
@@ -82,12 +92,19 @@ export async function saveOfflinePin(pin, userId) {
 }
 
 export async function getOrCreateDeviceId() {
-  let id = await SecureStore.getItemAsync(KEYS.DEVICE_ID);
-  if (!id) {
-    id = `mob-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-    await SecureStore.setItemAsync(KEYS.DEVICE_ID, id);
+  if (cachedDeviceId) return cachedDeviceId;
+  try {
+    let id = await SecureStore.getItemAsync(KEYS.DEVICE_ID);
+    if (!id) {
+      id = `mob-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      await SecureStore.setItemAsync(KEYS.DEVICE_ID, id);
+    }
+    cachedDeviceId = id;
+    return id;
+  } catch {
+    cachedDeviceId = `mob-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    return cachedDeviceId;
   }
-  return id;
 }
 
 export async function getSavedLanguage() {

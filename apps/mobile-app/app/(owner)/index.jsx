@@ -14,7 +14,7 @@ import {
   listCachedVariants,
 } from '../../src/db/sqlite';
 import { getPendingSyncCount } from '../../src/db/syncQueue';
-import { getConnectionStatus, onSyncComplete, runFullSync } from '../../src/sync/syncEngine';
+import { getConnectionStatus, onSyncComplete, runAutoSyncIfStale, runFullSync } from '../../src/sync/syncEngine';
 import { getAuthSession } from '../../src/storage/secure';
 import SyncBanner from '../../src/components/SyncBanner';
 import StatusBadge from '../../src/components/StatusBadge';
@@ -127,7 +127,7 @@ export default function OwnerHomeScreen() {
       getCachedCounts()
         .then((c) => {
           if (active && (c.units === 0 || (c.accounts === 0 && c.ledgerEntries === 0 && c.payments === 0))) {
-            runFullSync().catch(() => {});
+            runAutoSyncIfStale(25000).catch(() => {});
           }
         })
         .catch(() => {});

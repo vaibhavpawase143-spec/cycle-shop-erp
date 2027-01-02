@@ -1445,21 +1445,19 @@ async function importTrinityWithClient(client, shopId, { rows = [], companyName 
     await client.query(`UPDATE companies SET is_active = TRUE, updated_at = NOW() WHERE id = $1`, [company.id]);
   }
 
-  // Preload shop masters into in-memory Maps to dramatically reduce per-row DB round-trips
-  const [brandsPre, catsPre, modsPre, varsPre, attrsPre] = await Promise.all([
-    client.query(`SELECT * FROM brands WHERE shop_id = $1 AND company_id = $2`, [shopId, company.id]),
-    client.query(`SELECT * FROM categories WHERE shop_id = $1`, [shopId]),
-    client.query(`SELECT * FROM cycle_models WHERE shop_id = $1`, [shopId]),
-    client.query(
-      `SELECT v.*, m.name AS model_name, b.name AS brand_name
-       FROM cycle_variants v
-       JOIN cycle_models m ON m.id = v.model_id
-       JOIN brands b ON b.id = m.brand_id
-       WHERE v.shop_id = $1`,
-      [shopId]
-    ),
-    client.query(`SELECT id, attribute_type, value, is_active FROM master_attributes WHERE shop_id = $1`, [shopId]),
-  ]);
+  // Preload shop masters sequentially into in-memory Maps (avoids pg@9 concurrent query deprecation on single client)
+  const brandsPre = await client.query(`SELECT * FROM brands WHERE shop_id = $1 AND company_id = $2`, [shopId, company.id]);
+  const catsPre = await client.query(`SELECT * FROM categories WHERE shop_id = $1`, [shopId]);
+  const modsPre = await client.query(`SELECT * FROM cycle_models WHERE shop_id = $1`, [shopId]);
+  const varsPre = await client.query(
+    `SELECT v.*, m.name AS model_name, b.name AS brand_name
+     FROM cycle_variants v
+     JOIN cycle_models m ON m.id = v.model_id
+     JOIN brands b ON b.id = m.brand_id
+     WHERE v.shop_id = $1`,
+    [shopId]
+  );
+  const attrsPre = await client.query(`SELECT id, attribute_type, value, is_active FROM master_attributes WHERE shop_id = $1`, [shopId]);
 
   const brandCache = new Map(brandsPre.rows.map((b) => [String(b.name).toLowerCase(), b]));
   const catCache = new Map(catsPre.rows.map((c) => [String(c.name).toLowerCase(), c]));
